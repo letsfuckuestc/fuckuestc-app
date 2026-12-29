@@ -15,7 +15,7 @@ permissions:
   contents: write
 
 env:
-  FLUTTER_VERSION: "3.27.3"
+  FLUTTER_CHANNEL: "stable"
 
 jobs:
   verify:
@@ -34,7 +34,7 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: ${{ env.FLUTTER_CHANNEL }}
           cache: true
       - run: flutter pub get
       - run: dart analyze --fatal-infos
@@ -46,14 +46,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
           cache: gradle
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: ${{ env.FLUTTER_CHANNEL }}
           cache: true
       - name: Configure Android Release Keystore (when CI secrets present)
         env:
@@ -103,7 +103,7 @@ jobs:
             dpkg-dev fakeroot fuse libfuse2 wget
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: ${{ env.FLUTTER_CHANNEL }}
           cache: true
       - run: flutter pub get
       - name: Build Linux release bundle
@@ -184,7 +184,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
         with:
-          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: ${{ env.FLUTTER_CHANNEL }}
           cache: true
       - run: flutter pub get
       - name: Build Windows release & package zip + MSIX

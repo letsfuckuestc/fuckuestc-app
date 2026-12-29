@@ -45,7 +45,7 @@ class MainActivity : FlutterActivity() {
             captureOAuthIntent(intent)
             return "/"
         }
-        return super.getInitialRoute()
+        return super.getInitialRoute() ?: "/"
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {

@@ -308,13 +308,13 @@ class XFeedCard extends ConsumerWidget {
 
                         const SizedBox(height: 2),
 
-                        // Bottom 5-slot X action row aligned flush with text column
-                        Transform.translate(
-                          offset: const Offset(-7, 0),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: <Widget>[
-                              XActionIconButton(
+                        // Bottom 5-slot X action row spanning 100% edge-to-edge
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: <Widget>[
+                            Transform.translate(
+                              offset: const Offset(-7, 0),
+                              child: XActionIconButton(
                                 icon: Icons.chat_bubble_outline_rounded,
                                 activeColor: palette.actionReply,
                                 count: item.replyCount,
@@ -325,54 +325,58 @@ class XFeedCard extends ConsumerWidget {
                                     () => context
                                         .push('/thread/${item.threadId}'),
                               ),
-                              XActionIconButton(
-                                icon: Icons.share_outlined,
-                                activeColor: palette.actionShare,
-                                tooltip: '复制河畔链接',
-                                semanticLabel: '分享',
-                                onTap: () async {
-                                  final url =
-                                      config.hepanThreadUrl(item.threadId);
-                                  await Clipboard.setData(
-                                    ClipboardData(text: url),
-                                  );
-                                  ref.read(xToastProvider.notifier).show(
-                                        '已复制河畔原帖链接',
-                                        kind: XToastKind.success,
-                                      );
-                                },
-                              ),
-                              XActionIconButton(
-                                icon: Icons.favorite_border_rounded,
-                                activeIcon: Icons.favorite_rounded,
-                                activeColor: palette.actionLike,
-                                count: item.supportCount,
-                                active: item.userReaction == 'support',
-                                tooltip: '赞',
-                                semanticLabel: '赞 ${item.supportCount}',
-                                onTap: onLikeTap,
-                              ),
-                              XActionIconButton(
-                                icon: Icons.thumb_down_outlined,
-                                activeIcon: Icons.thumb_down_rounded,
-                                activeColor: palette.actionDislike,
-                                count: item.opposeCount,
-                                active: item.userReaction == 'against',
-                                tooltip: '踩',
-                                semanticLabel: '踩 ${item.opposeCount}',
-                                onTap: onDislikeTap,
-                              ),
-                              XActionIconButton(
+                            ),
+                            XActionIconButton(
+                              icon: Icons.share_outlined,
+                              activeColor: palette.actionShare,
+                              tooltip: '复制河畔链接',
+                              semanticLabel: '分享',
+                              onTap: () async {
+                                final url =
+                                    config.hepanThreadUrl(item.threadId);
+                                await Clipboard.setData(
+                                  ClipboardData(text: url),
+                                );
+                                ref.read(xToastProvider.notifier).show(
+                                      '已复制河畔原帖链接',
+                                      kind: XToastKind.success,
+                                    );
+                              },
+                            ),
+                            XActionIconButton(
+                              icon: Icons.favorite_border_rounded,
+                              activeIcon: Icons.favorite_rounded,
+                              activeColor: palette.actionLike,
+                              count: item.supportCount,
+                              active: item.userReaction == 'support',
+                              tooltip: '赞',
+                              semanticLabel: '赞 ${item.supportCount}',
+                              onTap: onLikeTap,
+                            ),
+                            XActionIconButton(
+                              icon: Icons.thumb_down_outlined,
+                              activeIcon: Icons.thumb_down_rounded,
+                              activeColor: palette.actionDislike,
+                              count: item.opposeCount,
+                              active: item.userReaction == 'against',
+                              tooltip: '踩',
+                              semanticLabel: '踩 ${item.opposeCount}',
+                              onTap: onDislikeTap,
+                            ),
+                            Transform.translate(
+                              offset: const Offset(7, 0),
+                              child: XActionIconButton(
                                 icon: Icons.bookmark_border_rounded,
                                 activeIcon: Icons.bookmark_rounded,
                                 activeColor: palette.actionBookmark,
                                 active: item.bookmarked,
+                                alignEnd: true,
                                 tooltip: item.bookmarked ? '取消收藏' : '收藏',
                                 semanticLabel: item.bookmarked ? '已收藏' : '收藏',
                                 onTap: onBookmarkTap,
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

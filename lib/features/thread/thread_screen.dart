@@ -2277,20 +2277,23 @@ class _OpPostBlock extends ConsumerWidget {
           const SizedBox(height: 10),
           Divider(color: palette.divider, height: 1, thickness: 1),
 
-          // Minimalist X 5-slot OP action bar (评论数 / 赞 / 踩 / 收藏 / 分享)
+          // Minimalist X 5-slot OP action bar spanning 100% edge-to-edge
           SizedBox(
             height: 44,
             child: Row(
               key: const Key('x_thread_op_unified_action_bar'),
-              mainAxisAlignment: MainAxisAlignment.spaceAround,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: <Widget>[
-                XActionIconButton(
-                  icon: Icons.chat_bubble_outline_rounded,
-                  activeColor: palette.actionReply,
-                  count: thread.replyCount,
-                  tooltip: '回复',
-                  semanticLabel: '回复 ${thread.replyCount}',
-                  onTap: onReplyTap,
+                Transform.translate(
+                  offset: const Offset(-7, 0),
+                  child: XActionIconButton(
+                    icon: Icons.chat_bubble_outline_rounded,
+                    activeColor: palette.actionReply,
+                    count: thread.replyCount,
+                    tooltip: '回复',
+                    semanticLabel: '回复 ${thread.replyCount}',
+                    onTap: onReplyTap,
+                  ),
                 ),
                 XActionIconButton(
                   icon: Icons.favorite_border_rounded,
@@ -2321,14 +2324,18 @@ class _OpPostBlock extends ConsumerWidget {
                   semanticLabel: thread.bookmarked ? '已收藏' : '收藏',
                   onTap: onBookmarkTap,
                 ),
-                XActionIconButton(
-                  icon: Icons.ios_share_rounded,
-                  activeColor: palette.actionShare,
-                  tooltip: '图片分享 / 导出',
-                  semanticLabel: '图片分享与导出',
-                  onTap: () => showXShareSheet(
-                    context,
-                    payload: sharePayload,
+                Transform.translate(
+                  offset: const Offset(7, 0),
+                  child: XActionIconButton(
+                    icon: Icons.ios_share_rounded,
+                    activeColor: palette.actionShare,
+                    alignEnd: true,
+                    tooltip: '图片分享 / 导出',
+                    semanticLabel: '图片分享与导出',
+                    onTap: () => showXShareSheet(
+                      context,
+                      payload: sharePayload,
+                    ),
                   ),
                 ),
               ],
@@ -2779,71 +2786,72 @@ class _ReplyPostTile extends ConsumerWidget {
 
                   const SizedBox(height: 4),
 
-                  // Balanced X 5-slot reply action bar
-                  Transform.translate(
-                    offset: const Offset(-7, 0),
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 440),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: <Widget>[
-                          XActionIconButton(
-                            icon: Icons.chat_bubble_outline_rounded,
-                            activeColor: palette.actionReply,
-                            count: post.crossReplyCount > 0
-                                ? post.crossReplyCount
-                                : null,
-                            iconSize: 17,
-                            tooltip: '回复此楼层',
-                            semanticLabel: '回复 #${post.sequenceNo}楼',
-                            onTap: onReplyTap,
-                          ),
-                          XActionIconButton(
-                            icon: Icons.favorite_border_rounded,
-                            activeIcon: Icons.favorite_rounded,
-                            activeColor: palette.actionLike,
-                            count: post.supportCount,
-                            active: post.userReaction == 'support',
-                            iconSize: 17,
-                            tooltip: '赞',
-                            semanticLabel: '赞 ${post.supportCount}',
-                            onTap: onLikeTap,
-                          ),
-                          XActionIconButton(
-                            icon: Icons.thumb_down_outlined,
-                            activeIcon: Icons.thumb_down_rounded,
-                            activeColor: palette.actionDislike,
-                            count: post.opposeCount,
-                            active: post.userReaction == 'against',
-                            iconSize: 17,
-                            tooltip: '踩',
-                            semanticLabel: '踩 ${post.opposeCount}',
-                            onTap: onDislikeTap,
-                          ),
-                          XActionIconButton(
-                            icon: Icons.bookmark_border_rounded,
-                            activeIcon: Icons.bookmark_rounded,
-                            activeColor: palette.actionBookmark,
-                            active: post.bookmarked,
-                            iconSize: 17,
-                            tooltip: post.bookmarked ? '取消收藏楼层' : '收藏楼层',
-                            semanticLabel: '收藏楼层',
-                            onTap: onBookmarkTap,
-                          ),
-                          XActionIconButton(
-                            icon: Icons.ios_share_rounded,
-                            activeColor: palette.actionShare,
-                            iconSize: 16.5,
-                            tooltip: '图片分享 / 导出',
-                            semanticLabel: '分享 #${post.sequenceNo}楼',
-                            onTap: () => showXShareSheet(
-                              context,
-                              payload: sharePayload,
-                            ),
-                          ),
-                        ],
+                  // Full-width edge-to-edge X 5-slot reply action bar
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Transform.translate(
+                        offset: const Offset(-7, 0),
+                        child: XActionIconButton(
+                          icon: Icons.chat_bubble_outline_rounded,
+                          activeColor: palette.actionReply,
+                          count: post.crossReplyCount > 0
+                              ? post.crossReplyCount
+                              : null,
+                          iconSize: 17,
+                          tooltip: '回复此楼层',
+                          semanticLabel: '回复 #${post.sequenceNo}楼',
+                          onTap: onReplyTap,
+                        ),
                       ),
-                    ),
+                      XActionIconButton(
+                        icon: Icons.favorite_border_rounded,
+                        activeIcon: Icons.favorite_rounded,
+                        activeColor: palette.actionLike,
+                        count: post.supportCount,
+                        active: post.userReaction == 'support',
+                        iconSize: 17,
+                        tooltip: '赞',
+                        semanticLabel: '赞 ${post.supportCount}',
+                        onTap: onLikeTap,
+                      ),
+                      XActionIconButton(
+                        icon: Icons.thumb_down_outlined,
+                        activeIcon: Icons.thumb_down_rounded,
+                        activeColor: palette.actionDislike,
+                        count: post.opposeCount,
+                        active: post.userReaction == 'against',
+                        iconSize: 17,
+                        tooltip: '踩',
+                        semanticLabel: '踩 ${post.opposeCount}',
+                        onTap: onDislikeTap,
+                      ),
+                      XActionIconButton(
+                        icon: Icons.bookmark_border_rounded,
+                        activeIcon: Icons.bookmark_rounded,
+                        activeColor: palette.actionBookmark,
+                        active: post.bookmarked,
+                        iconSize: 17,
+                        tooltip: post.bookmarked ? '取消收藏楼层' : '收藏楼层',
+                        semanticLabel: '收藏楼层',
+                        onTap: onBookmarkTap,
+                      ),
+                      Transform.translate(
+                        offset: const Offset(7, 0),
+                        child: XActionIconButton(
+                          icon: Icons.ios_share_rounded,
+                          activeColor: palette.actionShare,
+                          iconSize: 16.5,
+                          alignEnd: true,
+                          tooltip: '图片分享 / 导出',
+                          semanticLabel: '分享 #${post.sequenceNo}楼',
+                          onTap: () => showXShareSheet(
+                            context,
+                            payload: sharePayload,
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),

@@ -160,6 +160,7 @@ class XActionIconButton extends StatefulWidget {
     this.iconSize = 18.5,
     this.tooltip,
     this.semanticLabel,
+    this.alignEnd = false,
     this.onTap,
   });
 
@@ -172,6 +173,7 @@ class XActionIconButton extends StatefulWidget {
   final double iconSize;
   final String? tooltip;
   final String? semanticLabel;
+  final bool alignEnd;
   final VoidCallback? onTap;
 
   @override
@@ -410,7 +412,9 @@ class _XActionIconButtonState extends State<XActionIconButton>
           child: ConstrainedBox(
             constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
             child: Align(
-              alignment: Alignment.centerLeft,
+              alignment: widget.alignEnd
+                  ? Alignment.centerRight
+                  : Alignment.centerLeft,
               widthFactor: 1,
               child: body,
             ),

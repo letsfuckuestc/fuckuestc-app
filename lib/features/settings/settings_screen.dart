@@ -3,11 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/core.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/widgets/x_display_dialog.dart';
 import '../../shared/widgets/x_toast.dart';
+import '../../shared/widgets/x_update_dialog.dart';
 
 /// Settings screen featuring:
 /// 1. X Display section (Light `#FFFFFF` / Dim `#15202B` / Lights Out `#000000`
@@ -80,6 +82,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final config = ref.watch(appConfigProvider);
     final session = ref.watch(authSessionProvider);
     final proxy = ref.watch(dualProxyConfigProvider);
+    final updateState = ref.watch(appUpdateProvider);
 
     if (!_syncedControllers) {
       _c1ProxyUrlController.text = proxy.fuckuestc.customUrl;
@@ -298,18 +301,135 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: palette.divider, height: 1),
                 const SizedBox(height: 16),
 
-                // Section 5: About
-                Text(
-                  'FuckUESTC 原生跨平台客户端 v${config.appVersion}',
-                  style: TextStyle(
-                    fontSize: 13.5,
-                    fontWeight: FontWeight.w700,
-                    color: palette.inkPrimary,
+                // Section 5: About & In-App Auto Update
+                const _SectionHeader(
+                  title: '版本与更新',
+                  subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与安装升级',
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  decoration: BoxDecoration(
+                    color: palette.surfaceElevated,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: palette.divider),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      ListTile(
+                        leading: Stack(
+                          clipBehavior: Clip.none,
+                          children: <Widget>[
+                            Icon(
+                              Icons.system_update_alt_rounded,
+                              color: updateState.hasUpdate
+                                  ? palette.accent
+                                  : palette.inkSecondary,
+                            ),
+                            if (updateState.hasUpdate)
+                              Positioned(
+                                right: -2,
+                                top: -2,
+                                child: Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    color: palette.accent,
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                        title: Text(
+                          '当前版本 v${config.appVersion}',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        subtitle: Text(
+                          switch (updateState.status) {
+                            AppUpdateStatus.checking => '正在检查最新版本…',
+                            AppUpdateStatus.available ||
+                            AppUpdateStatus.downloading ||
+                            AppUpdateStatus.verifying ||
+                            AppUpdateStatus.readyToInstall ||
+                            AppUpdateStatus.installing ||
+                            AppUpdateStatus.manualActionRequired =>
+                              '发现新版本 ${updateState.result?.manifest.tag ?? ''}，点击查看更新详情',
+                            AppUpdateStatus.upToDate => '当前已是最新版本',
+                            AppUpdateStatus.error =>
+                              updateState.errorMessage ?? '检查更新失败，可重试',
+                            AppUpdateStatus.idle =>
+                              '通过 Client 1 代理检查 GitHub Release 清单',
+                          },
+                        ),
+                        trailing: updateState.status == AppUpdateStatus.checking
+                            ? const SizedBox(
+                                width: 18,
+                                height: 18,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : TextButton(
+                                key: const Key('settings_check_update_btn'),
+                                onPressed: () async {
+                                  if (updateState.hasUpdate &&
+                                      updateState.result != null) {
+                                    await showXUpdateDialog(context);
+                                    return;
+                                  }
+                                  final hasNew = await ref
+                                      .read(appUpdateProvider.notifier)
+                                      .checkForUpdate();
+                                  if (!context.mounted) return;
+                                  final latest = ref.read(appUpdateProvider);
+                                  if (hasNew && latest.result != null) {
+                                    await showXUpdateDialog(context);
+                                  } else if (latest.status ==
+                                      AppUpdateStatus.upToDate) {
+                                    ref.read(xToastProvider.notifier).show(
+                                          '当前已是最新版本 v${config.appVersion}',
+                                          kind: XToastKind.success,
+                                        );
+                                  } else if (latest.status ==
+                                          AppUpdateStatus.error &&
+                                      latest.errorMessage != null) {
+                                    ref.read(xToastProvider.notifier).show(
+                                          latest.errorMessage!,
+                                          kind: XToastKind.warning,
+                                        );
+                                  }
+                                },
+                                child: Text(
+                                  updateState.hasUpdate ? '立即更新' : '检查更新',
+                                ),
+                              ),
+                      ),
+                      Divider(color: palette.divider, height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.open_in_new_rounded),
+                        title: const Text('发布记录与离线安装包'),
+                        subtitle: Text(config.githubRepo),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            final uri =
+                                Uri.tryParse(config.githubReleasesPageUrl);
+                            if (uri != null) {
+                              await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                            }
+                          },
+                          child: const Text('打开'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 4),
+                const SizedBox(height: 14),
                 Text(
-                  '双客户端隔离架构 · Flutter 3.27+ · Android / Linux / Windows',
+                  '双客户端隔离架构 · Flutter · Android / Linux / Windows',
                   style: TextStyle(fontSize: 12.5, color: palette.inkSecondary),
                 ),
               ],

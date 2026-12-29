@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -13,8 +15,10 @@ import 'features/profile/author_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/thread/thread_screen.dart';
+import 'shared/state/app_state.dart';
 import 'shared/widgets/x_adaptive_shell.dart';
 import 'shared/widgets/x_toast.dart';
+import 'shared/widgets/x_update_dialog.dart';
 
 const List<String> _kShellBranchRoutes = <String>[
   '/',
@@ -177,20 +181,64 @@ final appRouterProvider = Provider<GoRouter>((ref) {
 });
 
 /// Root FuckUESTC application wired with live X 3-mode theme + 6 accents,
-/// [GoRouter], and interruptible [XToastOverlay].
-class FuckUestcApp extends ConsumerWidget {
+/// [GoRouter], silent startup update check, and interruptible [XToastOverlay].
+class FuckUestcApp extends ConsumerStatefulWidget {
   const FuckUestcApp({
     super.key,
     this.routerOverride,
+    this.enableAutoUpdateCheck = false,
   });
 
   final GoRouter? routerOverride;
 
+  /// Enables non-blocking startup update check (enabled in `main.dart`, off by
+  /// default in widget tests to prevent stray network calls or pending timers).
+  final bool enableAutoUpdateCheck;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<FuckUestcApp> createState() => _FuckUestcAppState();
+}
+
+class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
+  Timer? _startupUpdateTimer;
+  bool _promptedUpdate = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.enableAutoUpdateCheck) {
+      _startupUpdateTimer = Timer(
+        const Duration(milliseconds: 1800),
+        _runSilentUpdateCheck,
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _startupUpdateTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _runSilentUpdateCheck() async {
+    if (!mounted || _promptedUpdate) return;
+    if (ref.read(authSessionProvider).isDemoMode) return;
+    final shouldPrompt = await ref
+        .read(appUpdateProvider.notifier)
+        .checkForUpdate(silent: true);
+    if (!mounted || !shouldPrompt || _promptedUpdate) return;
+    final GoRouter router = widget.routerOverride ?? ref.read(appRouterProvider);
+    final navContext = router.routerDelegate.navigatorKey.currentContext;
+    if (navContext == null || !navContext.mounted) return;
+    _promptedUpdate = true;
+    await showXUpdateDialog(navContext);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final mode = ref.watch(xThemeModeProvider);
     final accent = ref.watch(xAccentColorProvider);
-    final router = routerOverride ?? ref.watch(appRouterProvider);
+    final router = widget.routerOverride ?? ref.watch(appRouterProvider);
 
     return MaterialApp.router(
       title: 'FuckUESTC',

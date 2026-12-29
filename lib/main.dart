@@ -19,7 +19,7 @@ Future<void> main() async {
       overrides: <Override>[
         localStoreProvider.overrideWithValue(store),
       ],
-      child: const FuckUestcApp(),
+      child: const FuckUestcApp(enableAutoUpdateCheck: true),
     ),
   );
 }

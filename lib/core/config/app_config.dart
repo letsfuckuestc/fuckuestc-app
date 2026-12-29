@@ -15,6 +15,8 @@ class AppConfig {
     this.oauthScopes = defaultOAuthScopes,
     this.appVersion = defaultAppVersion,
     this.userAgent = defaultUserAgent,
+    this.updateManifestUrl = defaultUpdateManifestUrl,
+    this.githubRepo = defaultGithubRepo,
   });
 
   static const String defaultBbsOrigin = 'https://bbs.fuckuestc.com';
@@ -26,6 +28,9 @@ class AppConfig {
   static const String defaultOAuthScopes = 'read write';
   static const String defaultAppVersion = '0.1.0';
   static const String defaultUserAgent = 'FuckUESTC-App/$defaultAppVersion';
+  static const String defaultGithubRepo = 'letsfuckuestc/fuckuestc-app';
+  static const String defaultUpdateManifestUrl =
+      'https://github.com/$defaultGithubRepo/releases/latest/download/latest.json';
 
   /// Qingshuihepan "Secret Garden" forum ID where anonymous replies are allowed.
   static const int secretGardenForumId = 371;
@@ -34,6 +39,9 @@ class AppConfig {
   /// `https://bbs.uestc.edu.cn` from Android WebView `CookieManager`.
   static const String hepanCookiesChannelName =
       'com.fuckuestc.app/hepan_cookies';
+
+  /// Android MethodChannel name used for ABI lookup & FileProvider APK install.
+  static const String appUpdaterChannelName = 'com.fuckuestc.app/app_updater';
 
   /// Local TTL for direct Hepan `GET /_/post/list` live thread page refreshes.
   static const Duration liveThreadRefreshTtl = Duration(seconds: 60);
@@ -49,6 +57,8 @@ class AppConfig {
   final String oauthScopes;
   final String appVersion;
   final String userAgent;
+  final String updateManifestUrl;
+  final String githubRepo;
 
   /// Builds an [AppConfig] using optional `--dart-define` runtime overrides.
   factory AppConfig.fromEnvironment() {
@@ -57,6 +67,14 @@ class AppConfig {
       return trimmed.isEmpty ? fallback : trimmed;
     }
 
+    final githubRepo = envOr(
+      const String.fromEnvironment('GITHUB_REPO'),
+      defaultGithubRepo,
+    );
+    final appVersion = envOr(
+      const String.fromEnvironment('APP_VERSION'),
+      defaultAppVersion,
+    );
     return AppConfig(
       bbsOrigin: _trimTrailingSlash(
         envOr(
@@ -88,16 +106,22 @@ class AppConfig {
         const String.fromEnvironment('OAUTH_SCOPES'),
         defaultOAuthScopes,
       ),
-      appVersion: envOr(
-        const String.fromEnvironment('APP_VERSION'),
-        defaultAppVersion,
-      ),
+      appVersion: appVersion,
       userAgent: envOr(
         const String.fromEnvironment('APP_USER_AGENT'),
-        defaultUserAgent,
+        'FuckUESTC-App/$appVersion',
+      ),
+      githubRepo: githubRepo,
+      updateManifestUrl: envOr(
+        const String.fromEnvironment('UPDATE_MANIFEST_URL'),
+        'https://github.com/$githubRepo/releases/latest/download/latest.json',
       ),
     );
   }
+
+  String get githubLatestReleaseApiUrl =>
+      'https://api.github.com/repos/$githubRepo/releases/latest';
+  String get githubReleasesPageUrl => 'https://github.com/$githubRepo/releases';
 
   String get normalizedBbsOrigin => _trimTrailingSlash(bbsOrigin);
   String get normalizedAccountOrigin => _trimTrailingSlash(accountOrigin);
@@ -148,6 +172,8 @@ class AppConfig {
     String? oauthScopes,
     String? appVersion,
     String? userAgent,
+    String? updateManifestUrl,
+    String? githubRepo,
   }) {
     return AppConfig(
       bbsOrigin: bbsOrigin ?? this.bbsOrigin,
@@ -158,6 +184,8 @@ class AppConfig {
       oauthScopes: oauthScopes ?? this.oauthScopes,
       appVersion: appVersion ?? this.appVersion,
       userAgent: userAgent ?? this.userAgent,
+      updateManifestUrl: updateManifestUrl ?? this.updateManifestUrl,
+      githubRepo: githubRepo ?? this.githubRepo,
     );
   }
 
@@ -180,7 +208,9 @@ class AppConfig {
             other.oauthRedirectUri == oauthRedirectUri &&
             other.oauthScopes == oauthScopes &&
             other.appVersion == appVersion &&
-            other.userAgent == userAgent);
+            other.userAgent == userAgent &&
+            other.updateManifestUrl == updateManifestUrl &&
+            other.githubRepo == githubRepo);
   }
 
   @override
@@ -193,5 +223,7 @@ class AppConfig {
         oauthScopes,
         appVersion,
         userAgent,
+        updateManifestUrl,
+        githubRepo,
       );
 }

@@ -263,11 +263,76 @@ jobs:
         with:
           path: artifacts
           merge-multiple: true
-      - name: Generate SHA256SUMS.txt
+      - name: Generate SHA256SUMS.txt & latest.json manifest
         working-directory: artifacts
+        env:
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           sha256sum * | sort -k 2 > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
+          python3 - <<'PY'
+          import datetime, json, os, pathlib
+
+          tag = os.environ["RELEASE_TAG"]
+          version = os.environ["RELEASE_VERSION"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base_dl = f"https://github.com/{repo}/releases/download/{tag}"
+
+          hashes = {}
+          for line in pathlib.Path("SHA256SUMS.txt").read_text(encoding="utf-8").splitlines():
+              parts = line.strip().split(None, 1)
+              if len(parts) == 2:
+                  hashes[parts[1].lstrip("*")] = parts[0].lower()
+
+          def classify(name: str):
+              low = name.lower()
+              if low.endswith(".apk"):
+                  if "arm64" in low:
+                      return "android_arm64"
+                  if "universal" in low or low.endswith("release.apk"):
+                      return "android_universal"
+              if low.endswith(".appimage"):
+                  return "linux_appimage"
+              if low.endswith(".deb"):
+                  return "linux_deb"
+              if "linux" in low and low.endswith(".tar.gz"):
+                  return "linux_tar_gz"
+              if "windows" in low and low.endswith(".zip"):
+                  return "windows_zip"
+              if "windows" in low and low.endswith(".msix"):
+                  return "windows_msix"
+              return None
+
+          assets = {}
+          for p in sorted(pathlib.Path(".").iterdir()):
+              if not p.is_file() or p.name in ("SHA256SUMS.txt", "latest.json"):
+                  continue
+              kind = classify(p.name)
+              if not kind:
+                  continue
+              assets[kind] = {
+                  "filename": p.name,
+                  "url": f"{base_dl}/{p.name}",
+                  "sha256": hashes.get(p.name, ""),
+                  "size": p.stat().st_size,
+              }
+
+          manifest = {
+              "version": version,
+              "tag": tag,
+              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+              "notes": f"FuckUESTC 原生跨平台客户端 {tag} 正式发布（Android / Linux / Windows）。",
+              "assets": assets,
+          }
+          pathlib.Path("latest.json").write_text(
+              json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          print(pathlib.Path("latest.json").read_text(encoding="utf-8"))
+          PY
           cat SHA256SUMS.txt
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2

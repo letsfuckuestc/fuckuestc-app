@@ -12,4 +12,7 @@ export 'providers.dart';
 export 'storage/local_store.dart';
 export 'storage/reaction_sync_worker.dart';
 export 'theme/x_theme.dart';
+export 'update/update_installer.dart';
+export 'update/update_models.dart';
+export 'update/update_service.dart';
 export 'utils/thread_jump_parser.dart';

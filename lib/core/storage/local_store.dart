@@ -135,6 +135,9 @@ abstract interface class LocalStore {
   Future<DualProxyConfig> readProxyConfig();
   Future<void> writeProxyConfig(DualProxyConfig config);
 
+  Future<String?> readSkippedUpdateVersion();
+  Future<void> writeSkippedUpdateVersion(String? version);
+
   Future<List<FeedCardItem>> readFeedCache(String feedKey);
   Future<void> writeFeedCache(String feedKey, List<FeedCardItem> items);
 
@@ -160,6 +163,7 @@ class MemoryLocalStore implements LocalStore {
   XThemeMode _themeMode = XThemeMode.dim;
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
+  String? _skippedUpdateVersion;
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -188,6 +192,16 @@ class MemoryLocalStore implements LocalStore {
   @override
   Future<void> writeProxyConfig(DualProxyConfig config) async {
     _proxyConfig = config;
+  }
+
+  @override
+  Future<String?> readSkippedUpdateVersion() async => _skippedUpdateVersion;
+
+  @override
+  Future<void> writeSkippedUpdateVersion(String? version) async {
+    final trimmed = version?.trim();
+    _skippedUpdateVersion =
+        (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
   }
 
   @override
@@ -272,6 +286,7 @@ class FileLocalStore implements LocalStore {
   XThemeMode _themeMode = XThemeMode.dim;
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
+  String? _skippedUpdateVersion;
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -295,6 +310,7 @@ class FileLocalStore implements LocalStore {
       if (proxyMap != null) {
         _proxyConfig = DualProxyConfig.fromJson(proxyMap);
       }
+      _skippedUpdateVersion = jsonString(root['skipped_update_version']);
 
       final feedsMap = jsonMap(root['feed_cache']);
       if (feedsMap != null) {
@@ -337,6 +353,8 @@ class FileLocalStore implements LocalStore {
       'theme_mode': _themeMode.storageKey,
       'accent_color': _accentColor.storageKey,
       'proxy_config': _proxyConfig.toJson(),
+      if (_skippedUpdateVersion != null)
+        'skipped_update_version': _skippedUpdateVersion,
       'feed_cache': _feeds.map(
         (k, v) => MapEntry(k, v.map((item) => item.toJson()).toList()),
       ),
@@ -390,6 +408,21 @@ class FileLocalStore implements LocalStore {
   Future<void> writeProxyConfig(DualProxyConfig config) async {
     await _ensureLoaded();
     _proxyConfig = config;
+    await _persist();
+  }
+
+  @override
+  Future<String?> readSkippedUpdateVersion() async {
+    await _ensureLoaded();
+    return _skippedUpdateVersion;
+  }
+
+  @override
+  Future<void> writeSkippedUpdateVersion(String? version) async {
+    await _ensureLoaded();
+    final trimmed = version?.trim();
+    _skippedUpdateVersion =
+        (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
     await _persist();
   }
 

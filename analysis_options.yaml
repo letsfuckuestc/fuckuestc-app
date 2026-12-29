@@ -9,6 +9,11 @@ analyzer:
     deprecated_member_use: ignore
     invalid_annotation_target: ignore
     todo: ignore
+  exclude:
+    - build/**
+    - android/**
+    - windows/**
+    - linux/**
 
 linter:
   rules:

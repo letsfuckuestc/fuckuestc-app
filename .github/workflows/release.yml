@@ -1,0 +1,280 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  FLUTTER_VERSION: "3.27.3"
+
+jobs:
+  verify:
+    name: Verify Analyze & Tests
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: meta
+        run: |
+          TAG="${{ inputs.tag || github.ref_name }}"
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - run: dart analyze --fatal-infos
+      - run: flutter test
+
+  android:
+    name: Build Android (arm64 + universal APK)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - name: Configure Android Release Keystore (when CI secrets present)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+        run: |
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+            cat > android/key.properties <<EOF
+          storePassword=${ANDROID_STORE_PASSWORD}
+          keyPassword=${ANDROID_KEY_PASSWORD}
+          keyAlias=${ANDROID_KEY_ALIAS}
+          storeFile=release.keystore
+          EOF
+          else
+            echo "ANDROID_KEYSTORE_BASE64 secret not set; falling back to default signing config."
+          fi
+      - run: flutter pub get
+      - name: Build arm64-v8a & universal APKs
+        run: |
+          TAG="${{ needs.verify.outputs.tag }}"
+          VERSION="${{ needs.verify.outputs.version }}"
+          flutter build apk --release --split-per-abi --dart-define="APP_VERSION=${VERSION}"
+          mkdir -p dist
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/fuckuestc-app-${TAG}-android-arm64-v8a.apk"
+          flutter build apk --release --dart-define="APP_VERSION=${VERSION}"
+          cp build/app/outputs/flutter-apk/app-release.apk "dist/fuckuestc-app-${TAG}-android-universal.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*
+
+  linux:
+    name: Build Linux (AppImage + deb + tar.gz)
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build & packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang cmake ninja-build pkg-config \
+            libgtk-3-dev liblzma-dev libsecret-1-dev libjsoncpp-dev \
+            dpkg-dev fakeroot fuse libfuse2 wget
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: Build Linux release bundle
+        run: |
+          VERSION="${{ needs.verify.outputs.version }}"
+          flutter build linux --release --dart-define="APP_VERSION=${VERSION}"
+      - name: Package tar.gz, .deb, and .AppImage
+        run: |
+          TAG="${{ needs.verify.outputs.tag }}"
+          VERSION="${{ needs.verify.outputs.version }}"
+          DEB_VER="$(echo "${VERSION}" | sed 's/[^0-9A-Za-z.+~-]/-/g')"
+          mkdir -p dist
+
+          # 1) Portable tar.gz
+          tar -C build/linux/x64/release/bundle -czf "dist/fuckuestc-app-${TAG}-linux-x64.tar.gz" .
+
+          # 2) Debian .deb package
+          DEB_ROOT="build/deb/fuckuestc-app"
+          rm -rf "$DEB_ROOT"
+          mkdir -p "$DEB_ROOT/DEBIAN" \
+                   "$DEB_ROOT/opt/fuckuestc-app" \
+                   "$DEB_ROOT/usr/bin" \
+                   "$DEB_ROOT/usr/share/applications" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/48x48/apps" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/72x72/apps" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/96x96/apps" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/144x144/apps" \
+                   "$DEB_ROOT/usr/share/icons/hicolor/192x192/apps"
+          cp -r build/linux/x64/release/bundle/* "$DEB_ROOT/opt/fuckuestc-app/"
+          ln -sf /opt/fuckuestc-app/fuckuestc_app "$DEB_ROOT/usr/bin/fuckuestc_app"
+          ln -sf /opt/fuckuestc-app/fuckuestc_app "$DEB_ROOT/usr/bin/fuckuestc-app"
+          cp linux/packaging/com.fuckuestc.app.desktop "$DEB_ROOT/usr/share/applications/"
+          cp android/app/src/main/res/mipmap-mdpi/ic_launcher.png "$DEB_ROOT/usr/share/icons/hicolor/48x48/apps/fuckuestc-app.png"
+          cp android/app/src/main/res/mipmap-hdpi/ic_launcher.png "$DEB_ROOT/usr/share/icons/hicolor/72x72/apps/fuckuestc-app.png"
+          cp android/app/src/main/res/mipmap-xhdpi/ic_launcher.png "$DEB_ROOT/usr/share/icons/hicolor/96x96/apps/fuckuestc-app.png"
+          cp android/app/src/main/res/mipmap-xxhdpi/ic_launcher.png "$DEB_ROOT/usr/share/icons/hicolor/144x144/apps/fuckuestc-app.png"
+          cp android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png "$DEB_ROOT/usr/share/icons/hicolor/192x192/apps/fuckuestc-app.png"
+          cat > "$DEB_ROOT/DEBIAN/control" <<EOF
+          Package: fuckuestc-app
+          Version: ${DEB_VER}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libsecret-1-0, libjsoncpp25 | libjsoncpp26
+          Maintainer: FuckUESTC <noreply@fuckuestc.com>
+          Description: Native X-style cross-platform client for bbs.fuckuestc.com and Qingshuihepan
+          EOF
+          dpkg-deb --build --root-owner-group "$DEB_ROOT" "dist/fuckuestc-app-${TAG}-linux-amd64.deb"
+
+          # 3) Portable AppImage
+          APPDIR="build/AppDir"
+          rm -rf "$APPDIR"
+          mkdir -p "$APPDIR/usr/bin"
+          cp -r build/linux/x64/release/bundle/* "$APPDIR/usr/bin/"
+          cp linux/packaging/com.fuckuestc.app.desktop "$APPDIR/com.fuckuestc.app.desktop"
+          cp android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png "$APPDIR/fuckuestc-app.png"
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/usr/bin/env bash
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/fuckuestc_app" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+          wget -q -O appimagetool.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool.AppImage
+          ARCH=x86_64 ./appimagetool.AppImage --appimage-extract-and-run \
+            "$APPDIR" "dist/fuckuestc-app-${TAG}-linux-x86_64.AppImage"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/*
+
+  windows:
+    name: Build Windows (zip + MSIX)
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      - run: flutter pub get
+      - name: Build Windows release & package zip + MSIX
+        shell: pwsh
+        run: |
+          $Tag = "${{ needs.verify.outputs.tag }}"
+          $Version = "${{ needs.verify.outputs.version }}"
+          flutter build windows --release --dart-define="APP_VERSION=$Version"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # 1) Portable ZIP
+          Compress-Archive -Path "build\windows\x64\runner\Release\*" -DestinationPath "dist\fuckuestc-app-$Tag-windows-x64.zip" -Force
+
+          # 2) MSIX package via Windows SDK MakeAppx (unsigned unless cert secret is supplied)
+          $MsixDir = "build\msix_stage"
+          Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $MsixDir
+          New-Item -ItemType Directory -Force -Path "$MsixDir\Assets" | Out-Null
+          Copy-Item -Recurse -Force "build\windows\x64\runner\Release\*" "$MsixDir\"
+          Copy-Item -Force "android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$MsixDir\Assets\StoreLogo.png"
+          Copy-Item -Force "android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$MsixDir\Assets\Square150x150Logo.png"
+          Copy-Item -Force "android\app\src\main\res\mipmap-xxxhdpi\ic_launcher.png" "$MsixDir\Assets\Square44x44Logo.png"
+
+          $NumericParts = ($Version -replace '[^0-9.]', '').Split('.') | Where-Object { $_ -ne '' }
+          while ($NumericParts.Count -lt 4) { $NumericParts += '0' }
+          $MsixVersion = ($NumericParts[0..3] -join '.')
+
+          @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+                   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+                   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+                   IgnorableNamespaces="uap rescap">
+            <Identity Name="com.fuckuestc.app" Publisher="CN=FuckUESTC" Version="$MsixVersion" ProcessorArchitecture="x64" />
+            <Properties>
+              <DisplayName>FuckUESTC</DisplayName>
+              <PublisherDisplayName>FuckUESTC</PublisherDisplayName>
+              <Logo>Assets\StoreLogo.png</Logo>
+            </Properties>
+            <Dependencies>
+              <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+            </Dependencies>
+            <Resources>
+              <Resource Language="zh-CN" />
+              <Resource Language="en-US" />
+            </Resources>
+            <Applications>
+              <Application Id="FuckUESTC" Executable="fuckuestc_app.exe" EntryPoint="Windows.FullTrustApplication">
+                <uap:VisualElements DisplayName="FuckUESTC"
+                                    Description="Native cross-platform client for bbs.fuckuestc.com and Qingshuihepan"
+                                    BackgroundColor="#15202B"
+                                    Square150x150Logo="Assets\Square150x150Logo.png"
+                                    Square44x44Logo="Assets\Square44x44Logo.png" />
+              </Application>
+            </Applications>
+            <Capabilities>
+              <rescap:Capability Name="runFullTrust" />
+            </Capabilities>
+          </Package>
+          "@ | Set-Content -Encoding UTF8 "$MsixDir\AppxManifest.xml"
+
+          $MakeAppx = Get-ChildItem -Path "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\makeappx.exe" -ErrorAction SilentlyContinue | Select-Object -Last 1
+          if ($MakeAppx) {
+            & $MakeAppx.FullName pack /d $MsixDir /p "dist\fuckuestc-app-$Tag-windows-x64.msix" /o
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [verify, android, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          sha256sum * | sort -k 2 > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: FuckUESTC ${{ needs.verify.outputs.tag }}
+          draft: false
+          prerelease: ${{ contains(needs.verify.outputs.tag, '-') }}
+          generate_release_notes: true
+          files: artifacts/*

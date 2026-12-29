@@ -131,10 +131,13 @@ extension ThreadParityApi on FuckUestcClient {
     return PostRevisionsResponse.fromJson(json);
   }
 
-  /// Full-thread search backed by `GET /api/search?thread_id=<tid>`.
+  /// Full-thread search backed by `GET /api/search?thread_id=<tid>`,
+  /// matching Web's `scope=body&sort=oldest` and active author/image filters.
   Future<SearchResponse> searchInThread(
     int threadId, {
     required String query,
+    ThreadFilterState? filter,
+    int? opAuthorId,
     int limit = 30,
     int offset = 0,
   }) async {
@@ -142,12 +145,22 @@ extension ThreadParityApi on FuckUestcClient {
     if (trimmed.isEmpty) {
       return const SearchResponse(query: '');
     }
+    final int? effectiveAuthorId = filter == null
+        ? null
+        : (filter.onlyOp
+            ? (opAuthorId != null && opAuthorId > 0 ? opAuthorId : null)
+            : (filter.authorId != null && filter.authorId! > 0
+                ? filter.authorId
+                : null));
     final json = await getJsonMap(
       '/api/search',
       queryParameters: <String, dynamic>{
         'q': trimmed,
         'thread_id': threadId,
-        'scope': 'all',
+        'scope': 'body',
+        'sort': 'oldest',
+        if (effectiveAuthorId != null) 'author_id': effectiveAuthorId,
+        if (filter?.hasImages == true) 'has_images': 1,
         'limit': limit.clamp(1, 50),
         if (offset > 0) 'offset': offset,
       },

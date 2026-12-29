@@ -54,6 +54,45 @@ ResponseBody _textResponse(
   );
 }
 
+class _CountingKeyValueVault implements KeyValueVault {
+  _CountingKeyValueVault({this.readDelay = Duration.zero});
+
+  final Duration readDelay;
+  final Map<String, String> _store = <String, String>{};
+  int readCount = 0;
+  int writeCount = 0;
+  int deleteCount = 0;
+
+  @override
+  Future<String?> read(String key) async {
+    readCount++;
+    // Capture value BEFORE awaiting delay so race tests genuinely deliver a
+    // stale pre-write snapshot after an intervening write commits.
+    final snapshot = _store[key];
+    if (readDelay > Duration.zero) {
+      await Future<void>.delayed(readDelay);
+    }
+    return snapshot;
+  }
+
+  @override
+  Future<void> write(String key, String value) async {
+    writeCount++;
+    _store[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    deleteCount++;
+    _store.remove(key);
+  }
+
+  @override
+  Future<void> deleteAll() async {
+    _store.clear();
+  }
+}
+
 void main() {
   group('SecureVault namespace isolation', () {
     test('oauth_tokens and hepan_direct_session are completely isolated',
@@ -84,9 +123,70 @@ void main() {
       expect(await vault.readOAuthTokens(), isNull);
       expect(await vault.readHepanSession(), hepan);
 
-      // Corrupt JSON fails closed to null.
+      // Corrupt persisted JSON fails closed to null on next cold hydration.
       await backing.write(SecureVault.hepanDirectSessionKey, '{bad-json');
-      expect(await vault.readHepanSession(), isNull);
+      final coldVault = SecureVault(backing: backing);
+      expect(await coldVault.readHepanSession(), isNull);
+    });
+
+    test(
+        'caches credentials in memory, coalesces concurrent reads, and prevents stale read stomping writes',
+        () async {
+      final backing = _CountingKeyValueVault(
+        readDelay: const Duration(milliseconds: 15),
+      );
+      final initialTokens = OAuthTokens(
+        accessToken: 'tok_initial',
+        refreshToken: 'ref_initial',
+        expiresAt: DateTime.utc(2027),
+      );
+      await backing.write(
+        SecureVault.oauthTokensKey,
+        jsonEncode(initialTokens.toJson()),
+      );
+
+      final vault = SecureVault(backing: backing);
+
+      // 25 concurrent cold reads MUST coalesce into ONE backing read.
+      final batch = await Future.wait<OAuthTokens?>(
+        List<Future<OAuthTokens?>>.generate(25, (_) => vault.readOAuthTokens()),
+      );
+      expect(backing.readCount, 1);
+      expect(batch, everyElement(initialTokens));
+
+      // 25 sequential hot reads hit memory only (ZERO extra backing reads).
+      for (var i = 0; i < 25; i++) {
+        expect(await vault.readOAuthTokens(), initialTokens);
+      }
+      expect(backing.readCount, 1);
+
+      // Write updates cache immediately without triggering a re-read.
+      final updatedTokens = OAuthTokens(
+        accessToken: 'tok_updated',
+        refreshToken: 'ref_updated',
+        expiresAt: DateTime.utc(2027, 6),
+      );
+      await vault.writeOAuthTokens(updatedTokens);
+      expect(await vault.readOAuthTokens(), updatedTokens);
+      expect(backing.readCount, 1);
+
+      // Clear caches null so unauthenticated sessions do not hammer libsecret.
+      await vault.clearOAuthTokens();
+      expect(await vault.readOAuthTokens(), isNull);
+      expect(await vault.readOAuthTokens(), isNull);
+      expect(backing.readCount, 1);
+
+      // Race: cold read starts, newer write commits before slow read resolves.
+      await backing.write(
+        SecureVault.oauthTokensKey,
+        jsonEncode(initialTokens.toJson()),
+      );
+      vault.invalidateCache();
+      final slowRead = vault.readOAuthTokens();
+      await vault.writeOAuthTokens(updatedTokens);
+      final slowResult = await slowRead;
+      expect(slowResult, updatedTokens);
+      expect(await vault.readOAuthTokens(), updatedTokens);
     });
   });
 
@@ -338,6 +438,64 @@ void main() {
         throwsA(isA<OAuthRefreshExpiredException>()),
       );
       expect(await vault.readOAuthTokens(), isNull);
+    });
+
+    test(
+        'signOut during in-flight refresh prevents old tokens from resurrecting and late 401 reuses rotated token',
+        () async {
+      final now = DateTime.utc(2026, 12, 29, 12);
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      await vault.writeOAuthTokens(
+        OAuthTokens(
+          accessToken: 'tok_a_old',
+          refreshToken: 'ref_a_old',
+          expiresAt: now.add(const Duration(seconds: 20)),
+        ),
+      );
+
+      final releaseRefresh = Completer<void>();
+      var refreshCalls = 0;
+      final dio = Dio(BaseOptions(validateStatus: (_) => true));
+      dio.httpClientAdapter = _MockAdapter((_) async {
+        refreshCalls++;
+        await releaseRefresh.future;
+        return _jsonResponse(<String, dynamic>{
+          'access_token': 'tok_a_resurrected',
+          'refresh_token': 'ref_a_resurrected',
+          'expires_in': 3600,
+        });
+      });
+
+      final service = OAuthService(
+        config: const AppConfig(),
+        vault: vault,
+        dio: dio,
+        clock: () => now,
+      );
+
+      // Start refresh, then immediately sign out before network returns.
+      final inflight = service.getValidAccessToken();
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      await service.signOut();
+      releaseRefresh.complete();
+      expect(await inflight, isNull);
+      expect(await vault.readOAuthTokens(), isNull);
+      expect(refreshCalls, 1);
+
+      // Late 401 carrying superseded token reuses fresh valid token with 0 extra refreshes.
+      await vault.writeOAuthTokens(
+        OAuthTokens(
+          accessToken: 'tok_b_fresh',
+          refreshToken: 'ref_b',
+          expiresAt: now.add(const Duration(hours: 1)),
+        ),
+      );
+      final reused = await service.getValidAccessToken(
+        forceRefresh: true,
+        failedAccessToken: 'tok_b_stale',
+      );
+      expect(reused, 'tok_b_fresh');
+      expect(refreshCalls, 1);
     });
   });
 

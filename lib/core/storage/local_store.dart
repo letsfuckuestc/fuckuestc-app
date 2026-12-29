@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -23,6 +24,9 @@ class PendingReactionSync {
     this.supportCount,
     this.opposeCount,
     this.attempts = 0,
+    this.revision = 0,
+    this.userId,
+    this.boundBbsUid,
     required this.createdAt,
     required this.nextAttemptAt,
     this.lastError,
@@ -36,11 +40,22 @@ class PendingReactionSync {
   final int? supportCount;
   final int? opposeCount;
   final int attempts;
+
+  /// Monotonic operation revision preventing stale worker completions from
+  /// deleting or overwriting a newer reaction toggle on the same post.
+  final int revision;
+
+  /// Optional FuckUESTC user ID and bound Hepan UID to prevent cross-account
+  /// replay after account switches.
+  final int? userId;
+  final int? boundBbsUid;
+
   final DateTime createdAt;
   final DateTime nextAttemptAt;
   final String? lastError;
 
-  String get dedupeKey => '$threadId:$sourcePostId';
+  String get dedupeKey =>
+      userId != null ? '$userId:$threadId:$sourcePostId' : '$threadId:$sourcePostId';
 
   factory PendingReactionSync.fromJson(Map<String, dynamic> json) {
     final now = DateTime.now().toUtc();
@@ -51,6 +66,9 @@ class PendingReactionSync {
       supportCount: jsonInt(json['support_count']),
       opposeCount: jsonInt(json['oppose_count']),
       attempts: jsonIntOr(json['attempts'], 0),
+      revision: jsonIntOr(json['revision'], 0),
+      userId: jsonInt(json['user_id']),
+      boundBbsUid: jsonInt(json['bound_bbs_uid']),
       createdAt: jsonDateTime(json['created_at']) ?? now,
       nextAttemptAt: jsonDateTime(json['next_attempt_at']) ?? now,
       lastError: jsonString(json['last_error']),
@@ -64,6 +82,9 @@ class PendingReactionSync {
         'support_count': supportCount,
         'oppose_count': opposeCount,
         'attempts': attempts,
+        if (revision > 0) 'revision': revision,
+        if (userId != null) 'user_id': userId,
+        if (boundBbsUid != null) 'bound_bbs_uid': boundBbsUid,
         'created_at': createdAt.toUtc().toIso8601String(),
         'next_attempt_at': nextAttemptAt.toUtc().toIso8601String(),
         if (lastError != null) 'last_error': lastError,
@@ -77,6 +98,9 @@ class PendingReactionSync {
     int? supportCount,
     int? opposeCount,
     int? attempts,
+    int? revision,
+    int? userId,
+    int? boundBbsUid,
     DateTime? createdAt,
     DateTime? nextAttemptAt,
     String? lastError,
@@ -89,6 +113,9 @@ class PendingReactionSync {
       supportCount: supportCount ?? this.supportCount,
       opposeCount: opposeCount ?? this.opposeCount,
       attempts: attempts ?? this.attempts,
+      revision: revision ?? this.revision,
+      userId: userId ?? this.userId,
+      boundBbsUid: boundBbsUid ?? this.boundBbsUid,
       createdAt: createdAt ?? this.createdAt,
       nextAttemptAt: nextAttemptAt ?? this.nextAttemptAt,
       lastError: clearLastError ? null : (lastError ?? this.lastError),
@@ -105,6 +132,9 @@ class PendingReactionSync {
           other.supportCount == supportCount &&
           other.opposeCount == opposeCount &&
           other.attempts == attempts &&
+          other.revision == revision &&
+          other.userId == userId &&
+          other.boundBbsUid == boundBbsUid &&
           other.createdAt == createdAt &&
           other.nextAttemptAt == nextAttemptAt &&
           other.lastError == lastError);
@@ -117,6 +147,9 @@ class PendingReactionSync {
         supportCount,
         opposeCount,
         attempts,
+        revision,
+        userId,
+        boundBbsUid,
         createdAt,
         nextAttemptAt,
         lastError,
@@ -150,11 +183,17 @@ abstract interface class LocalStore {
 
   Future<void> clearCaches();
 
-  /// Enqueues (or coalesces by `(threadId, sourcePostId)`) a pending reaction sync.
+  /// Enqueues (or coalesces by `(userId, threadId, sourcePostId)`) a pending
+  /// reaction sync, assigning a monotonically increasing revision.
   Future<void> enqueueReactionSync(PendingReactionSync task);
   Future<List<PendingReactionSync>> listPendingReactionSyncs();
   Future<void> updatePendingReactionSync(PendingReactionSync task);
-  Future<void> removePendingReactionSync(int threadId, String sourcePostId);
+  Future<void> removePendingReactionSync(
+    int threadId,
+    String sourcePostId, {
+    int? userId,
+    int? expectedRevision,
+  });
   Future<void> clearPendingReactionSyncs();
 }
 
@@ -232,9 +271,16 @@ class MemoryLocalStore implements LocalStore {
     _threads.clear();
   }
 
+  int _nextReactionRev = 0;
+
   @override
   Future<void> enqueueReactionSync(PendingReactionSync task) async {
-    _pending[task.dedupeKey] = task;
+    final prev = _pending[task.dedupeKey];
+    final rev = ++_nextReactionRev;
+    final effectiveRev = prev != null && prev.revision >= rev
+        ? prev.revision + 1
+        : (task.revision > rev ? task.revision : rev);
+    _pending[task.dedupeKey] = task.copyWith(revision: effectiveRev);
   }
 
   @override
@@ -246,7 +292,9 @@ class MemoryLocalStore implements LocalStore {
 
   @override
   Future<void> updatePendingReactionSync(PendingReactionSync task) async {
-    if (_pending.containsKey(task.dedupeKey)) {
+    final existing = _pending[task.dedupeKey];
+    if (existing != null &&
+        (task.revision == 0 || existing.revision == task.revision)) {
       _pending[task.dedupeKey] = task;
     }
   }
@@ -254,9 +302,21 @@ class MemoryLocalStore implements LocalStore {
   @override
   Future<void> removePendingReactionSync(
     int threadId,
-    String sourcePostId,
-  ) async {
-    _pending.remove('$threadId:$sourcePostId');
+    String sourcePostId, {
+    int? userId,
+    int? expectedRevision,
+  }) async {
+    final key = userId != null
+        ? '$userId:$threadId:$sourcePostId'
+        : '$threadId:$sourcePostId';
+    final existing = _pending[key];
+    if (existing == null) return;
+    if (expectedRevision != null &&
+        expectedRevision > 0 &&
+        existing.revision != expectedRevision) {
+      return;
+    }
+    _pending.remove(key);
   }
 
   @override
@@ -277,11 +337,18 @@ class FileLocalStore implements LocalStore {
     return FileLocalStore(file: File(p.join(dir.path, 'fuckuestc_store.json')));
   }
 
-  static const int _maxCachedThreads = 40;
+  static const int _maxCachedThreads = 15;
+
+  /// Top-level / static isolate entry point so the closure NEVER captures
+  /// `this` ([FileLocalStore], which holds unsendable `_writeChain` Futures).
+  static Future<String> _encodeJsonInIsolate(Map<String, dynamic> payload) {
+    return Isolate.run(() => jsonEncode(payload));
+  }
 
   final File _file;
-  bool _loaded = false;
+  Future<void>? _loadFuture;
   Future<void> _writeChain = Future<void>.value();
+  int _nextReactionRev = 0;
 
   XThemeMode _themeMode = XThemeMode.dim;
   XAccentColor _accentColor = XAccentColor.blue;
@@ -293,9 +360,11 @@ class FileLocalStore implements LocalStore {
   final Map<String, PendingReactionSync> _pending =
       <String, PendingReactionSync>{};
 
-  Future<void> _ensureLoaded() async {
-    if (_loaded) return;
-    _loaded = true;
+  Future<void> _ensureLoaded() {
+    return _loadFuture ??= _loadFromDisk();
+  }
+
+  Future<void> _loadFromDisk() async {
     if (!await _file.exists()) return;
     try {
       final raw = await _file.readAsString();
@@ -340,6 +409,9 @@ class FileLocalStore implements LocalStore {
         final task = PendingReactionSync.fromJson(tm);
         if (task.threadId > 0 && task.sourcePostId.isNotEmpty) {
           _pending[task.dedupeKey] = task;
+          if (task.revision > _nextReactionRev) {
+            _nextReactionRev = task.revision;
+          }
         }
       }
     } catch (_) {
@@ -348,7 +420,7 @@ class FileLocalStore implements LocalStore {
   }
 
   Future<void> _persist() {
-    final snapshot = jsonEncode(<String, dynamic>{
+    final payload = <String, dynamic>{
       'version': 1,
       'theme_mode': _themeMode.storageKey,
       'accent_color': _accentColor.storageKey,
@@ -361,11 +433,15 @@ class FileLocalStore implements LocalStore {
       'thread_cache': _threads.map((k, v) => MapEntry(k, v.toJson())),
       'pending_reaction_syncs':
           _pending.values.map((t) => t.toJson()).toList(growable: false),
-    });
+    };
+    final useWorker = _threads.isNotEmpty || _feeds.length >= 2;
 
-    _writeChain = _writeChain.then((_) async {
+    _writeChain = _writeChain.catchError((Object _) {}).then((_) async {
+      final snapshot = useWorker
+          ? await _encodeJsonInIsolate(payload)
+          : jsonEncode(payload);
       await _file.parent.create(recursive: true);
-      final tmp = File('${_file.path}.tmp');
+      final tmp = File('${_file.path}.$pid.tmp');
       await tmp.writeAsString(snapshot, flush: true);
       await tmp.rename(_file.path);
     });
@@ -474,7 +550,12 @@ class FileLocalStore implements LocalStore {
   @override
   Future<void> enqueueReactionSync(PendingReactionSync task) async {
     await _ensureLoaded();
-    _pending[task.dedupeKey] = task;
+    final prev = _pending[task.dedupeKey];
+    final rev = ++_nextReactionRev;
+    final effectiveRev = prev != null && prev.revision >= rev
+        ? prev.revision + 1
+        : (task.revision > rev ? task.revision : rev);
+    _pending[task.dedupeKey] = task.copyWith(revision: effectiveRev);
     await _persist();
   }
 
@@ -489,7 +570,9 @@ class FileLocalStore implements LocalStore {
   @override
   Future<void> updatePendingReactionSync(PendingReactionSync task) async {
     await _ensureLoaded();
-    if (_pending.containsKey(task.dedupeKey)) {
+    final existing = _pending[task.dedupeKey];
+    if (existing != null &&
+        (task.revision == 0 || existing.revision == task.revision)) {
       _pending[task.dedupeKey] = task;
       await _persist();
     }
@@ -498,10 +581,22 @@ class FileLocalStore implements LocalStore {
   @override
   Future<void> removePendingReactionSync(
     int threadId,
-    String sourcePostId,
-  ) async {
+    String sourcePostId, {
+    int? userId,
+    int? expectedRevision,
+  }) async {
     await _ensureLoaded();
-    if (_pending.remove('$threadId:$sourcePostId') != null) {
+    final key = userId != null
+        ? '$userId:$threadId:$sourcePostId'
+        : '$threadId:$sourcePostId';
+    final existing = _pending[key];
+    if (existing == null) return;
+    if (expectedRevision != null &&
+        expectedRevision > 0 &&
+        existing.revision != expectedRevision) {
+      return;
+    }
+    if (_pending.remove(key) != null) {
       await _persist();
     }
   }

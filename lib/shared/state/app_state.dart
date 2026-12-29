@@ -123,6 +123,45 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
 
   final Ref _ref;
   String? _lastHandledOAuthCallback;
+  bool _oauthCallbackLocked = false;
+  final Set<Timer> _hydrateTimers = <Timer>{};
+
+  @override
+  void dispose() {
+    for (final t in _hydrateTimers) {
+      t.cancel();
+    }
+    _hydrateTimers.clear();
+    super.dispose();
+  }
+
+  Future<T> _boundedVaultRead<T>(
+    Future<T> future, {
+    Duration timeout = const Duration(seconds: 6),
+  }) {
+    final completer = Completer<T>();
+    late final Timer timer;
+    timer = Timer(timeout, () {
+      _hydrateTimers.remove(timer);
+      if (!completer.isCompleted) {
+        completer.completeError(TimeoutException('Vault read timed out'));
+      }
+    });
+    _hydrateTimers.add(timer);
+    future.then(
+      (value) {
+        timer.cancel();
+        _hydrateTimers.remove(timer);
+        if (!completer.isCompleted) completer.complete(value);
+      },
+      onError: (Object err, StackTrace st) {
+        timer.cancel();
+        _hydrateTimers.remove(timer);
+        if (!completer.isCompleted) completer.completeError(err, st);
+      },
+    );
+    return completer.future;
+  }
 
   /// Exchanges an Android Custom Tabs OAuth deep-link callback URI
   /// (`com.fuckuestc.app://oauth/callback?code=...&state=...`) using the
@@ -132,33 +171,38 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   /// the Activity while Custom Tabs is in the foreground.
   Future<bool> completeOAuthCallbackUri(Uri uri) async {
     final raw = uri.toString();
-    if (_lastHandledOAuthCallback == raw || state.oauthCallbackBusy) {
+    if (_oauthCallbackLocked ||
+        _lastHandledOAuthCallback == raw ||
+        state.oauthCallbackBusy) {
       return false;
     }
     final hasParams = uri.queryParameters.containsKey('code') ||
         uri.queryParameters.containsKey('error');
     if (!hasParams) return false;
 
-    final vault = _ref.read(secureVaultProvider);
-    final pending = await vault.readPendingOAuthPkce();
-    if (pending == null) {
-      if (!mounted) return false;
-      state = state.copyWith(
-        oauthCallbackBusy: false,
-        oauthCallbackError: '登录授权已过期，请重新点击「使用浏览器安全登录」。',
-      );
-      return false;
-    }
-
-    _lastHandledOAuthCallback = raw;
-    if (mounted) {
-      state = state.copyWith(
-        oauthCallbackBusy: true,
-        clearOAuthCallbackError: true,
-      );
-    }
-
+    // Lock synchronously BEFORE the first `await` so duplicate intents can
+    // never race past the busy guard while PKCE state is being read.
+    _oauthCallbackLocked = true;
     try {
+      final vault = _ref.read(secureVaultProvider);
+      final pending = await vault.readPendingOAuthPkce();
+      if (pending == null) {
+        if (!mounted) return false;
+        state = state.copyWith(
+          oauthCallbackBusy: false,
+          oauthCallbackError: '登录授权已过期，请重新点击「使用浏览器安全登录」。',
+        );
+        return false;
+      }
+
+      _lastHandledOAuthCallback = raw;
+      if (mounted) {
+        state = state.copyWith(
+          oauthCallbackBusy: true,
+          clearOAuthCallbackError: true,
+        );
+      }
+
       final oauth = _ref.read(oauthServiceProvider);
       final parsed = oauth.parseAuthorizationCallback(
         uri,
@@ -180,7 +224,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       await onOAuthCompleted();
       return true;
     } on OAuthException catch (err) {
-      await vault.clearPendingOAuthPkce();
+      await _ref.read(secureVaultProvider).clearPendingOAuthPkce();
       if (mounted) {
         state = state.copyWith(
           oauthCallbackBusy: false,
@@ -196,6 +240,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         );
       }
       return false;
+    } finally {
+      _oauthCallbackLocked = false;
     }
   }
 
@@ -208,8 +254,23 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   Future<void> hydrate() async {
     state = state.copyWith(isLoading: true, clearError: true);
     final vault = _ref.read(secureVaultProvider);
-    final tokens = await vault.readOAuthTokens();
-    final hepan = await vault.readHepanSession();
+    OAuthTokens? tokens;
+    HepanDirectSession? hepan;
+    String? vaultWarning;
+
+    // Guard OS keyring reads independently with bounded timeout so a locked
+    // Linux keyring or transient platform-channel error never freezes startup
+    // or destroys stored credentials.
+    try {
+      tokens = await _boundedVaultRead(vault.readOAuthTokens());
+    } catch (_) {
+      vaultWarning = '系统密钥环暂不可用，请解锁后重试或重新登录。';
+    }
+    try {
+      hepan = await _boundedVaultRead(vault.readHepanSession());
+    } catch (_) {
+      // Non-fatal: keep browsing even if direct session read failed.
+    }
 
     if (tokens == null || tokens.accessToken.trim().isEmpty) {
       if (!mounted) return;
@@ -219,6 +280,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         isAuthenticated: false,
         hepanSession: hepan,
         clearHepanSession: hepan == null,
+        errorMessage: vaultWarning,
       );
       return;
     }
@@ -253,11 +315,19 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         isLoading: false,
         bootstrap: boot,
       );
-      unawaited(_ref.read(reactionSyncWorkerProvider).drainOnce());
+      final worker = _ref.read(reactionSyncWorkerProvider);
+      worker.setActiveIdentity(
+        userId: boot.user.id,
+        boundBbsUid: boot.bbsBinding?.bbsUid,
+      );
+      worker.startPeriodic();
+      unawaited(worker.drainOnce());
     } on FuckUestcApiException catch (err) {
       if (!mounted) return;
       if (err.isUnauthorized) {
+        _ref.read(reactionSyncWorkerProvider).stop();
         await _ref.read(oauthServiceProvider).signOut();
+        await _ref.read(hepanAuthServiceProvider).disconnect();
         final store = _ref.read(localStoreProvider);
         await store.clearPendingReactionSyncs();
         await store.clearCaches();
@@ -268,6 +338,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
           isLoading: false,
           isAuthenticated: false,
           clearBootstrap: true,
+          clearHepanSession: true,
           errorMessage: '登录会话已过期，请重新登录。',
         );
       } else {
@@ -353,7 +424,12 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   Future<void> signOutFuckuestc() async {
+    _ref.read(reactionSyncWorkerProvider).stop();
     await _ref.read(oauthServiceProvider).signOut();
+    // Always disconnect local Hepan session alongside FuckUESTC sign-out so a
+    // subsequent user signing in on the same device can never accidentally post
+    // replies or reactions under the previous user's Hepan identity.
+    await _ref.read(hepanAuthServiceProvider).disconnect();
     final store = _ref.read(localStoreProvider);
     await store.clearPendingReactionSyncs();
     await store.clearCaches();
@@ -368,10 +444,17 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       isAuthenticated: false,
       isDemoMode: false,
       clearBootstrap: true,
+      clearHepanSession: true,
       clearError: true,
     );
   }
 }
+
+/// Broadcast signal emitted by `ThreadScreen` ONLY after a thread detail has
+/// genuinely loaded and synced read progress, so feed & history lists clear
+/// unread badges accurately without prematurely clearing failed loads.
+final threadReadSyncedProvider =
+    StateProvider<({int threadId, int lastFloor, int seq})?>((ref) => null);
 
 final authSessionProvider =
     StateNotifierProvider<AuthSessionNotifier, AuthSessionState>((ref) {
@@ -464,13 +547,29 @@ final readingPreferencesStoreProvider = Provider<ReadingPreferencesStore>((ref) 
   return FileReadingPreferencesStore();
 });
 
+/// Platform bridge updating the OS launcher/window icon when [XSiteIcon] changes.
+final systemAppIconServiceProvider = Provider<SystemAppIconService>((ref) {
+  if (kIsWeb || Platform.environment['FLUTTER_TEST'] == 'true') {
+    return const NoopSystemAppIconService();
+  }
+  return const NativeSystemAppIconService();
+});
+
 class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
-  ReadingPreferencesNotifier(this._store) : super(const ReadingPreferences()) {
+  ReadingPreferencesNotifier(
+    this._store, {
+    SystemAppIconService appIconService = const NoopSystemAppIconService(),
+    Future<void> Function(String slug)? onSyncSiteIcon,
+  })  : _appIconService = appIconService,
+        _onSyncSiteIcon = onSyncSiteIcon,
+        super(const ReadingPreferences()) {
     _hydrateFuture = _hydrate();
     unawaited(_hydrateFuture);
   }
 
   final ReadingPreferencesStore _store;
+  final SystemAppIconService _appIconService;
+  final Future<void> Function(String slug)? _onSyncSiteIcon;
   late final Future<ReadingPreferences> _hydrateFuture;
   bool _hasLocalUpdate = false;
 
@@ -486,6 +585,14 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     final loaded = await _store.read();
     if (mounted && !_hasLocalUpdate) {
       state = loaded;
+      // Restore Linux live GTK window icon to match saved preference on launch.
+      if (!kIsWeb && Platform.isLinux) {
+        unawaited(
+          _appIconService
+              .applyIcon(XSiteIcon.fromSlug(loaded.siteIconStyle))
+              .catchError((_) => false),
+        );
+      }
     }
     return state;
   }
@@ -511,11 +618,17 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     await _store.write(next);
   }
 
-  Future<void> setSiteIcon(XSiteIcon icon) async {
+  Future<bool> setSiteIcon(XSiteIcon icon) async {
     _hasLocalUpdate = true;
     final next = state.copyWith(siteIconStyle: icon.slug);
     state = next;
     await _store.write(next);
+    final appliedOsIcon = await _appIconService.applyIcon(icon);
+    final syncCb = _onSyncSiteIcon;
+    if (syncCb != null) {
+      unawaited(syncCb(icon.slug).catchError((_) {}));
+    }
+    return appliedOsIcon;
   }
 
   Future<void> setShowRecommendationReason(bool show) async {
@@ -530,13 +643,25 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     const next = ReadingPreferences();
     state = next;
     await _store.write(next);
+    unawaited(
+      _appIconService.applyIcon(XSiteIcon.google).catchError((_) => false),
+    );
   }
 }
 
 /// Persisted local reading ergonomics (font scale, card density, posts/page).
 final readingPreferencesProvider =
     StateNotifierProvider<ReadingPreferencesNotifier, ReadingPreferences>((ref) {
-  return ReadingPreferencesNotifier(ref.watch(readingPreferencesStoreProvider));
+  return ReadingPreferencesNotifier(
+    ref.watch(readingPreferencesStoreProvider),
+    appIconService: ref.watch(systemAppIconServiceProvider),
+    onSyncSiteIcon: (slug) async {
+      final session = ref.read(authSessionProvider);
+      if (session.isAuthenticated && !session.isDemoMode) {
+        await ref.read(fuckUestcClientProvider).syncSiteIconPreference(slug);
+      }
+    },
+  );
 });
 
 /// Currently selected brand / site icon (matches the 9 official Web site icons).

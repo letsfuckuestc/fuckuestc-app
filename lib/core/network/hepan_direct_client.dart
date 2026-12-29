@@ -365,13 +365,21 @@ class HepanDirectClient {
     }
 
     final data = jsonMap(payload['data']) ?? payload;
-    final rawRows = jsonList(data['rows'] ?? data['posts'] ?? data['list']);
+    final rawRows = jsonList(
+      data['rows'] ??
+          data['posts'] ??
+          data['list'] ??
+          data['post_list'] ??
+          data['postlist'] ??
+          data['post_data'],
+    );
     final counts = <String, ReactionCounts>{};
     final posts = <PostItem>[];
 
     for (final raw in rawRows) {
-      final row = jsonMap(raw);
-      if (row == null) continue;
+      final outer = jsonMap(raw);
+      if (outer == null) continue;
+      final row = jsonMap(outer['post']) ?? outer;
       final pidStr = jsonStringOr(
         row['post_id'] ?? row['pid'] ?? row['source_post_id'],
       ).trim();
@@ -382,15 +390,35 @@ class HepanDirectClient {
         support: sup < 0 ? 0 : sup,
         oppose: opp < 0 ? 0 : opp,
       );
-      posts.add(
-        PostItem.fromJson(<String, dynamic>{
-          ...row,
-          'source_post_id': pidStr,
-          'support_count': sup < 0 ? 0 : sup,
-          'oppose_count': opp < 0 ? 0 : opp,
-          'is_live_realtime': true,
-        }),
-      );
+
+      // P0-1 security sanitization: Qingshuihepan `/_/post/list` returns the
+      // logged-in user's own real `author` & `author_id` alongside
+      // `is_anonymous: 1` / `anonymous: 1`. Strip all identity fields before
+      // constructing [PostItem] so real names never leak in UI or screenshots.
+      final isAnon = jsonBool(row['is_anonymous']) ||
+          jsonBool(row['anonymous']) ||
+          jsonIntOr(row['anonymous'], 0) == 1 ||
+          jsonIntOr(row['is_anonymous'], 0) == 1;
+      final sanitizedRow = <String, dynamic>{
+        ...row,
+        'source_post_id': pidStr,
+        'support_count': sup < 0 ? 0 : sup,
+        'oppose_count': opp < 0 ? 0 : opp,
+        'is_live_realtime': true,
+      };
+      if (isAnon) {
+        sanitizedRow['is_anonymous'] = true;
+        sanitizedRow['anonymous'] = 1;
+        sanitizedRow['author'] = '匿名';
+        sanitizedRow['author_id'] = null;
+        sanitizedRow['avatar_url'] = null;
+        sanitizedRow.remove('avatar');
+        sanitizedRow.remove('username');
+        sanitizedRow.remove('user_id');
+        sanitizedRow.remove('editor');
+        sanitizedRow.remove('editor_id');
+      }
+      posts.add(PostItem.fromJson(sanitizedRow));
     }
 
     final snapshot = LiveThreadPageSnapshot(

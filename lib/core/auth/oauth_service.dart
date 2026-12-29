@@ -181,6 +181,8 @@ class OAuthService {
   }
 
   Future<OAuthTokens?>? _inflightRefresh;
+  int _inflightRefreshGen = -1;
+  int _sessionGeneration = 0;
 
   /// Builds the `/oauth/authorize` URI with PKCE S256 parameters.
   Uri buildAuthorizeUri({
@@ -274,21 +276,30 @@ class OAuthService {
           await req.response.close();
           return;
         }
-        final hasError = req.uri.queryParameters.containsKey('error');
+        final callbackUri = Uri.parse('http://127.0.0.1:${server.port}${req.uri}');
+        var okForBrowser = false;
+        try {
+          parseAuthorizationCallback(
+            callbackUri,
+            expectedState: state,
+            expectedRedirectUri: redirectUri,
+          );
+          okForBrowser = true;
+        } catch (_) {
+          okForBrowser = false;
+        }
         req.response.statusCode =
-            hasError ? HttpStatus.badRequest : HttpStatus.ok;
+            okForBrowser ? HttpStatus.ok : HttpStatus.badRequest;
         req.response.headers.contentType = ContentType.html;
         req.response.headers.set('Cache-Control', 'no-store');
         req.response.write(
-          hasError
-              ? '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>授权未完成</h2><p>请返回清水河畔客户端查看详情。</p></body></html>'
-              : '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>登录授权成功</h2><p>已登录清水河畔客户端，现在可以关闭此浏览器标签页。</p></body></html>',
+          okForBrowser
+              ? '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>登录授权成功</h2><p>已收到授权码，正在完成客户端登录，可以关闭此标签页。</p></body></html>'
+              : '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>授权未完成</h2><p>回调校验未通过或授权已取消，请返回清水河畔客户端查看详情。</p></body></html>',
         );
         await req.response.close();
         if (!callbackCompleter.isCompleted) {
-          callbackCompleter.complete(
-            Uri.parse('http://127.0.0.1:${server.port}${req.uri}'),
-          );
+          callbackCompleter.complete(callbackUri);
         }
       } catch (_) {
         // Ignore socket write errors after browser tab closes.
@@ -353,6 +364,8 @@ class OAuthService {
         'OAuth 令牌响应缺少 access_token。',
       );
     }
+    _sessionGeneration++;
+    _inflightRefresh = null;
     await vault.writeOAuthTokens(tokens);
     return tokens;
   }
@@ -397,6 +410,7 @@ class OAuthService {
     final sleep = sleepFn ?? Future<void>.delayed;
     var intervalSec = auth.interval;
     final deadline = _clock().add(Duration(seconds: auth.expiresIn));
+    final pollGen = _sessionGeneration;
 
     while (true) {
       if (isCancelled != null && isCancelled()) {
@@ -422,6 +436,9 @@ class OAuthService {
         },
         options: Options(contentType: Headers.formUrlEncodedContentType),
       );
+      if (isCancelled != null && isCancelled()) {
+        throw const OAuthException('CANCELLED', '已取消设备码登录。');
+      }
       final status = response.statusCode ?? 0;
       final payload = _decodeJsonBody(response.data);
 
@@ -437,6 +454,12 @@ class OAuthService {
             'OAuth 令牌响应缺少 access_token。',
           );
         }
+        if ((isCancelled != null && isCancelled()) ||
+            _sessionGeneration != pollGen) {
+          throw const OAuthException('CANCELLED', '登录会话已变更，已放弃保存旧设备码令牌。');
+        }
+        _sessionGeneration++;
+        _inflightRefresh = null;
         await vault.writeOAuthTokens(tokens);
         return tokens;
       }
@@ -471,10 +494,31 @@ class OAuthService {
   /// Returns a valid Bearer access token, proactively refreshing when within
   /// `<= 60s` of expiry (or when [forceRefresh] is true, e.g. after HTTP 401).
   ///
-  /// Uses a singleflight mutex so concurrent requests share one refresh roundtrip.
-  Future<String?> getValidAccessToken({bool forceRefresh = false}) async {
+  /// When [failedAccessToken] is supplied alongside [forceRefresh], if another
+  /// concurrent request has already rotated the token to a newer valid value,
+  /// this immediately returns the newer token without causing a redundant
+  /// refresh rotation.
+  ///
+  /// Uses a generation-scoped singleflight mutex so concurrent requests share
+  /// one refresh roundtrip and stale refreshes can NEVER resurrect a signed-out
+  /// session or clobber a newly signed-in account.
+  Future<String?> getValidAccessToken({
+    bool forceRefresh = false,
+    String? failedAccessToken,
+  }) async {
+    final gen = _sessionGeneration;
     final tokens = await vault.readOAuthTokens();
-    if (tokens == null) return null;
+    if (tokens == null || _sessionGeneration != gen) return null;
+
+    // Late-arriving 401 on a superseded access token: reuse the already-rotated
+    // valid token directly instead of triggering another refresh rotation.
+    if (forceRefresh &&
+        failedAccessToken != null &&
+        failedAccessToken.isNotEmpty &&
+        tokens.accessToken != failedAccessToken &&
+        !tokens.isExpiredOrExpiringSoon(now: _clock())) {
+      return tokens.accessToken;
+    }
 
     final needsRefresh = forceRefresh ||
         tokens.isExpiredOrExpiringSoon(
@@ -485,40 +529,63 @@ class OAuthService {
     }
 
     if (!tokens.canRefresh) {
-      if (forceRefresh || tokens.isExpiredOrExpiringSoon(now: _clock(), leeway: Duration.zero)) {
-        await vault.clearOAuthTokens();
+      if (forceRefresh ||
+          tokens.isExpiredOrExpiringSoon(
+            now: _clock(),
+            leeway: Duration.zero,
+          )) {
+        if (_sessionGeneration == gen) {
+          await vault.clearOAuthTokens();
+        }
         throw const OAuthRefreshExpiredException();
       }
       return tokens.accessToken;
     }
 
-    final refreshed = await _refreshSingleflight(tokens);
+    final refreshed = await _refreshSingleflight(tokens, generation: gen);
+    if (_sessionGeneration != gen) return null;
     return refreshed?.accessToken;
   }
 
-  /// Clears stored FuckUESTC OAuth credentials.
-  Future<void> signOut() => vault.clearOAuthTokens();
+  /// Clears stored FuckUESTC OAuth credentials and invalidates any in-flight
+  /// refresh so stale network responses can never write old tokens back.
+  Future<void> signOut() async {
+    _sessionGeneration++;
+    _inflightRefresh = null;
+    _inflightRefreshGen = -1;
+    await vault.clearOAuthTokens();
+  }
 
-  Future<OAuthTokens?> _refreshSingleflight(OAuthTokens current) {
+  Future<OAuthTokens?> _refreshSingleflight(
+    OAuthTokens current, {
+    required int generation,
+  }) {
     final existing = _inflightRefresh;
-    if (existing != null) {
+    if (existing != null && _inflightRefreshGen == generation) {
       return existing;
     }
 
     late final Future<OAuthTokens?> future;
-    future = _performRefresh(current).whenComplete(() {
+    future = _performRefresh(current, generation: generation).whenComplete(() {
       if (identical(_inflightRefresh, future)) {
         _inflightRefresh = null;
+        _inflightRefreshGen = -1;
       }
     });
     _inflightRefresh = future;
+    _inflightRefreshGen = generation;
     return future;
   }
 
-  Future<OAuthTokens> _performRefresh(OAuthTokens current) async {
+  Future<OAuthTokens?> _performRefresh(
+    OAuthTokens current, {
+    required int generation,
+  }) async {
     final refreshToken = (current.refreshToken ?? '').trim();
     if (refreshToken.isEmpty) {
-      await vault.clearOAuthTokens();
+      if (_sessionGeneration == generation) {
+        await vault.clearOAuthTokens();
+      }
       throw const OAuthRefreshExpiredException();
     }
 
@@ -531,6 +598,12 @@ class OAuthService {
       },
       options: Options(contentType: Headers.formUrlEncodedContentType),
     );
+
+    // Session was signed out or switched while refresh was in flight: drop
+    // silently without mutating the new session's Vault.
+    if (_sessionGeneration != generation) {
+      return null;
+    }
 
     final status = response.statusCode ?? 0;
     final payload = _decodeJsonBody(response.data);
@@ -548,6 +621,9 @@ class OAuthService {
           '刷新令牌响应缺少 access_token。',
         );
       }
+      if (_sessionGeneration != generation) {
+        return null;
+      }
       await vault.writeOAuthTokens(next);
       return next;
     }
@@ -557,7 +633,14 @@ class OAuthService {
         status == 401 ||
         errCode == 'invalid_grant' ||
         errCode == 'invalid_token') {
-      await vault.clearOAuthTokens();
+      if (_sessionGeneration == generation) {
+        final stored = await vault.readOAuthTokens();
+        if (_sessionGeneration == generation &&
+            stored != null &&
+            stored.refreshToken == refreshToken) {
+          await vault.clearOAuthTokens();
+        }
+      }
       throw const OAuthRefreshExpiredException();
     }
 

@@ -134,7 +134,9 @@ void main() {
       expect(setup.requests, hasLength(2));
     });
 
-    test('BUG-2: syncReadProgress wraps payload in entries array', () async {
+    test('BUG-2: syncReadProgress wraps payload in entries array with full read stats',
+        () async {
+      final captured = <Map<String, dynamic>>[];
       final setup = await _buildMockClient((options, _) async {
         expect(options.method, 'POST');
         expect(options.path, '/api/read-progress/sync');
@@ -142,10 +144,10 @@ void main() {
         expect(body.containsKey('thread_id'), isFalse);
         final entries = body['entries'] as List<dynamic>;
         expect(entries, hasLength(1));
-        final first = entries.single as Map<dynamic, dynamic>;
-        expect(first['thread_id'], 2513226);
-        expect(first['last_floor'], 37);
-        expect(first['last_page'], 2);
+        final first = Map<String, dynamic>.from(
+          entries.single as Map<dynamic, dynamic>,
+        );
+        captured.add(first);
         return _jsonResponse(<String, dynamic>{'ok': true, 'accepted': 1});
       });
 
@@ -153,8 +155,33 @@ void main() {
         threadId: 2513226,
         lastFloor: 37,
         lastPage: 2,
+        lastReadTs: 1798557000,
+        totalPosts: 38,
+        lastReadReplyCount: 37,
+        updatedAt: 1798557100,
       );
-      expect(setup.requests, hasLength(1));
+      await setup.client.syncReadProgress(
+        threadId: 2513227,
+        lastFloor: 1,
+        lastPage: 1,
+      );
+
+      expect(setup.requests, hasLength(2));
+      expect(captured[0]['thread_id'], 2513226);
+      expect(captured[0]['last_floor'], 37);
+      expect(captured[0]['last_page'], 2);
+      expect(captured[0]['last_read_ts'], 1798557000);
+      expect(captured[0]['total_posts'], 38);
+      expect(captured[0]['last_read_reply_count'], 37);
+      expect(captured[0]['updated_at'], 1798557100);
+
+      // Even when callers omit lastReadTs/updatedAt, non-zero timestamps are
+      // always sent so the server never persists last_read_ts = 0.
+      expect(captured[1]['thread_id'], 2513227);
+      expect(captured[1]['last_read_ts'], isA<int>());
+      expect(captured[1]['last_read_ts'] as int, greaterThan(0));
+      expect(captured[1]['updated_at'], isA<int>());
+      expect(captured[1]['updated_at'] as int, greaterThan(0));
     });
 
     test('BUG-3: search normalizes legacy subject/content scopes to title/body',

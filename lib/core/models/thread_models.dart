@@ -380,19 +380,24 @@ class PollOptionItem {
     required this.id,
     required this.label,
     this.votes = 0,
+    this.hasVotes = true,
     this.percent,
   });
 
   final int id;
   final String label;
   final int votes;
+  final bool hasVotes;
   final double? percent;
 
   factory PollOptionItem.fromJson(Map<String, dynamic> json) {
+    final rawVotes = json['votes'] ?? json['count'];
+    final parsedVotes = jsonInt(rawVotes);
     return PollOptionItem(
       id: jsonIntOr(json['id'] ?? json['option_id'], 0),
       label: jsonStringOr(json['label'] ?? json['text'] ?? json['option']),
-      votes: jsonIntOr(json['votes'] ?? json['count'], 0),
+      votes: parsedVotes ?? 0,
+      hasVotes: parsedVotes != null,
       percent: jsonDouble(json['percent']),
     );
   }
@@ -400,7 +405,7 @@ class PollOptionItem {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'id': id,
         'label': label,
-        'votes': votes,
+        if (hasVotes) 'votes': votes,
         if (percent != null) 'percent': percent,
       };
 
@@ -411,10 +416,11 @@ class PollOptionItem {
           other.id == id &&
           other.label == label &&
           other.votes == votes &&
+          other.hasVotes == hasVotes &&
           other.percent == percent);
 
   @override
-  int get hashCode => Object.hash(id, label, votes, percent);
+  int get hashCode => Object.hash(id, label, votes, hasVotes, percent);
 }
 
 /// Optional thread poll block attached to [ThreadMeta].
@@ -425,6 +431,8 @@ class PollInfo {
     this.maxChoices = 1,
     this.totalVoters = 0,
     this.expired = false,
+    this.expiration,
+    this.hasVotes = true,
     this.options = const <PollOptionItem>[],
   });
 
@@ -432,19 +440,35 @@ class PollInfo {
   final int maxChoices;
   final int totalVoters;
   final bool expired;
+  final int? expiration;
+  final bool hasVotes;
   final List<PollOptionItem> options;
 
   factory PollInfo.fromJson(Map<String, dynamic> json) {
+    final parsedOptions = jsonList(json['options'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(PollOptionItem.fromJson)
+        .toList(growable: false);
+    final expiration = jsonInt(json['expiration']);
+    final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final computedExpired = json['expired'] != null
+        ? jsonBool(json['expired'])
+        : (expiration != null && expiration > 0 && expiration <= nowSec);
+    final hasVotes = json['has_votes'] != null
+        ? jsonBool(json['has_votes'])
+        : parsedOptions.any((o) => o.hasVotes);
     return PollInfo(
       multiple: jsonBool(json['multiple']),
       maxChoices: jsonIntOr(json['max_choices'], 1),
-      totalVoters: jsonIntOr(json['total_voters'] ?? json['voters'], 0),
-      expired: jsonBool(json['expired']),
-      options: jsonList(json['options'])
-          .map(jsonMap)
-          .whereType<Map<String, dynamic>>()
-          .map(PollOptionItem.fromJson)
-          .toList(growable: false),
+      totalVoters: jsonIntOr(
+        json['voter_count'] ?? json['total_voters'] ?? json['voters'],
+        0,
+      ),
+      expired: computedExpired,
+      expiration: expiration,
+      hasVotes: hasVotes,
+      options: parsedOptions,
     );
   }
 
@@ -452,7 +476,10 @@ class PollInfo {
         'multiple': multiple,
         'max_choices': maxChoices,
         'total_voters': totalVoters,
+        'voter_count': totalVoters,
         'expired': expired,
+        if (expiration != null) 'expiration': expiration,
+        'has_votes': hasVotes,
         'options': options.map((o) => o.toJson()).toList(growable: false),
       };
 
@@ -464,6 +491,8 @@ class PollInfo {
           other.maxChoices == maxChoices &&
           other.totalVoters == totalVoters &&
           other.expired == expired &&
+          other.expiration == expiration &&
+          other.hasVotes == hasVotes &&
           _listEq.equals(other.options, options));
 
   @override

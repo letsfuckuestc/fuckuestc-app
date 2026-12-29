@@ -48,6 +48,19 @@ class ReactionSyncWorker {
 
   Timer? _timer;
   Future<SyncDrainSummary>? _inflightDrain;
+  int _drainGeneration = 0;
+  int? _activeUserId;
+  int? _activeBoundBbsUid;
+
+  /// Binds this worker to the currently signed-in account and invalidates any
+  /// in-flight drain from a previous account session.
+  void setActiveIdentity({int? userId, int? boundBbsUid}) {
+    if (_activeUserId != userId || _activeBoundBbsUid != boundBbsUid) {
+      _drainGeneration++;
+      _activeUserId = userId;
+      _activeBoundBbsUid = boundBbsUid;
+    }
+  }
 
   /// Computes deterministic exponential backoff delay for retry attempt `n` (1-indexed).
   Duration computeBackoff(int attempt) {
@@ -59,14 +72,17 @@ class ReactionSyncWorker {
 
   /// Starts periodic draining of the offline compensation queue.
   void startPeriodic({Duration interval = const Duration(seconds: 30)}) {
-    stop();
+    _timer?.cancel();
     _timer = Timer.periodic(interval, (_) {
       unawaited(drainOnce());
     });
   }
 
-  /// Stops periodic background draining.
+  /// Stops periodic background draining and invalidates any in-flight drain.
   void stop() {
+    _drainGeneration++;
+    _activeUserId = null;
+    _activeBoundBbsUid = null;
     _timer?.cancel();
     _timer = null;
   }
@@ -75,14 +91,20 @@ class ReactionSyncWorker {
   Future<SyncDrainSummary> drainOnce({DateTime? now}) {
     final existing = _inflightDrain;
     if (existing != null) return existing;
-    final fut = _drainInternal(now: now);
+    final gen = _drainGeneration;
+    final fut = _drainInternal(now: now, generation: gen);
     _inflightDrain = fut;
     return fut.whenComplete(() {
-      _inflightDrain = null;
+      if (identical(_inflightDrain, fut)) {
+        _inflightDrain = null;
+      }
     });
   }
 
-  Future<SyncDrainSummary> _drainInternal({DateTime? now}) async {
+  Future<SyncDrainSummary> _drainInternal({
+    DateTime? now,
+    required int generation,
+  }) async {
     final current = (now ?? _clock()).toUtc();
     final tasks = await store.listPendingReactionSyncs();
     var synced = 0;
@@ -90,6 +112,23 @@ class ReactionSyncWorker {
     var dropped = 0;
 
     for (final task in tasks) {
+      if (_drainGeneration != generation) {
+        break;
+      }
+      // Enforce account ownership: never submit a queued reaction from a
+      // previous FuckUESTC account or mismatched bound Hepan UID.
+      if (task.userId != null &&
+          _activeUserId != null &&
+          task.userId != _activeUserId) {
+        deferred++;
+        continue;
+      }
+      if (task.boundBbsUid != null &&
+          _activeBoundBbsUid != null &&
+          task.boundBbsUid != _activeBoundBbsUid) {
+        deferred++;
+        continue;
+      }
       if (task.nextAttemptAt.toUtc().isAfter(current)) {
         deferred++;
         continue;
@@ -103,7 +142,12 @@ class ReactionSyncWorker {
           supportCount: task.supportCount,
           opposeCount: task.opposeCount,
         );
-        await store.removePendingReactionSync(task.threadId, task.sourcePostId);
+        await store.removePendingReactionSync(
+          task.threadId,
+          task.sourcePostId,
+          userId: task.userId,
+          expectedRevision: task.revision,
+        );
         synced++;
       } on FuckUestcApiException catch (err) {
         if (!err.isTransient &&
@@ -111,11 +155,14 @@ class ReactionSyncWorker {
             err.statusCode < 500 &&
             err.statusCode != 401 &&
             err.statusCode != 408 &&
+            err.statusCode != 428 &&
             err.statusCode != 429) {
           // Permanent client/validation error (400/403/404): drop to prevent infinite loop.
           await store.removePendingReactionSync(
             task.threadId,
             task.sourcePostId,
+            userId: task.userId,
+            expectedRevision: task.revision,
           );
           dropped++;
           continue;
@@ -125,6 +172,8 @@ class ReactionSyncWorker {
           await store.removePendingReactionSync(
             task.threadId,
             task.sourcePostId,
+            userId: task.userId,
+            expectedRevision: task.revision,
           );
           dropped++;
           continue;
@@ -146,6 +195,8 @@ class ReactionSyncWorker {
           await store.removePendingReactionSync(
             task.threadId,
             task.sourcePostId,
+            userId: task.userId,
+            expectedRevision: task.revision,
           );
           dropped++;
           continue;
@@ -354,6 +405,7 @@ class ReactionCoordinator {
     required int postId,
     required bool support,
     required ReactionSnapshot current,
+    int? fuckuestcUserId,
     int? boundBbsUid,
     String boundBbsUsername = '',
     bool allowDirectOnlyOnMismatch = false,
@@ -427,13 +479,16 @@ class ReactionCoordinator {
       var enqueued = false;
       if (match.canSyncToFuckuestc) {
         final now = _clock();
+        // Sync only the authoritative user reaction (`support`/`against`/null)
+        // without extrapolated client counts so concurrent devices never
+        // clobber server aggregate support/oppose totals.
         await store.enqueueReactionSync(
           PendingReactionSync(
             threadId: threadId,
             sourcePostId: '$postId',
             reaction: finalSnapshot.reaction,
-            supportCount: finalSnapshot.supportCount,
-            opposeCount: finalSnapshot.opposeCount,
+            userId: fuckuestcUserId,
+            boundBbsUid: boundBbsUid,
             createdAt: now,
             nextAttemptAt: now,
           ),
@@ -452,6 +507,15 @@ class ReactionCoordinator {
         syncedToFuckuestc: enqueued,
       );
     } on HepanSessionExpiredException catch (err) {
+      if (allowServerFallback && fuckUestcClient != null) {
+        return _toggleViaServerFallback(
+          threadId: threadId,
+          postId: postId,
+          support: support,
+          current: current,
+          onRollback: onRollback,
+        );
+      }
       onRollback?.call(current);
       return ReactionActionResult(
         kind: ReactionActionKind.needsHepanLogin,

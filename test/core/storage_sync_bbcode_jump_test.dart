@@ -90,9 +90,102 @@ void main() {
         expect(pending.length, 1);
         expect(pending.single.reaction, isNull);
         expect(pending.single.supportCount, 9);
+
+        // Concurrent cold reads MUST wait for disk hydration (never return defaults).
+        final store3 = FileLocalStore(file: storeFile);
+        final coldPair = await Future.wait<Object?>(<Future<Object?>>[
+          store3.readThemeMode(),
+          store3.readAccentColor(),
+        ]);
+        expect(coldPair[0], XThemeMode.lightsOut);
+        expect(coldPair[1], XAccentColor.pink);
+
+        // Exercise static Isolate.run JSON encoding path (`_threads.isNotEmpty`).
+        const sampleThread = ThreadDetailResponse(
+          thread: ThreadMeta(
+            threadId: 2513226,
+            forumId: 25,
+            forumName: '水手之家',
+            subject: 'Isolate 编码验证',
+            author: 'tester',
+          ),
+          posts: <PostItem>[
+            PostItem(
+              sourcePostId: '1001',
+              sequenceNo: 1,
+              author: 'tester',
+              content: 'ok',
+            ),
+          ],
+          totalPosts: 1,
+        );
+        await store3.writeThreadCache(2513226, 1, sampleThread);
+        final store4 = FileLocalStore(file: storeFile);
+        expect((await store4.readThreadCache(2513226, 1))?.thread.subject,
+            'Isolate 编码验证');
+
+        // Revision guard: removing stale revision 1 must NOT delete newer revision.
+        final revBefore = (await store4.listPendingReactionSyncs()).single.revision;
+        await store4.removePendingReactionSync(
+          2513226,
+          '41912102',
+          expectedRevision: revBefore - 1,
+        );
+        expect((await store4.listPendingReactionSyncs()).length, 1);
       } finally {
         await tmpDir.delete(recursive: true);
       }
+    });
+
+    test('HepanDirectClient sanitizes anonymous posts in live post list (P0-1)',
+        () async {
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      await vault.writeHepanSession(
+        HepanDirectSession(
+          bbsUid: 309110,
+          bbsUsername: 'RealSecretUser',
+          authorization: 'HEPAN_AUTH',
+          cookie: 'v3hW_2132_auth=ok',
+          refreshedAt: DateTime.utc(2026, 12, 29),
+        ),
+      );
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'https://bbs.uestc.edu.cn',
+          validateStatus: (_) => true,
+        ),
+      )..httpClientAdapter = _MockAdapter((_) async {
+          return _jsonResponse(<String, dynamic>{
+            'code': 0,
+            'data': <String, dynamic>{
+              'post_list': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'post_id': 99001,
+                  'position': 2,
+                  'author': 'RealSecretUser',
+                  'author_id': 309110,
+                  'avatar': 'https://bbs.uestc.edu.cn/avatar/309110',
+                  'is_anonymous': 1,
+                  'message': '匿名树洞内容',
+                  'support': 3,
+                  'oppose': 0,
+                },
+              ],
+            },
+          });
+        });
+      final client = HepanDirectClient(
+        config: const AppConfig(),
+        vault: vault,
+        dio: dio,
+      );
+      final snap = await client.fetchLiveThreadPage(threadId: 2513226);
+      expect(snap.posts, hasLength(1));
+      final p = snap.posts.single;
+      expect(p.isAnonymous, isTrue);
+      expect(p.author, '匿名');
+      expect(p.authorId, isNull);
+      expect(p.avatarUrl, isNull);
     });
   });
 

@@ -240,8 +240,16 @@ class FuckUestcClient {
           final skipAuth = response.requestOptions.extra['skipAuth'] == true;
           if (isUnauthorized && !alreadyRetried && !skipAuth) {
             try {
-              final fresh =
-                  await oauthService.getValidAccessToken(forceRefresh: true);
+              final rawAuth =
+                  response.requestOptions.headers['Authorization']?.toString() ??
+                      '';
+              final sentBearer = rawAuth.startsWith('Bearer ')
+                  ? rawAuth.substring(7).trim()
+                  : null;
+              final fresh = await oauthService.getValidAccessToken(
+                forceRefresh: true,
+                failedAccessToken: sentBearer,
+              );
               if (fresh != null && fresh.isNotEmpty) {
                 final retryOpts = response.requestOptions;
                 retryOpts.extra['_retried401'] = true;
@@ -904,24 +912,44 @@ class FuckUestcClient {
     return HistoryListResponse.fromJson(json);
   }
 
-  /// `POST /api/read-progress/sync` (BUG-2 fixed: wraps payload in `entries`)
-  Future<void> syncReadProgress({
+  /// `POST /api/read-progress/sync` (wraps payload in `entries` with full
+  /// Web-parity fields: `last_read_ts`, `total_posts`, `last_read_reply_count`,
+  /// and `updated_at` so threads opened in the App never stay stuck on
+  /// "有新回复" / false unread reply counts).
+  ///
+  /// Returns the server-reported `accepted` entry count.
+  Future<int> syncReadProgress({
     required int threadId,
     required int lastFloor,
     int? lastPage,
+    int? lastReadTs,
+    int? totalPosts,
+    int? lastReadReplyCount,
+    int? updatedAt,
   }) async {
-    await postJsonMap(
+    final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final effectiveUpdatedAt =
+        (updatedAt != null && updatedAt > 0) ? updatedAt : nowSec;
+    final effectiveLastReadTs =
+        (lastReadTs != null && lastReadTs > 0) ? lastReadTs : effectiveUpdatedAt;
+    final resp = await postJsonMap(
       '/api/read-progress/sync',
       body: <String, dynamic>{
         'entries': <Map<String, dynamic>>[
           <String, dynamic>{
             'thread_id': threadId,
             'last_floor': lastFloor,
-            if (lastPage != null) 'last_page': lastPage,
+            if (lastPage != null && lastPage > 0) 'last_page': lastPage,
+            'last_read_ts': effectiveLastReadTs,
+            if (totalPosts != null && totalPosts > 0) 'total_posts': totalPosts,
+            if (lastReadReplyCount != null && lastReadReplyCount >= 0)
+              'last_read_reply_count': lastReadReplyCount,
+            'updated_at': effectiveUpdatedAt,
           },
         ],
       },
     );
+    return jsonIntOr(resp['accepted'], 0);
   }
 
   /// `POST /api/read-progress/dismiss` — mark all threads (or one forum) as read
@@ -1042,14 +1070,24 @@ class FuckUestcClient {
   /// `POST /api/feed/not-interested`
   Future<void> markNotInterested({
     required int threadId,
+    int? replyCount,
     String? reason,
   }) async {
     await postJsonMap(
       '/api/feed/not-interested',
       body: <String, dynamic>{
         'thread_id': threadId,
+        if (replyCount != null && replyCount >= 0) 'reply_count': replyCount,
         if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
       },
+    );
+  }
+
+  /// `POST /api/preferences/icon` — sync chosen site icon style to Web account.
+  Future<void> syncSiteIconPreference(String iconStyle) async {
+    await postJsonMap(
+      '/api/preferences/icon',
+      body: <String, dynamic>{'icon_style': iconStyle},
     );
   }
 
@@ -1098,17 +1136,32 @@ class FuckUestcClient {
     required String message,
     int? replyToPostId,
     bool isAnonymous = false,
+    String? idempotencyKey,
   }) async {
-    return postJsonMap(
+    final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
+        ? idempotencyKey.trim()
+        : 'app-${DateTime.now().toUtc().millisecondsSinceEpoch}-${Object.hash(threadId, message).toRadixString(36)}';
+    final resp = await postJsonMap(
       '/api/bbs/reply',
       body: <String, dynamic>{
         'thread_id': threadId,
         'message': message,
+        'idempotency_key': key,
         if (replyToPostId != null && replyToPostId > 0)
           'reply_to_post_id': replyToPostId,
         if (isAnonymous) 'is_anonymous': true,
       },
     );
+    if (resp['ok'] == false) {
+      throw FuckUestcApiException(
+        statusCode: 400,
+        code: jsonString(resp['code']) ?? 'REPLY_FAILED',
+        message: jsonString(resp['message']) ??
+            jsonString(resp['error']) ??
+            '云端回帖未确认成功，请稍后核对后再试。',
+      );
+    }
+    return resp;
   }
 
   // -------------------------------------------------------------------------

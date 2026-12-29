@@ -91,7 +91,20 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   String _searchQuery = '';
   int _activeLocalMatchIndex = 0;
   bool _searchingRemote = false;
+  bool _remoteSearchHasMore = false;
   List<SearchHit> _remoteSearchHits = const <SearchHit>[];
+
+  // Request generation & viewport read-watermark tracking (P0-2 / P1-4 / P1-5)
+  int _loadSeq = 0;
+  int _searchSeq = 0;
+  int _highestViewedFloor = 0;
+  int _highestViewedPage = 1;
+  int _lastSyncedFloor = 0;
+  int _lastSyncedPage = 0;
+  Timer? _readSyncTimer;
+  int _readSignalSeq = 0;
+  FuckUestcClient? _cachedClient;
+  bool _canFlushOnDispose = false;
 
   // Multi-select collage state
   bool _multiSelectMode = false;
@@ -103,6 +116,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     _page = widget.initialPage;
     _activeHighlightPid = widget.highlightPid;
     _activeHighlightFloor = widget.targetFloor;
+    _scrollController.addListener(_onThreadScroll);
 
     if (widget.initialDetail != null) {
       _detail = widget.initialDetail;
@@ -126,13 +140,177 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
 
   @override
   void dispose() {
+    _readSyncTimer?.cancel();
+    _flushPendingReadWatermarkOnExit();
     _pulseTimer?.cancel();
+    _scrollController.removeListener(_onThreadScroll);
     _replyController.dispose();
     _replyFocusNode.dispose();
     _scrollController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
     super.dispose();
+  }
+
+  void _onThreadScroll() {
+    final detail = _detail;
+    if (detail == null || !_filter.isDefault || detail.posts.isEmpty) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    final viewportHeight = MediaQuery.maybeSizeOf(context)?.height ?? 800.0;
+
+    var visibleMaxFloor = 0;
+    for (final post in detail.posts) {
+      final ctx = _floorKeys[post.sourcePostId]?.currentContext;
+      final ro = ctx?.findRenderObject();
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final top = ro.localToGlobal(Offset.zero).dy;
+        if (top <= viewportHeight - 60.0 && post.sequenceNo > visibleMaxFloor) {
+          visibleMaxFloor = post.sequenceNo;
+        }
+      }
+    }
+
+    if (visibleMaxFloor <= 0) {
+      final minFloor = detail.posts.first.sequenceNo;
+      final maxFloor = detail.posts.last.sequenceNo;
+      final totalExtent = pos.maxScrollExtent + pos.viewportDimension;
+      final ratio = totalExtent > 0
+          ? ((pos.pixels + pos.viewportDimension) / totalExtent).clamp(0.0, 1.0)
+          : 1.0;
+      visibleMaxFloor =
+          (minFloor + ((maxFloor - minFloor) * ratio)).round().clamp(
+                minFloor,
+                maxFloor,
+              );
+    }
+
+    if (visibleMaxFloor > _highestViewedFloor) {
+      _highestViewedFloor = visibleMaxFloor;
+      _highestViewedPage = detail.page;
+      _scheduleReadWatermarkSync(detail);
+    }
+  }
+
+  void _scheduleReadWatermarkSync(ThreadDetailResponse detail) {
+    if (_readSyncTimer != null) return;
+    _readSyncTimer = Timer(const Duration(milliseconds: 800), () {
+      _readSyncTimer = null;
+      if (!mounted) return;
+      final latestDetail = _detail;
+      if (latestDetail == null || !_filter.isDefault) return;
+      if (_highestViewedFloor > _lastSyncedFloor ||
+          (_highestViewedFloor == _lastSyncedFloor &&
+              _highestViewedPage > _lastSyncedPage)) {
+        unawaited(
+          _syncReadWatermark(
+            detail: latestDetail,
+            floor: _highestViewedFloor,
+            page: _highestViewedPage,
+          ),
+        );
+      }
+    });
+  }
+
+  void _flushPendingReadWatermarkOnExit() {
+    final detail = _detail;
+    final client = _cachedClient;
+    if (detail == null ||
+        client == null ||
+        !_canFlushOnDispose ||
+        !_filter.isDefault ||
+        detail.posts.isEmpty) {
+      return;
+    }
+    if (_highestViewedFloor <= _lastSyncedFloor) return;
+    final floorToSend = _highestViewedFloor;
+    final pageToSend = _highestViewedPage > 0 ? _highestViewedPage : detail.page;
+    final payload = _buildReadProgressParams(detail, floorToSend);
+    unawaited(
+      client
+          .syncReadProgress(
+            threadId: widget.threadId,
+            lastFloor: floorToSend,
+            lastPage: pageToSend,
+            lastReadTs: payload.lastReadTs,
+            totalPosts: payload.totalPosts,
+            lastReadReplyCount: payload.lastReadReplyCount,
+            updatedAt: payload.updatedAt,
+          )
+          .catchError((_) => 0),
+    );
+  }
+
+  ({int lastReadTs, int totalPosts, int lastReadReplyCount, int updatedAt})
+      _buildReadProgressParams(ThreadDetailResponse detail, int floor) {
+    final maxPostTs = detail.posts
+        .map((p) => p.postedAt ?? 0)
+        .fold<int>(0, (a, b) => a > b ? a : b);
+    final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final threadLatestTs = detail.thread.latestPostAt ?? 0;
+    final threadCreatedTs = detail.thread.createdAt ?? 0;
+    var effectiveLatestTs = threadLatestTs;
+    if (maxPostTs > effectiveLatestTs) effectiveLatestTs = maxPostTs;
+    if (threadCreatedTs > effectiveLatestTs) {
+      effectiveLatestTs = threadCreatedTs;
+    }
+    final archivedReplies = detail.totalPosts > 1 ? detail.totalPosts - 1 : 0;
+    final effectiveReplyCount = detail.thread.replyCount > archivedReplies
+        ? detail.thread.replyCount
+        : archivedReplies;
+    final effectiveTotalPosts = detail.totalPosts > effectiveReplyCount + 1
+        ? detail.totalPosts
+        : effectiveReplyCount + 1;
+    return (
+      lastReadTs: effectiveLatestTs > 0 ? effectiveLatestTs : nowSec,
+      totalPosts: effectiveTotalPosts,
+      lastReadReplyCount: effectiveReplyCount,
+      updatedAt: nowSec,
+    );
+  }
+
+  Future<void> _syncReadWatermark({
+    required ThreadDetailResponse detail,
+    required int floor,
+    required int page,
+  }) async {
+    final session = ref.read(authSessionProvider);
+    if (!_filter.isDefault || session.isDemoMode || !session.isAuthenticated) {
+      return;
+    }
+    final client = ref.read(fuckUestcClientProvider);
+    _cachedClient = client;
+    _canFlushOnDispose = true;
+    final targetFloor = floor > 0 ? floor : 1;
+    final targetPage = page > 0 ? page : detail.page;
+    final payload = _buildReadProgressParams(detail, targetFloor);
+    try {
+      final accepted = await client.syncReadProgress(
+        threadId: widget.threadId,
+        lastFloor: targetFloor,
+        lastPage: targetPage,
+        lastReadTs: payload.lastReadTs,
+        totalPosts: payload.totalPosts,
+        lastReadReplyCount: payload.lastReadReplyCount,
+        updatedAt: payload.updatedAt,
+      );
+      if (accepted > 0) {
+        if (targetFloor > _lastSyncedFloor) {
+          _lastSyncedFloor = targetFloor;
+          _lastSyncedPage = targetPage;
+        }
+        if (mounted) {
+          ref.read(threadReadSyncedProvider.notifier).state = (
+            threadId: widget.threadId,
+            lastFloor: _lastSyncedFloor,
+            seq: ++_readSignalSeq,
+          );
+        }
+      }
+    } catch (_) {
+      // Non-fatal: keep _lastSyncedFloor unadvanced so next scroll/exit retries.
+    }
   }
 
   bool get _hasPendingTarget =>
@@ -206,9 +384,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     required int page,
     bool scrollToTarget = false,
   }) async {
+    final reqSeq = ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _detail = DemoFixtures.threadDetail(widget.threadId);
         _page = 1;
@@ -231,13 +410,16 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     try {
       final readingPrefs =
           await ref.read(readingPreferencesProvider.notifier).ensureLoaded();
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       final postsPerPage = readingPrefs.postsPerPage;
       if (_filter.isDefault && postsPerPage == 20) {
         final cached = await ref
             .read(localStoreProvider)
             .readThreadCache(widget.threadId, page);
-        if (mounted && cached != null && _detail == null) {
+        if (mounted &&
+            _loadSeq == reqSeq &&
+            cached != null &&
+            _detail == null) {
           setState(() {
             _detail = cached;
             _loading = false;
@@ -253,7 +435,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
             page: page,
             pageSize: postsPerPage,
           );
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _detail = detail;
         _page = detail.page;
@@ -269,22 +451,29 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         );
       }
 
-      if (detail.posts.isNotEmpty) {
-        final maxFloor = detail.posts
-            .map((p) => p.sequenceNo)
-            .fold<int>(0, (a, b) => a > b ? a : b);
-        if (maxFloor > 0) {
-          unawaited(
-            ref
-                .read(fuckUestcClientProvider)
-                .syncReadProgress(
-                  threadId: widget.threadId,
-                  lastFloor: maxFloor,
-                  lastPage: detail.page,
-                )
-                .catchError((_) {}),
-          );
+      if (_filter.isDefault &&
+          !ref.read(authSessionProvider).isDemoMode &&
+          detail.posts.isNotEmpty) {
+        // P0-2 viewport-aware watermark: start at target/top floor and measure
+        // real visible floors right after layout instead of guessing page end.
+        final initialFloor =
+            (_activeHighlightFloor != null && _activeHighlightFloor! > 0)
+                ? _activeHighlightFloor!
+                : detail.posts.first.sequenceNo;
+        if (initialFloor > _highestViewedFloor) {
+          _highestViewedFloor = initialFloor;
+          _highestViewedPage = detail.page;
         }
+        unawaited(
+          _syncReadWatermark(
+            detail: detail,
+            floor: _highestViewedFloor,
+            page: _highestViewedPage,
+          ),
+        );
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _onThreadScroll();
+        });
       }
 
       if (scrollToTarget && _hasPendingTarget) {
@@ -298,13 +487,13 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         unawaited(_overlayLiveHepanPage(forceRefresh: false));
       }
     } on FuckUestcApiException catch (err) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _loading = false;
         _error = err.message;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _loading = false;
         _error = '加载帖子失败，请检查网络连接。';
@@ -517,6 +706,14 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   Future<void> _overlayLiveHepanPage({required bool forceRefresh}) async {
     final detail = _detail;
     if (detail == null) return;
+    if (!_filter.isDefault) {
+      if (forceRefresh && mounted) {
+        ref.read(xToastProvider.notifier).show(
+              '请先切回「全部楼层」再刷新实时回复',
+            );
+      }
+      return;
+    }
     if (ref.read(authSessionProvider).hepanSession == null) {
       if (forceRefresh && mounted) {
         ref.read(xToastProvider.notifier).show(
@@ -528,21 +725,33 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
       return;
     }
 
+    final reqSeq = _loadSeq;
+    final reqPage = _page;
+    final reqFilter = _filter;
+
     setState(() => _liveRefreshing = true);
     try {
       final snapshot = await ref
           .read(hepanDirectClientProvider)
           .fetchLiveThreadPage(
             threadId: widget.threadId,
-            page: _page,
+            page: reqPage,
             forceRefresh: forceRefresh,
           );
-      if (!mounted) return;
+      if (!mounted ||
+          _loadSeq != reqSeq ||
+          _page != reqPage ||
+          _filter != reqFilter ||
+          _detail == null) {
+        if (mounted) setState(() => _liveRefreshing = false);
+        return;
+      }
 
+      final currentDetail = _detail!;
       final existingByPid = <String, PostItem>{
-        for (final p in detail.posts) p.sourcePostId: p,
+        for (final p in currentDetail.posts) p.sourcePostId: p,
       };
-      final merged = detail.posts.map((post) {
+      final merged = currentDetail.posts.map((post) {
         final liveCounts = snapshot.counts[post.sourcePostId];
         if (liveCounts == null) return post;
         return post.copyWith(
@@ -551,14 +760,18 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         );
       }).toList();
 
-      for (final livePost in snapshot.posts) {
-        if (!existingByPid.containsKey(livePost.sourcePostId)) {
-          merged.add(livePost);
+      final canAppendNewFloors =
+          reqFilter.isDefault && currentDetail.pageSize == 20;
+      if (canAppendNewFloors) {
+        for (final livePost in snapshot.posts) {
+          if (!existingByPid.containsKey(livePost.sourcePostId)) {
+            merged.add(livePost);
+          }
         }
       }
 
       setState(() {
-        _detail = detail.copyWith(posts: merged);
+        _detail = currentDetail.copyWith(posts: merged);
         _hasLiveOverlay = true;
         _liveRefreshing = false;
       });
@@ -617,6 +830,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
       postId: pid,
       support: support,
       current: current,
+      fuckuestcUserId: session.bootstrap?.user.id,
       boundBbsUid: session.boundBbsUid,
       boundBbsUsername: session.boundBbsUsername,
       allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
@@ -759,8 +973,9 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     _replyFocusNode.requestFocus();
   }
 
-  Future<void> _submitReply() async {
-    final text = _replyController.text.trim();
+  Future<void> _submitReply({bool allowDirectOnlyOnMismatch = false}) async {
+    final submittedRaw = _replyController.text;
+    final text = submittedRaw.trim();
     if (text.isEmpty || _sendingReply) return;
     final detail = _detail;
     if (detail == null) return;
@@ -768,7 +983,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     final session = ref.read(authSessionProvider);
     final hasDirect =
         session.hepanSession != null && session.hepanSession!.isValid;
-    final hasServerFallback = !hasDirect && session.hasServerHepanFallback;
+    final hasServerFallback = session.hasServerHepanFallback;
     if (!hasDirect && !hasServerFallback) {
       ref.read(xToastProvider.notifier).show(
             '请先连接清水河畔账号再发布回复',
@@ -779,56 +994,110 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
       return;
     }
 
-    setState(() => _sendingReply = true);
+    // P0-1 / P1-3: Enforce the exact same Hepan account mismatch guard on
+    // replies as reactions so mismatched local sessions never silently post
+    // under the wrong public Hepan identity.
+    if (hasDirect && !allowDirectOnlyOnMismatch) {
+      final match = session.accountMatch;
+      if (match != null && match.isMismatch) {
+        final choice = await showAccountMismatchDialog(context, match: match);
+        if (!mounted) return;
+        if (choice == MismatchResolution.reloginBoundAccount) {
+          await context.push('/hepan-connect');
+        } else if (choice == MismatchResolution.directOnlyWithoutSync) {
+          await _submitReply(allowDirectOnlyOnMismatch: true);
+        }
+        return;
+      }
+    }
+
+    final reqSeq = _loadSeq;
+    final reqFilter = _filter;
+    final reqPage = _page;
+    final submittedAnon = _isAnonymous;
     final quoted = _replyTarget;
     final allowAnon = detail.thread.allowAnonymous ||
         detail.thread.forumId == AppConfig.secretGardenForumId;
+    final idempotencyKey =
+        'app-${DateTime.now().toUtc().millisecondsSinceEpoch}-${widget.threadId}';
+
+    setState(() => _sendingReply = true);
 
     try {
       int? createdPid;
       int? createdPos;
+      var usedDirect = hasDirect;
       if (hasDirect) {
-        final result = await ref.read(hepanDirectClientProvider).postReply(
-              threadId: widget.threadId,
-              message: text,
-              replyToPostId: quoted?.numericPostId,
-              isAnonymous: allowAnon && _isAnonymous,
-            );
-        createdPid = result.postId;
-        createdPos = result.position;
+        try {
+          final result = await ref.read(hepanDirectClientProvider).postReply(
+                threadId: widget.threadId,
+                message: text,
+                replyToPostId: quoted?.numericPostId,
+                isAnonymous: allowAnon && submittedAnon,
+              );
+          createdPid = result.postId;
+          createdPos = result.position;
+        } on HepanSessionExpiredException {
+          if (hasServerFallback) {
+            usedDirect = false;
+            final resp =
+                await ref.read(fuckUestcClientProvider).postReplyViaServer(
+                      threadId: widget.threadId,
+                      message: text,
+                      replyToPostId: quoted?.numericPostId,
+                      isAnonymous: allowAnon && submittedAnon,
+                      idempotencyKey: idempotencyKey,
+                    );
+            createdPid = jsonInt(resp['post_id'] ?? resp['pid']);
+            createdPos = jsonInt(resp['position'] ?? resp['sequence_no']);
+          } else {
+            rethrow;
+          }
+        }
       } else {
         final resp = await ref.read(fuckUestcClientProvider).postReplyViaServer(
               threadId: widget.threadId,
               message: text,
               replyToPostId: quoted?.numericPostId,
-              isAnonymous: allowAnon && _isAnonymous,
+              isAnonymous: allowAnon && submittedAnon,
+              idempotencyKey: idempotencyKey,
             );
         createdPid = jsonInt(resp['post_id'] ?? resp['pid']);
         createdPos = jsonInt(resp['position'] ?? resp['sequence_no']);
       }
       if (!mounted) return;
 
+      final currentDetail = _detail;
+      final canAppendInline = currentDetail != null &&
+          _loadSeq == reqSeq &&
+          _filter == reqFilter &&
+          _page == reqPage &&
+          _filter.isDefault;
+
       final nextSeq = createdPos ??
-          (detail.posts
+          (((currentDetail ?? detail)
+                  .posts
                   .map((p) => p.sequenceNo)
-                  .fold<int>(1, (a, b) => a > b ? a : b) +
+                  .fold<int>(1, (a, b) => a > b ? a : b)) +
               1);
-      final authorName = (allowAnon && _isAnonymous)
+      final authorName = (allowAnon && submittedAnon)
           ? '匿名'
-          : (hasDirect
+          : (usedDirect
               ? session.hepanSession!.bbsUsername
               : session.boundBbsUsername);
-      final authorUid = (allowAnon && _isAnonymous)
+      final authorUid = (allowAnon && submittedAnon)
           ? null
-          : (hasDirect ? session.hepanSession!.bbsUid : session.boundBbsUid);
+          : (usedDirect ? session.hepanSession!.bbsUid : session.boundBbsUid);
       final livePost = PostItem(
-        sourcePostId: '${createdPid ?? DateTime.now().millisecondsSinceEpoch}',
+        sourcePostId: createdPid != null
+            ? '$createdPid'
+            : 'pending_${DateTime.now().millisecondsSinceEpoch}',
         sequenceNo: nextSeq,
         author: authorName,
         authorId: authorUid,
         postedAt: DateTime.now().millisecondsSinceEpoch ~/ 1000,
         content: text,
-        isAnonymous: allowAnon && _isAnonymous,
+        isAnonymous: allowAnon && submittedAnon,
         isLiveRealtime: true,
         replyTo: quoted != null
             ? ReplyToInfo(
@@ -840,24 +1109,31 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
             : null,
       );
 
-      _replyController.clear();
+      // P1-5: Only clear editor if user hasn't typed a new draft while awaiting.
+      if (_replyController.text == submittedRaw) {
+        _replyController.clear();
+      }
       setState(() {
         _sendingReply = false;
-        _replyTarget = null;
-        _detail = detail.copyWith(
-          thread: detail.thread.copyWith(
-            replyCount: detail.thread.replyCount + 1,
-          ),
-          totalPosts: detail.totalPosts + 1,
-          posts: <PostItem>[...detail.posts, livePost],
-        );
+        if (_replyTarget == quoted) {
+          _replyTarget = null;
+        }
+        if (canAppendInline) {
+          _detail = currentDetail.copyWith(
+            thread: currentDetail.thread.copyWith(
+              replyCount: currentDetail.thread.replyCount + 1,
+            ),
+            totalPosts: currentDetail.totalPosts + 1,
+            posts: <PostItem>[...currentDetail.posts, livePost],
+          );
+        }
       });
       ref.read(hepanDirectClientProvider).invalidateLivePage(
             widget.threadId,
-            _page,
+            reqPage,
           );
       ref.read(xToastProvider.notifier).show(
-            hasDirect
+            usedDirect
                 ? '回复已直发清水河畔 (#$nextSeq楼)'
                 : '回复已通过云端河畔代发 (#$nextSeq楼)',
             kind: XToastKind.success,
@@ -998,13 +1274,15 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     _scrollToHighlightedFloor();
   }
 
-  Future<void> _runRemoteThreadSearch() async {
+  Future<void> _runRemoteThreadSearch({bool append = false}) async {
     final q = _searchController.text.trim();
     if (q.isEmpty || _searchingRemote) return;
+    final reqSeq = ++_searchSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       final matches = _localMatchingPosts();
       setState(() {
+        _remoteSearchHasMore = false;
         _remoteSearchHits = matches
             .map(
               (p) => SearchHit(
@@ -1024,19 +1302,26 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
 
     setState(() => _searchingRemote = true);
     try {
-      final resp = await ref
-          .read(fuckUestcClientProvider)
-          .searchInThread(widget.threadId, query: q);
-      if (!mounted) return;
+      final resp = await ref.read(fuckUestcClientProvider).searchInThread(
+            widget.threadId,
+            query: q,
+            filter: _filter,
+            opAuthorId: _detail?.thread.authorId,
+            offset: append ? _remoteSearchHits.length : 0,
+          );
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searchingRemote = false;
-        _remoteSearchHits = resp.hits;
+        _remoteSearchHasMore = resp.hasMore;
+        _remoteSearchHits = append
+            ? <SearchHit>[..._remoteSearchHits, ...resp.hits]
+            : resp.hits;
       });
-      if (resp.hits.isEmpty) {
-        ref.read(xToastProvider.notifier).show('全帖未找到「$q」相关内容');
+      if (!append && resp.hits.isEmpty) {
+        ref.read(xToastProvider.notifier).show('当前筛选范围内未找到「$q」相关内容');
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() => _searchingRemote = false);
       ref.read(xToastProvider.notifier).show(
             '帖内搜索失败，请稍后重试',
@@ -1312,10 +1597,13 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
               activeMatchIndex: safeMatchIdx,
               searchingRemote: _searchingRemote,
               remoteHits: _remoteSearchHits,
+              hasMoreRemote: _remoteSearchHasMore,
+              onLoadMoreRemote: () => _runRemoteThreadSearch(append: true),
               onQueryChanged: (q) {
                 setState(() {
                   _searchQuery = q;
                   _activeLocalMatchIndex = 0;
+                  _remoteSearchHasMore = false;
                 });
               },
               onSearchRemote: _runRemoteThreadSearch,
@@ -1335,6 +1623,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                   _searchQuery = '';
                   _searchController.clear();
                   _remoteSearchHits = const <SearchHit>[];
+                  _remoteSearchHasMore = false;
                 });
               },
             ),
@@ -2385,27 +2674,31 @@ class _PollCard extends StatelessWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '${opt.votes} 票',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: palette.inkSecondary,
-                          fontFeatures: XTheme.tabularFigures,
+                      if (poll.hasVotes && opt.hasVotes) ...<Widget>[
+                        const SizedBox(width: 8),
+                        Text(
+                          '${opt.votes} 票',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
                         ),
-                      ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 4),
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(999),
-                    child: LinearProgressIndicator(
-                      value: total > 0 ? (opt.votes / total).clamp(0.0, 1.0) : 0,
-                      minHeight: 6,
-                      backgroundColor: palette.divider,
-                      valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                  if (poll.hasVotes && opt.hasVotes) ...<Widget>[
+                    const SizedBox(height: 4),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(999),
+                      child: LinearProgressIndicator(
+                        value: total > 0 ? (opt.votes / total).clamp(0.0, 1.0) : 0,
+                        minHeight: 6,
+                        backgroundColor: palette.divider,
+                        valueColor: AlwaysStoppedAnimation<Color>(palette.accent),
+                      ),
                     ),
-                  ),
+                  ],
                 ],
               ),
             ),

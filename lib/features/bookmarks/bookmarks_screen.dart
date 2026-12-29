@@ -169,6 +169,8 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
     }
   }
 
+  int _loadSeq = 0;
+
   Future<void> _load({required bool reset}) async {
     if (reset) {
       setState(() {
@@ -181,9 +183,10 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
       setState(() => _loadingMore = true);
     }
 
+    final reqSeq = ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       final demoItems = <BookmarkItem>[
         BookmarkItem(
           id: 1,
@@ -261,7 +264,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
             pinned: _pinnedOnly ? true : null,
             page: targetPage,
           );
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _tags = resp.userTags;
         _page = resp.page;
@@ -274,7 +277,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
         _loadingMore = false;
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && _loadSeq == reqSeq) {
         setState(() {
           _loading = false;
           _loadingMore = false;
@@ -1395,6 +1398,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
   bool _loadingMore = false;
   bool _batchMode = false;
   int _page = 1;
+  int _historyLoadSeq = 0;
   bool _hasMore = false;
   int _total = 0;
 
@@ -1445,9 +1449,10 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
       setState(() => _loadingMore = true);
     }
 
+    final reqSeq = ++_historyLoadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _historyLoadSeq != reqSeq) return;
       final q = _searchController.text.trim().toLowerCase();
       final demo = DemoFixtures.feedCards
           .map(
@@ -1498,7 +1503,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                 : _searchController.text.trim(),
             page: targetPage,
           );
-      if (!mounted) return;
+      if (!mounted || _historyLoadSeq != reqSeq) return;
       setState(() {
         _page = resp.page;
         _total = resp.total;
@@ -1508,7 +1513,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
         _loadingMore = false;
       });
     } catch (_) {
-      if (mounted) {
+      if (mounted && _historyLoadSeq == reqSeq) {
         setState(() {
           _loading = false;
           _loadingMore = false;
@@ -1723,6 +1728,33 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
         unawaited(_load(reset: true));
       }
     });
+
+    // Clear unread reply badge ONLY after ThreadScreen confirms a genuine load
+    // & read-progress sync (prevents clearing badges on failed/offline loads).
+    ref.listen<({int threadId, int lastFloor, int seq})?>(
+      threadReadSyncedProvider,
+      (_, next) {
+        if (next == null || !mounted) return;
+        final idx = _items.indexWhere((e) => e.threadId == next.threadId);
+        if (idx < 0) return;
+        final cur = _items[idx];
+        final updatedFloor =
+            next.lastFloor > cur.lastFloor ? next.lastFloor : cur.lastFloor;
+        setState(() {
+          _items = _items
+              .map(
+                (e) => e.threadId == next.threadId
+                    ? e.copyWith(
+                        lastFloor: updatedFloor,
+                        unreadReplies: 0,
+                        hasUpdates: false,
+                      )
+                    : e,
+              )
+              .toList(growable: false);
+        });
+      },
+    );
 
     return Column(
       children: <Widget>[

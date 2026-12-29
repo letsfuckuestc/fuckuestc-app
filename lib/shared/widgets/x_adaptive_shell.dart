@@ -201,18 +201,20 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     _mobileScrollAccum = 0.0;
   }
 
+  bool _handleMobileScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final metrics = notification.metrics;
+    if (metrics.maxScrollExtent < 180.0 || metrics.pixels <= 16.0) {
+      _setMobileChromeHidden(false);
+    }
+    return false;
+  }
+
   bool _handleMobileScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
     final metrics = notification.metrics;
 
-    // Auto-reveal whenever a tab/list shrinks below scrollable height or
-    // user overscrolls upward at a clamping edge (prevents stuck-hidden bars).
-    if (notification is ScrollMetricsNotification) {
-      if (metrics.maxScrollExtent < 180.0 || metrics.pixels <= 16.0) {
-        _setMobileChromeHidden(false);
-      }
-      return false;
-    }
+    // Auto-reveal whenever user overscrolls upward at a clamping edge.
     if (notification is OverscrollNotification) {
       if (notification.overscroll < -8.0) {
         _setMobileChromeHidden(false);
@@ -502,9 +504,16 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
         key: _scaffoldKey,
         backgroundColor: palette.surface,
         drawer: const _MobileXDrawer(),
-        body: NotificationListener<ScrollNotification>(
-          onNotification: _handleMobileScroll,
-          child: widget.body,
+        // Disable left-edge drag-to-open so Android/iOS edge-back exit swipes
+        // never accidentally pull out the left navigation drawer (users open
+        // the drawer cleanly via tapping the top-left avatar).
+        drawerEnableOpenDragGesture: false,
+        body: NotificationListener<ScrollMetricsNotification>(
+          onNotification: _handleMobileScrollMetrics,
+          child: NotificationListener<ScrollNotification>(
+            onNotification: _handleMobileScroll,
+            child: widget.body,
+          ),
         ),
         bottomNavigationBar: widget.isDetailRoute
             ? null

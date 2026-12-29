@@ -131,11 +131,14 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
         );
   }
 
+  int _feedLoadSeq = 0;
+
   Future<void> _loadForumFeed(
     int forumId, {
     required int page,
     required bool append,
   }) async {
+    final reqSeq = ++_feedLoadSeq;
     if (append) {
       setState(() => _loadingMore = true);
     } else {
@@ -149,7 +152,7 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
           .toList(growable: false);
       final forum =
           DemoFixtures.forums.where((f) => f.forumId == forumId).firstOrNull;
-      if (!mounted) return;
+      if (!mounted || _feedLoadSeq != reqSeq) return;
       setState(() {
         _selectedForumName = forum?.forumName ?? '版面 #$forumId';
         _forumFeed = filtered.isEmpty ? DemoFixtures.feedCards : filtered;
@@ -217,7 +220,7 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
         resolvedPage = resp.page;
       }
 
-      if (!mounted) return;
+      if (!mounted || _feedLoadSeq != reqSeq) return;
       final startIdx = append ? _forumFeed.length : 0;
       final merged = append
           ? <FeedCardItem>[..._forumFeed, ...incoming]
@@ -234,7 +237,7 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
       });
       _preheatAvatars(merged, startIndex: startIdx);
     } catch (_) {
-      if (mounted) {
+      if (mounted && _feedLoadSeq == reqSeq) {
         setState(() {
           _loadingFeed = false;
           _loadingMore = false;

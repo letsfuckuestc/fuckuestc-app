@@ -36,16 +36,23 @@ class XAnimatedTabView extends StatefulWidget {
   State<XAnimatedTabView> createState() => _XAnimatedTabViewState();
 }
 
+/// Width (in logical pixels) reserved along both the left and right screen
+/// bezels so horizontal tab drags NEVER compete with OS edge-back gestures.
+const double kSystemEdgeBackGuardWidth = 28.0;
+
 class _XAnimatedTabViewState extends State<XAnimatedTabView>
     with TickerProviderStateMixin {
   late final AnimationController _tabClickAnim;
   late final CurvedAnimation _tabClickCurve;
+  late final Animation<double> _tabClickOpacity;
   late final AnimationController _dragSpringCtrl;
   final ValueNotifier<double> _dragDx = ValueNotifier<double>(0.0);
 
   late int _activeIndex;
   int _direction = 1;
   bool _isDragging = false;
+  bool _ignoreCurrentDrag = false;
+  double? _dragDownGlobalX;
   bool _suppressNextTabAnim = false;
   double _viewportWidth = 360.0;
   final Set<int> _mountedIndices = <int>{};
@@ -62,10 +69,13 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     _mountedIndices.add(_activeIndex);
     _tabClickAnim = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 210),
+      duration: const Duration(milliseconds: 140),
       value: 1.0,
     );
     _tabClickCurve = CurvedAnimation(parent: _tabClickAnim, curve: kEaseOut);
+    _tabClickOpacity = Tween<double>(begin: 0.55, end: 1.0).animate(
+      _tabClickCurve,
+    );
     _dragSpringCtrl = AnimationController.unbounded(vsync: this)
       ..addListener(_onDragSpringTick);
     widget.controller.addListener(_onTabChange);
@@ -133,8 +143,28 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     });
   }
 
+  void _onHorizontalDragDown(DragDownDetails details) {
+    _dragDownGlobalX = details.globalPosition.dx;
+  }
+
   void _onHorizontalDragStart(DragStartDetails details) {
     if (!_isTouchSwipeActive || widget.children.length <= 1) return;
+    final screenWidth = MediaQuery.sizeOf(context).width;
+    // Check BOTH original pointer-down X (before touch slop) and drag-start X
+    // so bezel edge-back gestures never slip past after DragStartBehavior.start
+    // arena resolution on scrollable tabs.
+    final downX = _dragDownGlobalX ?? details.globalPosition.dx;
+    final startX = details.globalPosition.dx;
+    _dragDownGlobalX = null;
+    if (screenWidth > kSystemEdgeBackGuardWidth * 3 &&
+        (downX < kSystemEdgeBackGuardWidth ||
+            downX > screenWidth - kSystemEdgeBackGuardWidth ||
+            startX < kSystemEdgeBackGuardWidth ||
+            startX > screenWidth - kSystemEdgeBackGuardWidth)) {
+      _ignoreCurrentDrag = true;
+      return;
+    }
+    _ignoreCurrentDrag = false;
     // Interruptible mid-flight: catch active release spring immediately.
     if (_dragSpringCtrl.isAnimating) {
       _dragSpringCtrl.stop();
@@ -145,7 +175,11 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
   }
 
   void _onHorizontalDragUpdate(DragUpdateDetails details) {
-    if (!_isTouchSwipeActive || widget.children.length <= 1) return;
+    if (!_isTouchSwipeActive ||
+        _ignoreCurrentDrag ||
+        widget.children.length <= 1) {
+      return;
+    }
     final delta = details.primaryDelta ?? details.delta.dx;
     if (delta == 0) return;
 
@@ -170,6 +204,10 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
   }
 
   void _onHorizontalDragEnd(DragEndDetails details) {
+    if (_ignoreCurrentDrag) {
+      _ignoreCurrentDrag = false;
+      return;
+    }
     if (!_isTouchSwipeActive || widget.children.length <= 1) return;
     final dx = _dragDx.value;
     final vx = details.velocity.pixelsPerSecond.dx;
@@ -237,6 +275,23 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     );
   }
 
+  void _onHorizontalDragCancel() {
+    _dragDownGlobalX = null;
+    _ignoreCurrentDrag = false;
+    // Never clobber an active settling release spring when an unrelated tap or
+    // vertical scroll loses the horizontal drag arena.
+    if (_dragSpringCtrl.isAnimating) return;
+    if (_isDragging) {
+      _dragDx.value = 0.0;
+      if (mounted && !widget.controller.indexIsChanging) {
+        widget.controller.offset = 0.0;
+      }
+      if (mounted) {
+        setState(() => _isDragging = false);
+      }
+    }
+  }
+
   int? _neighborIndexFor(double dx) {
     if (dx < -0.5 && _activeIndex + 1 < widget.children.length) {
       return _activeIndex + 1;
@@ -291,9 +346,11 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
 
         return GestureDetector(
           behavior: HitTestBehavior.translucent,
+          onHorizontalDragDown: _onHorizontalDragDown,
           onHorizontalDragStart: _onHorizontalDragStart,
           onHorizontalDragUpdate: _onHorizontalDragUpdate,
           onHorizontalDragEnd: _onHorizontalDragEnd,
+          onHorizontalDragCancel: _onHorizontalDragCancel,
           child: content,
         );
       },
@@ -315,35 +372,34 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
 
     // Keep ONE stable ancestor chain across idle, click-animating, and touch-
     // dragging states so Flutter NEVER unmounts/remounts tab subtrees.
-    // At rest: opacity == 1.0 (skips saveLayer), offset == Offset.zero, and
-    // _tabClickAnim is idle (0 ticks/sec).
+    // Uses compositor-level FadeTransition (zero per-frame RenderOpacity rebuild)
+    // and skips opacity layers completely at rest (opacity == 1.0).
     return Offstage(
       offstage: !visible,
       child: TickerMode(
         enabled: isActive,
-        child: AnimatedBuilder(
-          animation: curved,
-          child: RepaintBoundary(child: widget.children[index]),
-          builder: (context, child) {
-            var slideDx = 0.0;
-            var opacity = 1.0;
-            if (dragging && visible) {
-              slideDx = isActive
-                  ? dx
-                  : (index > _activeIndex ? dx + width : dx - width);
-            } else if (isActive && _tabClickAnim.isAnimating && !reduced) {
-              final t = curved.value;
-              slideDx = (1.0 - t) * 16.0 * _direction;
-              opacity = (0.25 + 0.75 * t).clamp(0.0, 1.0);
-            }
-            return Opacity(
-              opacity: opacity,
-              child: Transform.translate(
+        child: FadeTransition(
+          opacity: (isActive && !dragging && !reduced)
+              ? _tabClickOpacity
+              : kAlwaysCompleteAnimation,
+          child: AnimatedBuilder(
+            animation: curved,
+            child: RepaintBoundary(child: widget.children[index]),
+            builder: (context, child) {
+              var slideDx = 0.0;
+              if (dragging && visible) {
+                slideDx = isActive
+                    ? dx
+                    : (index > _activeIndex ? dx + width : dx - width);
+              } else if (isActive && _tabClickAnim.isAnimating && !reduced) {
+                slideDx = (1.0 - curved.value) * 10.0 * _direction;
+              }
+              return Transform.translate(
                 offset: Offset(slideDx, 0),
                 child: child,
-              ),
-            );
-          },
+              );
+            },
+          ),
         ),
       ),
     );

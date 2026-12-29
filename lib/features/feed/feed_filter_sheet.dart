@@ -23,7 +23,7 @@ class FeedFilterSelection {
   const FeedFilterSelection({
     this.topic,
     this.hideMask,
-    this.guardMask = 0,
+    this.guardMask,
     this.lens,
     this.showRead = false,
     this.relaxSkips = false,
@@ -36,8 +36,9 @@ class FeedFilterSelection {
   /// Explicit 7-bit `hide_mask` (`null` = inherit server/account default).
   final int? hideMask;
 
-  /// 5-bit content guardrail mask (`0` = none).
-  final int guardMask;
+  /// 5-bit content guardrail mask (`null` = inherit server preference,
+  /// `0` = explicitly disable all guardrails, `> 0` = explicit bitmask).
+  final int? guardMask;
 
   /// Active discovery lens slug (`null` = none).
   final String? lens;
@@ -52,16 +53,22 @@ class FeedFilterSelection {
   final String stage;
 
   int get effectiveHideMask => hideMask ?? FeedTaxonomy.kDefaultHideMask;
+  int get effectiveGuardMask => guardMask ?? 0;
 
   int get activeFilterCount {
     var count = 0;
     if (topic != null && topic!.isNotEmpty) count++;
     if (hideMask != null && hideMask != FeedTaxonomy.kDefaultHideMask) count++;
-    if (guardMask != 0) {
-      var m = guardMask;
-      while (m > 0) {
-        if ((m & 1) == 1) count++;
-        m >>= 1;
+    final gm = guardMask;
+    if (gm != null) {
+      if (gm == 0) {
+        count++;
+      } else {
+        var m = gm;
+        while (m > 0) {
+          if ((m & 1) == 1) count++;
+          m >>= 1;
+        }
       }
     }
     if (lens != null && lens!.isNotEmpty) count++;
@@ -79,6 +86,7 @@ class FeedFilterSelection {
     int? hideMask,
     bool clearHideMask = false,
     int? guardMask,
+    bool clearGuardMask = false,
     String? lens,
     bool clearLens = false,
     bool? showRead,
@@ -88,7 +96,7 @@ class FeedFilterSelection {
     return FeedFilterSelection(
       topic: clearTopic ? null : (topic ?? this.topic),
       hideMask: clearHideMask ? null : (hideMask ?? this.hideMask),
-      guardMask: guardMask ?? this.guardMask,
+      guardMask: clearGuardMask ? null : (guardMask ?? this.guardMask),
       lens: clearLens ? null : (lens ?? this.lens),
       showRead: showRead ?? this.showRead,
       relaxSkips: relaxSkips ?? this.relaxSkips,
@@ -164,6 +172,7 @@ class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
   late int _hideMask;
   late bool _explicitHideMask;
   late int _guardMask;
+  late bool _explicitGuardMask;
   late String? _lens;
   late bool _showRead;
   late bool _relaxSkips;
@@ -176,7 +185,8 @@ class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
     _topic = widget.initial.topic;
     _explicitHideMask = widget.initial.hideMask != null;
     _hideMask = widget.initial.effectiveHideMask;
-    _guardMask = widget.initial.guardMask;
+    _explicitGuardMask = widget.initial.guardMask != null;
+    _guardMask = widget.initial.effectiveGuardMask;
     _lens = widget.initial.lens;
     _showRead = widget.initial.showRead;
     _relaxSkips = widget.initial.relaxSkips;
@@ -212,7 +222,10 @@ class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
   }
 
   void _toggleGuardBit(int bit) {
-    setState(() => _guardMask ^= bit);
+    setState(() {
+      _explicitGuardMask = true;
+      _guardMask ^= bit;
+    });
   }
 
   void _resetAll() {
@@ -220,6 +233,7 @@ class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
       _topic = null;
       _explicitHideMask = false;
       _hideMask = FeedTaxonomy.kDefaultHideMask;
+      _explicitGuardMask = false;
       _guardMask = 0;
       _lens = null;
       _showRead = false;
@@ -233,7 +247,7 @@ class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
     return FeedFilterSelection(
       topic: _topic,
       hideMask: _explicitHideMask ? _hideMask : null,
-      guardMask: _guardMask,
+      guardMask: _explicitGuardMask ? _guardMask : null,
       lens: _lens,
       showRead: _showRead,
       relaxSkips: _relaxSkips,

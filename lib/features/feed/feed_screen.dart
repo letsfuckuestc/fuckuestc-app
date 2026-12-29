@@ -319,11 +319,13 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
   List<FeedCardItem> _items = const <FeedCardItem>[];
   FeedExhaustionMeta? _exhaustionMeta;
+  int? _caughtUpDividerIndex;
 
   bool _loadingInitial = true;
   bool _loadingMore = false;
   bool _hasMore = true;
   int _page = 1;
+  int _loadSeq = 0;
   String? _error;
   int _selectedIdx = -1;
 
@@ -334,7 +336,20 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   bool _dismissingRead = false;
 
   int _lastPreheatedStart = -1;
+
+  // P0-4 Web-parity viewport skip/impression tracking:
+  // Only cards that become >=50% visible, dwell >=600ms, leave viewport,
+  // and were NOT clicked/liked/bookmarked/not-interested are reported as skips.
   final Set<int> _reportedImpressions = <int>{};
+  final Set<int> _engagedThreadIds = <int>{};
+  final Map<int, DateTime> _visibleCardSince = <int, DateTime>{};
+  final Map<int, int> _visibleCardReplies = <int, int>{};
+  final Map<int, Map<String, dynamic>> _pendingSkipPayloads =
+      <int, Map<String, dynamic>>{};
+  final Map<int, GlobalKey> _cardKeys = <int, GlobalKey>{};
+  Timer? _skipFlushTimer;
+  FuckUestcClient? _cachedClient;
+  bool _canFlushSkipsOnDispose = false;
 
   @override
   bool get wantKeepAlive => true;
@@ -343,12 +358,17 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   void initState() {
     super.initState();
     _scrollController.addListener(_onDesktopScroll);
+    widget.tabController.addListener(_onHostTabChanged);
     unawaited(_hydrateAndLoad());
   }
 
   @override
   void didUpdateWidget(covariant _FeedTabPane oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.tabController != widget.tabController) {
+      oldWidget.tabController.removeListener(_onHostTabChanged);
+      widget.tabController.addListener(_onHostTabChanged);
+    }
     if (oldWidget.filters != widget.filters) {
       _selectedIdx = -1;
       unawaited(_loadPage(1, append: false));
@@ -357,10 +377,23 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
   @override
   void dispose() {
+    _skipFlushTimer?.cancel();
+    _collectAndFlushSkips(forceLeaveAll: true, fromDispose: true);
+    widget.tabController.removeListener(_onHostTabChanged);
     _scrollController
       ..removeListener(_onDesktopScroll)
       ..dispose();
     super.dispose();
+  }
+
+  void _onHostTabChanged() {
+    if (widget.tabController.index != widget.tabIndex) {
+      _collectAndFlushSkips(forceLeaveAll: true);
+    } else {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sampleViewportImpressions();
+      });
+    }
   }
 
   void _onDesktopScroll() {
@@ -383,46 +416,163 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _lastPreheatedStart = approxStart;
         _preheatAvatarsAround(approxStart);
       }
+      _sampleViewportImpressions();
     }
   }
 
   void _preheatAvatarsAround(int startIndex) {
     if (!ref.read(xNetworkImagesEnabledProvider) || _items.isEmpty) return;
-    final authorIds = _items.map((e) => e.authorId).toList(growable: false);
+    final safeStart = startIndex.clamp(0, _items.length - 1);
+    final end = (safeStart + 10).clamp(safeStart, _items.length);
+    final windowIds = <int?>[
+      for (var i = safeStart; i < end; i++) _items[i].authorId,
+    ];
     ref.read(avatarPreheaterProvider).preheatWindow(
-          authorIds,
-          startIndex: startIndex,
-          count: 10,
+          windowIds,
+          count: windowIds.length,
         );
   }
 
-  void _reportImpressions(List<FeedCardItem> batch) {
-    if (!ref.read(xNetworkImagesEnabledProvider)) return;
-    if (widget.kind != _FeedTabKind.forYou &&
-        widget.kind != _FeedTabKind.quality) {
+  bool get _supportsSkipImpressions =>
+      widget.kind == _FeedTabKind.forYou ||
+      widget.kind == _FeedTabKind.quality;
+
+  void _sampleViewportImpressions() {
+    if (!_supportsSkipImpressions || !_isActiveCurrentTab) return;
+    final session = ref.read(authSessionProvider);
+    if (!session.isAuthenticated || session.isDemoMode) {
+      _canFlushSkipsOnDispose = false;
       return;
     }
-    final session = ref.read(authSessionProvider);
-    if (!session.isAuthenticated || session.isDemoMode) return;
-    final payload = <Map<String, dynamic>>[];
-    for (var i = 0; i < batch.length; i++) {
-      final tid = batch[i].threadId;
-      if (tid <= 0 || _reportedImpressions.contains(tid)) continue;
-      _reportedImpressions.add(tid);
-      payload.add(<String, dynamic>{
-        'tid': tid,
-        'surface': widget.kind.cacheKey,
-        'pos': i,
-      });
+    _cachedClient = ref.read(fuckUestcClientProvider);
+    _canFlushSkipsOnDispose = true;
+    final viewportHeight = MediaQuery.maybeSizeOf(context)?.height ?? 0.0;
+    if (viewportHeight <= 0) return;
+
+    final now = DateTime.now();
+    final currentlyVisible = <int>{};
+    for (final item in _items) {
+      final tid = item.threadId;
+      if (tid <= 0 ||
+          _engagedThreadIds.contains(tid) ||
+          _reportedImpressions.contains(tid)) {
+        continue;
+      }
+      final ctx = _cardKeyFor(item).currentContext;
+      final ro = ctx?.findRenderObject();
+      if (ro is! RenderBox || !ro.hasSize || !ro.attached) continue;
+      final height = ro.size.height;
+      if (height <= 0) continue;
+      final top = ro.localToGlobal(Offset.zero).dy;
+      final bottom = top + height;
+      final visTop = top < 0 ? 0.0 : top;
+      final visBottom = bottom > viewportHeight ? viewportHeight : bottom;
+      final visibleFraction =
+          visBottom > visTop ? (visBottom - visTop) / height : 0.0;
+      if (visibleFraction >= 0.5) {
+        currentlyVisible.add(tid);
+        _visibleCardSince.putIfAbsent(tid, () => now);
+        _visibleCardReplies[tid] = item.replyCount;
+      }
     }
-    if (payload.isNotEmpty) {
-      unawaited(
-        ref
-            .read(fuckUestcClientProvider)
-            .sendFeedImpressions(payload)
-            .catchError((_) {}),
-      );
+
+    final leftTids = _visibleCardSince.keys
+        .where((tid) => !currentlyVisible.contains(tid))
+        .toList(growable: false);
+    for (final tid in leftTids) {
+      final started = _visibleCardSince.remove(tid);
+      final rc = _visibleCardReplies.remove(tid) ?? 0;
+      if (started == null ||
+          _engagedThreadIds.contains(tid) ||
+          _reportedImpressions.contains(tid)) {
+        continue;
+      }
+      final elapsedMs = now.difference(started).inMilliseconds;
+      if (elapsedMs >= 600) {
+        _pendingSkipPayloads[tid] = <String, dynamic>{
+          'tid': tid,
+          'weight': elapsedMs >= 2500 ? 1.0 : 0.6,
+          'reply_count': rc,
+        };
+      }
     }
+    if (_pendingSkipPayloads.isNotEmpty) {
+      _scheduleSkipFlush();
+    }
+  }
+
+  void _scheduleSkipFlush() {
+    if (_skipFlushTimer != null) return;
+    _skipFlushTimer = Timer(const Duration(seconds: 2), () {
+      _skipFlushTimer = null;
+      _collectAndFlushSkips(forceLeaveAll: false);
+    });
+  }
+
+  void _collectAndFlushSkips({
+    required bool forceLeaveAll,
+    bool fromDispose = false,
+  }) {
+    if (!_supportsSkipImpressions) return;
+    FuckUestcClient? client = _cachedClient;
+    if (!fromDispose && mounted) {
+      final session = ref.read(authSessionProvider);
+      if (!session.isAuthenticated || session.isDemoMode) {
+        _canFlushSkipsOnDispose = false;
+        return;
+      }
+      client = ref.read(fuckUestcClientProvider);
+      _cachedClient = client;
+      _canFlushSkipsOnDispose = true;
+    } else if (!_canFlushSkipsOnDispose) {
+      return;
+    }
+    final activeClient = client;
+    if (activeClient == null) return;
+
+    if (forceLeaveAll && _visibleCardSince.isNotEmpty) {
+      final now = DateTime.now();
+      for (final entry in _visibleCardSince.entries) {
+        final tid = entry.key;
+        final rc = _visibleCardReplies[tid] ?? 0;
+        if (_engagedThreadIds.contains(tid) ||
+            _reportedImpressions.contains(tid)) {
+          continue;
+        }
+        final elapsedMs = now.difference(entry.value).inMilliseconds;
+        if (elapsedMs >= 600) {
+          _pendingSkipPayloads[tid] = <String, dynamic>{
+            'tid': tid,
+            'weight': elapsedMs >= 2500 ? 1.0 : 0.6,
+            'reply_count': rc,
+          };
+        }
+      }
+      _visibleCardSince.clear();
+      _visibleCardReplies.clear();
+    }
+
+    if (_pendingSkipPayloads.isEmpty) return;
+    final batchEntries = _pendingSkipPayloads.entries
+        .where((e) =>
+            !_engagedThreadIds.contains(e.key) &&
+            !_reportedImpressions.contains(e.key))
+        .take(50)
+        .toList(growable: false);
+    for (final e in batchEntries) {
+      _pendingSkipPayloads.remove(e.key);
+    }
+    if (batchEntries.isEmpty) return;
+
+    final batch = batchEntries.map((e) => e.value).toList(growable: false);
+    final tids = batchEntries.map((e) => e.key).toList(growable: false);
+    unawaited(
+      activeClient.sendFeedImpressions(batch).then((_) {
+        _reportedImpressions.addAll(tids);
+      }).catchError((_) {
+        // Keep unreported on transient failure so valid skips are not lost.
+      }),
+    );
   }
 
   bool get _isDefaultUnfiltered {
@@ -461,9 +611,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   }
 
   Future<void> _loadPage(int page, {required bool append}) async {
+    final reqSeq = ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       final demoItems = DemoFixtures.feedCards;
       final demoMeta = widget.kind == _FeedTabKind.forYou
           ? const FeedExhaustionMeta(
@@ -481,13 +632,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _loadingMore = false;
         _error = null;
         _exhaustionMeta = demoMeta;
+        _caughtUpDividerIndex = demoMeta?.dividerIndex;
       });
       widget.onExhaustionMeta(demoMeta);
       return;
     }
 
     if (!session.isAuthenticated) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _loadingInitial = false;
         _loadingMore = false;
@@ -513,7 +665,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             page: page,
             topic: f.topic,
             hideMask: f.hideMask,
-            guardMask: f.guardMask > 0 ? f.guardMask : null,
+            guardMask: f.guardMask,
             lens: f.lens,
             showRead: f.showRead ? true : null,
             relaxSkips: f.relaxSkips ? true : null,
@@ -525,7 +677,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             topic: f.topic,
             unreadOnly: _unreadOnly ? true : null,
             hideMask: f.hideMask,
-            guardMask: f.guardMask > 0 ? f.guardMask : null,
+            guardMask: f.guardMask,
             lens: f.lens,
           ),
         _FeedTabKind.latest => await client.fetchLatestFeed(
@@ -534,7 +686,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             topic: f.topic,
             unreadOnly: _unreadOnly ? true : null,
             hideMask: f.hideMask,
-            guardMask: f.guardMask > 0 ? f.guardMask : null,
+            guardMask: f.guardMask,
             lens: f.lens,
           ),
         _FeedTabKind.quality => await client.fetchQualityFeed(
@@ -542,7 +694,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             topic: f.topic,
             window: _qualityWindow,
             hideMask: f.hideMask,
-            guardMask: f.guardMask > 0 ? f.guardMask : null,
+            guardMask: f.guardMask,
             lens: f.lens,
             showRead: f.showRead ? true : null,
             relaxSkips: f.relaxSkips ? true : null,
@@ -550,26 +702,39 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
           ),
       };
 
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       if (!append) {
         ref.read(mobileChromeHiddenProvider).value = false;
+        _visibleCardSince.clear();
+        _visibleCardReplies.clear();
       }
       final startIdx = append ? _items.length : 0;
       final merged = append
           ? <FeedCardItem>[..._items, ...resp.items]
           : resp.items;
+      // P1-03: Backend `divider_index` is page-relative (`div_int - page_start`),
+      // so offset by `startIdx` when appending page 2+ to place the caught-up
+      // divider accurately in the global merged list.
+      final relDiv = resp.exhaustionMeta?.dividerIndex;
+      final nextDividerIdx = append
+          ? (_caughtUpDividerIndex ??
+              (relDiv != null ? startIdx + relDiv : null))
+          : relDiv;
       setState(() {
         _items = merged;
         _page = resp.page;
         _hasMore = resp.hasMore;
         _exhaustionMeta = resp.exhaustionMeta;
+        _caughtUpDividerIndex = nextDividerIdx;
         _loadingInitial = false;
         _loadingMore = false;
         _error = null;
       });
       widget.onExhaustionMeta(resp.exhaustionMeta);
       _preheatAvatarsAround(startIdx);
-      _reportImpressions(resp.items);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _sampleViewportImpressions();
+      });
       if (!append && _isDefaultUnfiltered) {
         unawaited(
           ref
@@ -578,14 +743,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         );
       }
     } on FuckUestcApiException catch (err) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _loadingInitial = false;
         _loadingMore = false;
         _error = err.message;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _loadingInitial = false;
         _loadingMore = false;
@@ -667,10 +832,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     widget.onUpdateFilters(widget.filters.copyWith(stage: nextStage));
   }
 
-  void _updateItemAt(int index, FeedCardItem next) {
-    if (index < 0 || index >= _items.length) return;
+  void _updateItemByThreadId(
+    int threadId,
+    FeedCardItem Function(FeedCardItem current) updater,
+  ) {
+    final idx = _items.indexWhere((e) => e.threadId == threadId);
+    if (idx < 0) return;
     final copy = List<FeedCardItem>.from(_items);
-    copy[index] = next;
+    copy[idx] = updater(copy[idx]);
     setState(() => _items = copy);
   }
 
@@ -681,10 +850,12 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   }) async {
     if (index < 0 || index >= _items.length) return;
     final item = _items[index];
+    final tid = item.threadId;
+    _engagedThreadIds.add(tid);
     final postId = int.tryParse(item.opPostId ?? '') ?? 0;
     if (postId <= 0) {
       if (mounted) {
-        await context.push('/thread/${item.threadId}');
+        await context.push('/thread/$tid');
       }
       return;
     }
@@ -698,19 +869,20 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     );
 
     final result = await coordinator.toggleReaction(
-      threadId: item.threadId,
+      threadId: tid,
       postId: postId,
       support: support,
       current: currentSnap,
+      fuckuestcUserId: session.bootstrap?.user.id,
       boundBbsUid: session.boundBbsUid,
       boundBbsUsername: session.boundBbsUsername,
       allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
       allowServerFallback: session.hasServerHepanFallback,
       onOptimistic: (opt) {
         if (!mounted) return;
-        _updateItemAt(
-          index,
-          item.copyWith(
+        _updateItemByThreadId(
+          tid,
+          (cur) => cur.copyWith(
             userReaction: opt.reaction,
             clearUserReaction: opt.reaction == null,
             supportCount: opt.supportCount,
@@ -720,9 +892,9 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       },
       onRollback: (restored) {
         if (!mounted) return;
-        _updateItemAt(
-          index,
-          item.copyWith(
+        _updateItemByThreadId(
+          tid,
+          (cur) => cur.copyWith(
             userReaction: restored.reaction,
             clearUserReaction: restored.reaction == null,
             supportCount: restored.supportCount,
@@ -736,9 +908,9 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
     switch (result.kind) {
       case ReactionActionKind.succeeded:
-        _updateItemAt(
-          index,
-          item.copyWith(
+        _updateItemByThreadId(
+          tid,
+          (cur) => cur.copyWith(
             userReaction: result.snapshot.reaction,
             clearUserReaction: result.snapshot.reaction == null,
             supportCount: result.snapshot.supportCount,
@@ -760,11 +932,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
           if (choice == MismatchResolution.reloginBoundAccount) {
             await context.push('/hepan-connect');
           } else if (choice == MismatchResolution.directOnlyWithoutSync) {
-            await _handleReaction(
-              index,
-              support,
-              allowDirectOnlyOnMismatch: true,
-            );
+            final retryIdx = _items.indexWhere((e) => e.threadId == tid);
+            if (retryIdx >= 0) {
+              await _handleReaction(
+                retryIdx,
+                support,
+                allowDirectOnlyOnMismatch: true,
+              );
+            }
           }
         }
       case ReactionActionKind.locked:
@@ -779,8 +954,11 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   Future<void> _handleBookmark(int index) async {
     if (index < 0 || index >= _items.length) return;
     final item = _items[index];
-    final nextVal = !item.bookmarked;
-    _updateItemAt(index, item.copyWith(bookmarked: nextVal));
+    final tid = item.threadId;
+    final prevVal = item.bookmarked;
+    final nextVal = !prevVal;
+    _engagedThreadIds.add(tid);
+    _updateItemByThreadId(tid, (cur) => cur.copyWith(bookmarked: nextVal));
     if (ref.read(authSessionProvider).isDemoMode) {
       ref.read(xToastProvider.notifier).show(
             nextVal ? '已添加到收藏（演示）' : '已取消收藏（演示）',
@@ -790,13 +968,16 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     try {
       final serverVal = await ref
           .read(fuckUestcClientProvider)
-          .toggleBookmark(threadId: item.threadId);
+          .toggleBookmark(threadId: tid);
       if (mounted) {
-        _updateItemAt(index, item.copyWith(bookmarked: serverVal));
+        _updateItemByThreadId(
+          tid,
+          (cur) => cur.copyWith(bookmarked: serverVal),
+        );
       }
     } catch (_) {
       if (mounted) {
-        _updateItemAt(index, item);
+        _updateItemByThreadId(tid, (cur) => cur.copyWith(bookmarked: prevVal));
         ref.read(xToastProvider.notifier).show(
               '收藏操作失败，请稍后重试',
               kind: XToastKind.error,
@@ -806,23 +987,44 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   }
 
   Future<void> _handleNotInterested(int index) async {
+    if (index < 0 || index >= _items.length) return;
     final item = _items[index];
+    final tid = item.threadId;
+    _engagedThreadIds.add(tid);
     final next = List<FeedCardItem>.from(_items)..removeAt(index);
     setState(() => _items = next);
-    ref.read(xToastProvider.notifier).show('已减少此类内容推荐');
-    if (!ref.read(authSessionProvider).isDemoMode) {
-      try {
-        await ref
-            .read(fuckUestcClientProvider)
-            .markNotInterested(threadId: item.threadId);
-      } catch (_) {
-        // Non-blocking feedback.
+    if (ref.read(authSessionProvider).isDemoMode) {
+      ref.read(xToastProvider.notifier).show('已减少此类内容推荐');
+      return;
+    }
+    try {
+      await ref.read(fuckUestcClientProvider).markNotInterested(
+            threadId: tid,
+            replyCount: item.replyCount,
+          );
+      if (mounted) {
+        ref.read(xToastProvider.notifier).show('已减少此类内容推荐');
+      }
+    } catch (_) {
+      if (mounted && !_items.any((e) => e.threadId == tid)) {
+        final restored = List<FeedCardItem>.from(_items);
+        final insertAt = index.clamp(0, restored.length);
+        restored.insert(insertAt, item);
+        setState(() => _items = restored);
+        ref.read(xToastProvider.notifier).show(
+              '提交不感兴趣失败，已恢复卡片，请稍后重试',
+              kind: XToastKind.error,
+            );
       }
     }
   }
 
-  GlobalObjectKey _cardKeyFor(FeedCardItem item) =>
-      GlobalObjectKey('feed_${widget.kind.cacheKey}_${item.threadId}');
+  GlobalKey _cardKeyFor(FeedCardItem item) => _cardKeys.putIfAbsent(
+        item.threadId,
+        () => GlobalKey(
+          debugLabel: 'feed_${widget.kind.cacheKey}_${item.threadId}',
+        ),
+      );
 
   bool get _isActiveCurrentTab {
     if (widget.tabController.index != widget.tabIndex) return false;
@@ -859,6 +1061,13 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     });
   }
 
+  void _openThreadAt(int index) {
+    if (index < 0 || index >= _items.length) return;
+    final item = _items[index];
+    _engagedThreadIds.add(item.threadId);
+    unawaited(context.push('/thread/${item.threadId}'));
+  }
+
   void _applyDesktopAction(DesktopActionKind kind) {
     if (!_isActiveCurrentTab) return;
     switch (kind) {
@@ -877,7 +1086,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       case DesktopActionKind.openSelected:
         if (_items.isEmpty) return;
         final idx = _selectedIdx >= 0 ? _selectedIdx : 0;
-        context.push('/thread/${_items[idx].threadId}');
+        _openThreadAt(idx);
     }
   }
 
@@ -936,6 +1145,8 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     if (widget.kind == _FeedTabKind.latest ||
         widget.kind == _FeedTabKind.following) {
       return Container(
+        width: double.infinity,
+        alignment: Alignment.centerLeft,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
         decoration: BoxDecoration(
           border: Border(bottom: BorderSide(color: palette.divider)),
@@ -1132,6 +1343,30 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       }
     });
 
+    // Clear unread reply badge ONLY after ThreadScreen confirms a genuine load
+    // & read-progress sync (prevents clearing badges on offline/failed loads).
+    ref.listen<({int threadId, int lastFloor, int seq})?>(
+      threadReadSyncedProvider,
+      (_, next) {
+        if (next == null) return;
+        _updateItemByThreadId(next.threadId, (cur) {
+          final rp = cur.readProgress;
+          if (rp == null && cur.latestPostAt == null) return cur;
+          final nextFloor = (rp != null && rp.lastFloor > next.lastFloor)
+              ? rp.lastFloor
+              : next.lastFloor;
+          return cur.copyWith(
+            readProgress: (rp ?? ReadProgressInfo(lastFloor: nextFloor))
+                .copyWith(
+              lastFloor: nextFloor,
+              unreadReplies: 0,
+              lastReadTs: cur.latestPostAt,
+            ),
+          );
+        });
+      },
+    );
+
     if (!session.canBrowse && _items.isEmpty) {
       return Center(
         child: Padding(
@@ -1249,9 +1484,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       );
     }
 
-    final dividerIdx = _exhaustionMeta?.dividerIndex;
+    final dividerIdx = _caughtUpDividerIndex;
     final showEndCaughtUp =
-        _exhaustionMeta?.caughtUp == true && !_hasMore && dividerIdx == null;
+        (_exhaustionMeta?.caughtUp == true && !_hasMore && dividerIdx == null) ||
+            (dividerIdx != null && dividerIdx == _items.length);
 
     return Column(
       children: <Widget>[
@@ -1297,6 +1533,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
                       key: _cardKeyFor(item),
                       item: item,
                       highlighted: index == _selectedIdx,
+                      onTap: () => _openThreadAt(index),
                       onLikeTap: () => _handleReaction(index, true),
                       onDislikeTap: () => _handleReaction(index, false),
                       onBookmarkTap: () => _handleBookmark(index),

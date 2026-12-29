@@ -146,6 +146,13 @@ void main() {
       // Right desktop sidebar hidden on mobile
       expect(find.text('河畔直连状态'), findsNothing);
 
+      // Left-edge back-exit swipe MUST NOT accidentally pull out the left drawer.
+      final mobileScaffold = tester.widget<Scaffold>(find.byType(Scaffold).first);
+      expect(mobileScaffold.drawerEnableOpenDragGesture, isFalse);
+      await tester.dragFrom(const Offset(4, 420), const Offset(200, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('版面目录'), findsNothing);
+
       // Open left X Drawer via ScaffoldState (Forums remains reachable here)
       final scaffoldState =
           tester.state<ScaffoldState>(find.byType(Scaffold).first);

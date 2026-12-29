@@ -344,9 +344,18 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     unawaited(_runSearch(trimmed, reset: true));
   }
 
+  int _searchSeq = 0;
+  int? _authorIdFilter;
+  int? _threadIdFilter;
+
   Future<void> _runSearch(String query, {required bool reset}) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty && !_hasStructuredFilters) return;
+    if (trimmed.isEmpty &&
+        !_hasStructuredFilters &&
+        _authorIdFilter == null &&
+        _threadIdFilter == null) {
+      return;
+    }
 
     if (reset) {
       if (trimmed.isNotEmpty) {
@@ -365,11 +374,18 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       setState(() => _loadingMore = true);
     }
 
+    final reqSeq = ++_searchSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       final matched = DemoFixtures.feedCards
           .where((c) {
             if (_forumId != null && c.forumId != _forumId) return false;
+            if (_threadIdFilter != null && c.threadId != _threadIdFilter) {
+              return false;
+            }
+            if (_authorIdFilter != null && c.authorId != _authorIdFilter) {
+              return false;
+            }
             if (_hasImages && c.images.isEmpty) return false;
             if (_authorFilter.trim().isNotEmpty &&
                 !c.author.contains(_authorFilter.trim())) {
@@ -396,7 +412,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
             ),
           )
           .toList(growable: false);
-      if (!mounted) return;
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
@@ -429,7 +445,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
             query: trimmed,
             scope: _scope,
             author: _authorFilter.trim().isEmpty ? null : _authorFilter.trim(),
+            authorId: _authorIdFilter,
             forumId: _forumId,
+            threadId: _threadIdFilter,
             after: _afterDate,
             before: _beforeDate,
             hasImages: _hasImages,
@@ -438,7 +456,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
             groupBy: _groupBy,
             offset: reset ? 0 : _hits.length,
           );
-      if (!mounted) return;
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
@@ -448,14 +466,14 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
         _searchError = null;
       });
     } on FuckUestcApiException catch (err) {
-      if (!mounted) return;
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
         if (reset) _searchError = err.message;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
@@ -1045,9 +1063,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       _rawInput = item.query;
       _scope = FuckUestcClient.normalizeSearchScope(item.scope);
       _sort = item.sort;
+      _groupBy = 'none';
       _forumId = item.forumId;
       _forumLabel = item.forumLabel;
       _authorFilter = item.author ?? '';
+      _authorIdFilter = item.authorId;
+      _threadIdFilter = item.threadId;
       _afterDate = item.after;
       _beforeDate = item.before;
       _timePreset = (item.after != null || item.before != null)
@@ -1071,6 +1092,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       _forumId = null;
       _forumLabel = null;
       _authorFilter = '';
+      _authorIdFilter = null;
+      _threadIdFilter = null;
       _hasImages = false;
       _hasAttachments = false;
       _timePreset = _TimeRangePreset.all;

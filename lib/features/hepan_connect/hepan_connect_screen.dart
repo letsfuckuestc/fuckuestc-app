@@ -438,14 +438,26 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     final config = ref.read(appConfigProvider);
     final loginUrl =
         '${config.normalizedHepanOrigin}${HepanAuthService.loginPath}';
+    final hepanHost = config.hepanUri.host.toLowerCase();
     final controller = WebViewController()
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setNavigationDelegate(
         NavigationDelegate(
+          onNavigationRequest: (request) {
+            final uri = Uri.tryParse(request.url);
+            if (uri == null) return NavigationDecision.prevent;
+            final host = uri.host.toLowerCase();
+            final allowed = host == hepanHost ||
+                host == 'idas.uestc.edu.cn' ||
+                host.endsWith('.uestc.edu.cn');
+            return allowed
+                ? NavigationDecision.navigate
+                : NavigationDecision.prevent;
+          },
           onPageFinished: (url) {
             final uri = Uri.tryParse(url);
             if (uri != null &&
-                uri.host.toLowerCase() == config.hepanUri.host.toLowerCase() &&
+                uri.host.toLowerCase() == hepanHost &&
                 !url.contains('action=login')) {
               unawaited(_tryExtractAndroidWebViewCookies());
             }
@@ -457,18 +469,23 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
   }
 
   Future<void> _tryExtractAndroidWebViewCookies() async {
-    if (_busy) return;
-    final authService = ref.read(hepanAuthServiceProvider);
-    final rawCookie = await authService.extractAndroidWebViewCookies();
-    if (rawCookie == null || rawCookie.isEmpty) return;
-
+    if (_busy || !mounted) return;
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      final authService = ref.read(hepanAuthServiceProvider);
+      final rawCookie = await authService.extractAndroidWebViewCookies();
+      if (!mounted) return;
+      if (rawCookie == null || rawCookie.isEmpty) {
+        setState(() => _busy = false);
+        return;
+      }
+
       final session = await authService.adoptCookiesAndVerify(rawCookie);
       await authService.clearAndroidWebViewCookies();
+      if (!mounted) return;
       await _onSessionEstablished(session);
     } on HepanAuthException catch (err) {
       if (mounted) {

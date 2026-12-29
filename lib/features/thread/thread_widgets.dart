@@ -609,6 +609,8 @@ class ThreadSearchBar extends StatelessWidget {
     required this.activeMatchIndex,
     required this.searchingRemote,
     required this.remoteHits,
+    this.hasMoreRemote = false,
+    this.onLoadMoreRemote,
     required this.onQueryChanged,
     required this.onSearchRemote,
     required this.onPrevMatch,
@@ -623,6 +625,8 @@ class ThreadSearchBar extends StatelessWidget {
   final int activeMatchIndex;
   final bool searchingRemote;
   final List<SearchHit> remoteHits;
+  final bool hasMoreRemote;
+  final VoidCallback? onLoadMoreRemote;
   final ValueChanged<String> onQueryChanged;
   final VoidCallback onSearchRemote;
   final VoidCallback onPrevMatch;
@@ -731,10 +735,21 @@ class ThreadSearchBar extends StatelessWidget {
                 ),
                 child: ListView.separated(
                   shrinkWrap: true,
-                  itemCount: remoteHits.length,
+                  itemCount: remoteHits.length + (hasMoreRemote ? 1 : 0),
                   separatorBuilder: (_, __) =>
                       Divider(color: palette.divider, height: 1),
                   itemBuilder: (context, index) {
+                    if (index >= remoteHits.length) {
+                      return Center(
+                        child: TextButton(
+                          onPressed: searchingRemote ? null : onLoadMoreRemote,
+                          child: Text(
+                            searchingRemote ? '正在加载更多…' : '加载更多匹配楼层',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                      );
+                    }
                     final hit = remoteHits[index];
                     return InkWell(
                       onTap: () => onHitTap(hit),

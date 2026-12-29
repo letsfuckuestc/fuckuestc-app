@@ -365,6 +365,21 @@ void main() {
 
       expect(tabController.index, 1);
       expect(find.text('Tab1'), findsOneWidget);
+
+      // Edge-zone multi-step drag starting inside kSystemEdgeBackGuardWidth (<28px
+      // from bezel) MUST be ignored even after crossing touch slop!
+      final tabRect = tester.getRect(find.byType(XAnimatedTabView));
+      final edgeGesture = await tester.startGesture(
+        Offset(10, tabRect.center.dy),
+      );
+      await edgeGesture.moveBy(const Offset(25, 0));
+      await tester.pump();
+      await edgeGesture.moveBy(const Offset(200, 0));
+      await tester.pump();
+      expect(tabController.offset, 0.0);
+      await edgeGesture.up();
+      await tester.pumpAndSettle();
+      expect(tabController.index, 1);
     });
   });
 

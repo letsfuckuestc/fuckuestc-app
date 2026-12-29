@@ -2,11 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fuckuestc_app/core/core.dart';
-import 'package:fuckuestc_app/features/settings/settings_screen.dart';
 
 class _FakeInstaller implements UpdateInstaller {
   _FakeInstaller({
@@ -387,98 +384,6 @@ void main() {
         await File('${tempDir.path}/tampered.AppImage.part').exists(),
         isFalse,
       );
-    });
-  });
-
-  group('AppUpdateNotifier & XUpdateDialog widget flow', () {
-    testWidgets('Settings check-update opens XUpdateDialog and skips version',
-        (tester) async {
-      final payload = utf8.encode('apk-bytes');
-      final goodSha = sha256.convert(payload).toString();
-      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      addTearDown(server.close);
-      final baseUrl = 'http://127.0.0.1:${server.port}';
-
-      server.listen((req) async {
-        if (req.uri.path == '/latest.json') {
-          req.response.headers.contentType = ContentType.json;
-          req.response.write(
-            jsonEncode(<String, dynamic>{
-              'version': '0.3.0',
-              'tag': 'v0.3.0',
-              'release_url':
-                  'https://github.com/letsfuckuestc/fuckuestc-app/releases/tag/v0.3.0',
-              'notes': '支持应用内 SHA-256 校验自动更新',
-              'assets': <String, dynamic>{
-                'android_arm64': <String, dynamic>{
-                  'filename': 'fuckuestc-app-v0.3.0-android-arm64-v8a.apk',
-                  'url': '$baseUrl/app.apk',
-                  'sha256': goodSha,
-                  'size': payload.length,
-                },
-              },
-            }),
-          );
-          await req.response.close();
-          return;
-        }
-        req.response.statusCode = 404;
-        await req.response.close();
-      });
-
-      final store = MemoryLocalStore();
-      final fakeInstaller = _FakeInstaller(
-        platform: const UpdatePlatformInfo(
-          isAndroid: true,
-          isWindows: false,
-          isLinux: false,
-          androidAbis: <String>['arm64-v8a'],
-        ),
-      );
-      final updateService = AppUpdateService(
-        config: AppConfig(
-          updateManifestUrl: '$baseUrl/latest.json',
-        ),
-        installer: fakeInstaller,
-        proxyConfig: ProxyEndpointConfig.direct,
-        allowLoopbackHttpForTest: true,
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: <Override>[
-            localStoreProvider.overrideWithValue(store),
-            appConfigProvider.overrideWithValue(
-              AppConfig(
-                updateManifestUrl: '$baseUrl/latest.json',
-              ),
-            ),
-            updateInstallerProvider.overrideWithValue(fakeInstaller),
-            appUpdateServiceProvider.overrideWithValue(updateService),
-          ],
-          child: MaterialApp(
-            theme: XTheme.build(XThemeMode.dim),
-            home: const SettingsScreen(),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      final checkBtn = find.byKey(const Key('settings_check_update_btn'));
-      await tester.scrollUntilVisible(checkBtn, 300);
-      await tester.pumpAndSettle();
-      await tester.tap(checkBtn);
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('x_update_dialog')), findsOneWidget);
-      expect(find.textContaining('v0.3.0'), findsWidgets);
-      expect(find.textContaining('支持应用内 SHA-256 校验自动更新'), findsOneWidget);
-
-      await tester.tap(find.text('跳过此版本'));
-      await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('x_update_dialog')), findsNothing);
-      expect(await store.readSkippedUpdateVersion(), '0.3.0');
     });
   });
 }

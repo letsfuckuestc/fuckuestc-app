@@ -44,6 +44,9 @@ docker run --rm \
   --memory="$MEMORY_LIMIT" \
   --cpus="$CPU_LIMIT" \
   -e PUB_CACHE=/pub-cache \
+  -e GIT_CONFIG_COUNT=1 \
+  -e GIT_CONFIG_KEY_0=safe.directory \
+  -e GIT_CONFIG_VALUE_0='*' \
   -v "$APP_DIR:/workspace" \
   -v "$PUB_CACHE_DIR:/pub-cache" \
   -w /workspace \

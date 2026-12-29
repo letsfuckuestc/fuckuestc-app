@@ -219,8 +219,8 @@ jobs:
                    IgnorableNamespaces="uap rescap">
             <Identity Name="com.fuckuestc.app" Publisher="CN=FuckUESTC" Version="$MsixVersion" ProcessorArchitecture="x64" />
             <Properties>
-              <DisplayName>FuckUESTC</DisplayName>
-              <PublisherDisplayName>FuckUESTC</PublisherDisplayName>
+              <DisplayName>清水河畔</DisplayName>
+              <PublisherDisplayName>清水河畔</PublisherDisplayName>
               <Logo>Assets\StoreLogo.png</Logo>
             </Properties>
             <Dependencies>
@@ -232,8 +232,8 @@ jobs:
             </Resources>
             <Applications>
               <Application Id="FuckUESTC" Executable="fuckuestc_app.exe" EntryPoint="Windows.FullTrustApplication">
-                <uap:VisualElements DisplayName="FuckUESTC"
-                                    Description="Native cross-platform client for bbs.fuckuestc.com and Qingshuihepan"
+                <uap:VisualElements DisplayName="清水河畔"
+                                    Description="清水河畔原生跨平台客户端"
                                     BackgroundColor="#15202B"
                                     Square150x150Logo="Assets\Square150x150Logo.png"
                                     Square44x44Logo="Assets\Square44x44Logo.png" />
@@ -324,7 +324,7 @@ jobs:
               "tag": tag,
               "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
-              "notes": f"FuckUESTC 原生跨平台客户端 {tag} 正式发布（Android / Linux / Windows）。",
+              "notes": f"清水河畔原生跨平台客户端 {tag} 正式发布（Android / Linux / Windows）。",
               "assets": assets,
           }
           pathlib.Path("latest.json").write_text(
@@ -338,7 +338,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.verify.outputs.tag }}
-          name: FuckUESTC ${{ needs.verify.outputs.tag }}
+          name: 清水河畔 ${{ needs.verify.outputs.tag }}
           draft: false
           prerelease: ${{ contains(needs.verify.outputs.tag, '-') }}
           generate_release_notes: true

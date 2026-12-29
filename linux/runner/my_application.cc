@@ -1,6 +1,9 @@
 #include "my_application.h"
 
+#include <cstring>
+
 #include <flutter_linux/flutter_linux.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -10,15 +13,92 @@
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
+  GtkWindow* main_window;
+  FlMethodChannel* native_share_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Handles `com.fuckuestc.app/native_share` MethodChannel calls on Linux using
+// native GTK3/GDK-Pixbuf (works seamlessly on both X11 and Wayland).
+static void native_share_method_call_cb(FlMethodChannel* /*channel*/,
+                                        FlMethodCall* method_call,
+                                        gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  FlValue* args = fl_method_call_get_args(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (std::strcmp(method, "copyImageToClipboard") == 0) {
+    const gchar* path = nullptr;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* path_val = fl_value_lookup_string(args, "path");
+      if (path_val != nullptr &&
+          fl_value_get_type(path_val) == FL_VALUE_TYPE_STRING) {
+        path = fl_value_get_string(path_val);
+      }
+    }
+    if (path == nullptr || path[0] == '\0') {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_PATH", "Image path is required", nullptr));
+    } else {
+      g_autoptr(GError) error = nullptr;
+      g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new_from_file(path, &error);
+      if (pixbuf == nullptr) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "PIXBUF_DECODE_FAILED",
+            error != nullptr ? error->message : "Failed to load image file",
+            nullptr));
+      } else {
+        GtkClipboard* clipboard = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+        gtk_clipboard_set_image(clipboard, pixbuf);
+        gtk_clipboard_store(clipboard);
+        g_autoptr(FlValue) ok = fl_value_new_bool(TRUE);
+        response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+      }
+    }
+  } else if (std::strcmp(method, "pickImageFile") == 0) {
+    GtkWidget* dialog = gtk_file_chooser_dialog_new(
+        "选择图片", self->main_window, GTK_FILE_CHOOSER_ACTION_OPEN,
+        "取消", GTK_RESPONSE_CANCEL,
+        "打开", GTK_RESPONSE_ACCEPT,
+        nullptr);
+    GtkFileFilter* filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "图片文件");
+    gtk_file_filter_add_pixbuf_formats(filter);
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(dialog), filter);
+
+    gint res = gtk_dialog_run(GTK_DIALOG(dialog));
+    if (res == GTK_RESPONSE_ACCEPT) {
+      g_autofree gchar* filename =
+          gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dialog));
+      if (filename != nullptr) {
+        g_autoptr(FlValue) val = fl_value_new_string(filename);
+        response = FL_METHOD_RESPONSE(fl_method_success_response_new(val));
+      } else {
+        response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+      }
+    } else {
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+    }
+    gtk_widget_destroy(dialog);
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  g_autoptr(GError) respond_error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &respond_error)) {
+    g_warning("Failed to respond to native_share call '%s': %s", method,
+              respond_error != nullptr ? respond_error->message : "unknown");
+  }
+}
 
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
+  self->main_window = window;
 
   // Use a header bar when running in GNOME as this is the common style used
   // by applications and is the setup most users will be using (e.g. Ubuntu
@@ -40,11 +120,11 @@ static void my_application_activate(GApplication* application) {
   if (use_header_bar) {
     GtkHeaderBar* header_bar = GTK_HEADER_BAR(gtk_header_bar_new());
     gtk_widget_show(GTK_WIDGET(header_bar));
-    gtk_header_bar_set_title(header_bar, "FuckUESTC");
+    gtk_header_bar_set_title(header_bar, "清水河畔");
     gtk_header_bar_set_show_close_button(header_bar, TRUE);
     gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
   } else {
-    gtk_window_set_title(window, "FuckUESTC");
+    gtk_window_set_title(window, "清水河畔");
   }
 
   gtk_window_set_default_size(window, 1280, 720);
@@ -58,6 +138,20 @@ static void my_application_activate(GApplication* application) {
   gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
+
+  g_autoptr(FlPluginRegistrar) share_registrar =
+      fl_plugin_registry_get_registrar_for_plugin(
+          FL_PLUGIN_REGISTRY(view), "FuckUestcNativeShare");
+  if (share_registrar != nullptr) {
+    FlBinaryMessenger* messenger =
+        fl_plugin_registrar_get_messenger(share_registrar);
+    g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+    g_clear_object(&self->native_share_channel);
+    self->native_share_channel = fl_method_channel_new(
+        messenger, "com.fuckuestc.app/native_share", FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(
+        self->native_share_channel, native_share_method_call_cb, self, nullptr);
+  }
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }
@@ -102,6 +196,12 @@ static void my_application_shutdown(GApplication* application) {
 // Implements GObject::dispose.
 static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
+  if (self->native_share_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(self->native_share_channel,
+                                              nullptr, nullptr, nullptr);
+  }
+  g_clear_object(&self->native_share_channel);
+  self->main_window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }

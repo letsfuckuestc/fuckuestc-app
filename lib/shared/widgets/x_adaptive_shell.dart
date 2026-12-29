@@ -5,13 +5,20 @@ import 'package:go_router/go_router.dart';
 
 import '../../core/core.dart';
 import '../state/app_state.dart';
+import '../state/keyboard_signals.dart';
 import '../utils/time_format.dart';
 import 'x_avatar.dart';
+import 'x_brand_icon.dart';
 import 'x_display_dialog.dart';
 import 'x_pressable.dart';
 
-/// Responsive breakpoint thresholds matching Blueprint §2.1.
+/// Responsive breakpoint thresholds:
+/// - Desktop 3-column (`>=1280px`): `272px` left nav + `maxWidth: 860` main + `330px` right sidebar (in `maxWidth: 1580`)
+/// - Desktop 2-column (`1024–1279px`): `272px` left nav + `maxWidth: 860` main
+/// - Tablet (`720–1023px`): `84px` icon rail with tooltips + `maxWidth: 860` main
+/// - Mobile (`<720px`): bottom 5-tab bar + slide-in X Drawer + FAB
 const double kDesktopShellBreakpoint = 1280.0;
+const double kDesktopLeftNavBreakpoint = 1024.0;
 const double kTabletShellBreakpoint = 720.0;
 
 class _NavDestination {
@@ -165,14 +172,20 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final FocusNode _rightSearchFocusNode = FocusNode();
   final TextEditingController _rightSearchController = TextEditingController();
-  final FocusNode _shellFocusNode = FocusNode(debugLabel: 'x_shell_shortcuts');
   int _navSeq = 0;
+  int _actionSeq = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _rightSearchFocusNode.dispose();
     _rightSearchController.dispose();
-    _shellFocusNode.dispose();
     super.dispose();
   }
 
@@ -184,6 +197,11 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
+  bool _hasPrimaryModifier() {
+    final hw = HardwareKeyboard.instance;
+    return hw.isControlPressed || hw.isMetaPressed || hw.isAltPressed;
+  }
+
   void _handleKeyboardNav(int delta) {
     if (_isTypingInEditable()) return;
     // Instant 0ms signal — NO animation!
@@ -193,10 +211,17 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     );
   }
 
+  void _handleDesktopAction(DesktopActionKind kind) {
+    if (_isTypingInEditable()) return;
+    ref.read(desktopActionSignalProvider.notifier).state =
+        DesktopActionSignal(kind, ++_actionSeq);
+  }
+
   void _handleFocusSearch() {
     if (_isTypingInEditable()) return;
     final width = MediaQuery.sizeOf(context).width;
-    if (width >= kDesktopShellBreakpoint && _rightSearchFocusNode.canRequestFocus) {
+    if (width >= kDesktopShellBreakpoint &&
+        _rightSearchFocusNode.canRequestFocus) {
       _rightSearchFocusNode.requestFocus();
       return;
     }
@@ -204,19 +229,89 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     ref.read(focusSearchSignalProvider.notifier).state++;
   }
 
-  void _handleEscape() {
+  bool _handleEscape() {
     if (_isTypingInEditable()) {
       FocusManager.instance.primaryFocus?.unfocus();
-      return;
+      return true;
     }
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
       Navigator.of(context).pop();
-      return;
+      return true;
     }
     final nav = Navigator.of(context);
     if (nav.canPop()) {
       nav.pop();
+      return true;
     }
+    return false;
+  }
+
+  bool _handleHardwareKey(KeyEvent event) {
+    if (!mounted) return false;
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return false;
+    }
+    final key = event.logicalKey;
+
+    // Do not hijack shortcuts while a modal dialog/sheet is covering us.
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) {
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.escape && event is KeyDownEvent) {
+      return _handleEscape();
+    }
+
+    // Never hijack typing inside any EditableText or modified shortcuts.
+    if (_isTypingInEditable() || _hasPrimaryModifier()) {
+      return false;
+    }
+
+    if (key == LogicalKeyboardKey.keyJ) {
+      _handleKeyboardNav(1);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyK) {
+      _handleKeyboardNav(-1);
+      return true;
+    }
+    if (event is KeyRepeatEvent) {
+      return false;
+    }
+    if (key == LogicalKeyboardKey.slash) {
+      _handleFocusSearch();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyR) {
+      _handleDesktopAction(DesktopActionKind.refresh);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyL) {
+      _handleDesktopAction(DesktopActionKind.toggleLike);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyB) {
+      _handleDesktopAction(DesktopActionKind.toggleBookmark);
+      return true;
+    }
+    if (key == LogicalKeyboardKey.enter ||
+        key == LogicalKeyboardKey.numpadEnter) {
+      // Only handle Enter when no specific interactive button holds focus.
+      final primary = FocusManager.instance.primaryFocus;
+      final isButtonFocused = primary?.context != null &&
+          (primary!.context!
+                      .findAncestorWidgetOfExactType<ButtonStyleButton>() !=
+                  null ||
+              primary.context!.findAncestorWidgetOfExactType<InkResponse>() !=
+                  null);
+      if (isButtonFocused) {
+        return false;
+      }
+      _handleDesktopAction(DesktopActionKind.openSelected);
+      return true;
+    }
+    return false;
   }
 
   void _openQuickJumpSheet() {
@@ -228,23 +323,25 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     final width = MediaQuery.sizeOf(context).width;
     final palette = context.xPalette;
 
-    final isDesktop = width >= kDesktopShellBreakpoint;
+    final isDesktopThreeCol = width >= kDesktopShellBreakpoint;
+    final isDesktopTwoCol =
+        width >= kDesktopLeftNavBreakpoint && width < kDesktopShellBreakpoint;
     final isTablet =
-        width >= kTabletShellBreakpoint && width < kDesktopShellBreakpoint;
+        width >= kTabletShellBreakpoint && width < kDesktopLeftNavBreakpoint;
 
     Widget content;
-    if (isDesktop) {
+    if (isDesktopThreeCol || isDesktopTwoCol) {
       content = Scaffold(
         key: _scaffoldKey,
         backgroundColor: palette.surface,
         body: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1260),
+            constraints: const BoxConstraints(maxWidth: 1580),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 SizedBox(
-                  width: 260,
+                  width: 272,
                   child: _DesktopLeftNav(
                     selectedIndex: widget.selectedBranchIndex,
                     onSelect: widget.onSelectBranch,
@@ -256,27 +353,29 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
                   thickness: 1,
                   color: palette.divider,
                 ),
-                SizedBox(
-                  width: 600,
-                  child: widget.body,
-                ),
-                VerticalDivider(
-                  width: 1,
-                  thickness: 1,
-                  color: palette.divider,
-                ),
                 Expanded(
                   child: Align(
-                    alignment: Alignment.topLeft,
-                    child: SizedBox(
-                      width: 350,
-                      child: _DesktopRightSidebar(
-                        searchController: _rightSearchController,
-                        searchFocusNode: _rightSearchFocusNode,
-                      ),
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 860),
+                      child: widget.body,
                     ),
                   ),
                 ),
+                if (isDesktopThreeCol) ...<Widget>[
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: palette.divider,
+                  ),
+                  SizedBox(
+                    width: 330,
+                    child: _DesktopRightSidebar(
+                      searchController: _rightSearchController,
+                      searchFocusNode: _rightSearchFocusNode,
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -290,7 +389,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             SizedBox(
-              width: 72,
+              width: 84,
               child: _TabletIconRail(
                 selectedIndex: widget.selectedBranchIndex,
                 onSelect: widget.onSelectBranch,
@@ -305,7 +404,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
             Expanded(
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 600),
+                  constraints: const BoxConstraints(maxWidth: 860),
                   child: Container(
                     decoration: BoxDecoration(
                       border: Border(
@@ -349,21 +448,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
 
     return XShellScope(
       openDrawer: () => _scaffoldKey.currentState?.openDrawer(),
-      child: CallbackShortcuts(
-        bindings: <ShortcutActivator, VoidCallback>{
-          const SingleActivator(LogicalKeyboardKey.keyJ): () =>
-              _handleKeyboardNav(1),
-          const SingleActivator(LogicalKeyboardKey.keyK): () =>
-              _handleKeyboardNav(-1),
-          const SingleActivator(LogicalKeyboardKey.slash): _handleFocusSearch,
-          const SingleActivator(LogicalKeyboardKey.escape): _handleEscape,
-        },
-        child: Focus(
-          focusNode: _shellFocusNode,
-          canRequestFocus: false,
-          child: content,
-        ),
-      ),
+      child: content,
     );
   }
 }
@@ -379,33 +464,15 @@ class _XBrandMark extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: palette.accent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            '畔',
-            style: TextStyle(
-              color: palette.onAccent,
-              fontSize: 18,
-              fontWeight: FontWeight.w900,
-              height: 1,
-            ),
-          ),
-        ),
+        const XBrandIcon(size: 36),
         if (!compact) ...<Widget>[
-          const SizedBox(width: 10),
+          const SizedBox(width: 12),
           Text(
-            'FuckUESTC',
+            '清水河畔',
             style: TextStyle(
-              fontSize: 18,
+              fontSize: 22,
               fontWeight: FontWeight.w800,
               color: palette.inkPrimary,
-              letterSpacing: -0.3,
             ),
           ),
         ],
@@ -414,26 +481,41 @@ class _XBrandMark extends StatelessWidget {
   }
 }
 
-Color _hepanDotColor(XPalette palette, HepanHealthStatus status) {
-  return switch (status) {
-    HepanHealthStatus.connectedMatched => palette.statusConnected,
-    HepanHealthStatus.connectedWarning => palette.statusWarning,
-    HepanHealthStatus.disconnected => palette.statusError,
-  };
+Color _hepanDotColor(
+  XPalette palette,
+  AuthSessionState session,
+) {
+  if (session.hepanHealth == HepanHealthStatus.connectedMatched) {
+    return palette.statusConnected;
+  }
+  if (session.bbsBinding?.savedPasswordEnabled == true ||
+      session.hepanHealth == HepanHealthStatus.cloudRelayReady) {
+    return palette.statusConnected;
+  }
+  if (session.hepanHealth == HepanHealthStatus.connectedWarning) {
+    return palette.statusWarning;
+  }
+  return palette.statusError;
 }
 
 String _hepanStatusLabel(AuthSessionState session) {
-  switch (session.hepanHealth) {
-    case HepanHealthStatus.connectedMatched:
-      return '河畔直连 · @${session.hepanSession?.bbsUsername ?? ''}';
-    case HepanHealthStatus.connectedWarning:
-      if (session.accountMatch?.isMismatch == true) {
-        return '河畔账号不一致';
-      }
-      return '河畔直连（未绑定站内）';
-    case HepanHealthStatus.disconnected:
-      return '河畔未连接';
+  if (session.hepanHealth == HepanHealthStatus.connectedMatched) {
+    return '本机直连 · @${session.hepanSession?.bbsUsername ?? ''}';
   }
+  final b = session.bbsBinding;
+  if (b != null && b.savedPasswordEnabled) {
+    return '云端河畔已就绪 · @${b.bbsUsername}';
+  }
+  if (session.hepanHealth == HepanHealthStatus.cloudRelayReady && b != null) {
+    return '云端已绑定 · @${b.bbsUsername}';
+  }
+  if (session.hepanHealth == HepanHealthStatus.connectedWarning) {
+    if (session.accountMatch?.isMismatch == true) {
+      return '河畔账号不一致';
+    }
+    return '河畔直连（未绑定站内）';
+  }
+  return '河畔未连接';
 }
 
 class _DesktopLeftNav extends ConsumerWidget {
@@ -452,153 +534,267 @@ class _DesktopLeftNav extends ConsumerWidget {
     final palette = context.xPalette;
     final session = ref.watch(authSessionProvider);
     final user = session.bootstrap?.user;
-    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+    final dotColor = _hepanDotColor(palette, session);
+    final isHepanReady =
+        session.hepanHealth == HepanHealthStatus.connectedMatched ||
+            session.hepanHealth == HepanHealthStatus.cloudRelayReady ||
+            session.bbsBinding?.savedPasswordEnabled == true;
+    final displayName = user?.username ??
+        (session.isDemoMode ? '演示访客' : '登录清水河畔');
+    final handleText = session.boundBbsUsername.isNotEmpty
+        ? '@${session.boundBbsUsername}'
+        : (user != null ? '@${user.username}' : '未连接河畔');
 
     return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              child: GestureDetector(
-                onTap: () => onSelect(0),
-                child: const _XBrandMark(),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          return SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 32).clamp(0.0, double.infinity),
               ),
-            ),
-            const SizedBox(height: 8),
-            for (final dest in _kAllDestinations)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: XHoverSurface(
-                  borderRadius: BorderRadius.circular(999),
-                  onTap: () => onSelect(dest.branchIndex),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 11,
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          selectedIndex == dest.branchIndex
-                              ? dest.activeIcon
-                              : dest.icon,
-                          size: 24,
-                          color: selectedIndex == dest.branchIndex
-                              ? palette.inkPrimary
-                              : palette.inkSecondary,
-                        ),
-                        const SizedBox(width: 16),
-                        Text(
-                          dest.label,
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: selectedIndex == dest.branchIndex
-                                ? FontWeight.w800
-                                : FontWeight.w500,
-                            color: palette.inkPrimary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            const SizedBox(height: 14),
-            SizedBox(
-              width: double.infinity,
-              height: 48,
-              child: FilledButton(
-                onPressed: onQuickJump,
-                child: const Text('直达 / 快捷搜索'),
-              ),
-            ),
-            const Spacer(),
-            // Bottom Dual-Account Status Pill
-            XHoverSurface(
-              borderRadius: BorderRadius.circular(999),
-              onTap: () {
-                if (!session.isAuthenticated && !session.isDemoMode) {
-                  context.push('/login');
-                } else {
-                  context.push('/hepan-connect');
-                }
-              },
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 10,
-                ),
-                child: Row(
+              child: IntrinsicHeight(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: <Widget>[
-                    Stack(
-                      clipBehavior: Clip.none,
-                      children: <Widget>[
-                        XAvatar(
-                          name: user?.username ?? '未登录',
-                          authorId: session.boundBbsUid,
-                          avatarUrl: user?.avatarUrl,
-                          size: 38,
+                    // Brand header aligned on the exact same optical left guide (16px inset)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: XHoverSurface(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => onSelect(0),
+                        child: const Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 16,
+                            vertical: 10,
+                          ),
+                          child: _XBrandMark(),
                         ),
-                        Positioned(
-                          right: -1,
-                          bottom: -1,
-                          child: Container(
-                            width: 12,
-                            height: 12,
-                            decoration: BoxDecoration(
-                              color: dotColor,
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: palette.surface,
-                                width: 2,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            user?.username ??
-                                (session.isDemoMode ? '演示访客' : '登录 FuckUESTC'),
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: palette.inkPrimary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            _hepanStatusLabel(session),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: palette.inkSecondary,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ],
                       ),
                     ),
-                    Icon(
-                      Icons.more_horiz_rounded,
-                      size: 18,
-                      color: palette.inkSecondary,
+                    const SizedBox(height: 12),
+
+                    // X-proportion navigation capsules (52px height, 26px icon, 19px label)
+                    for (final dest in _kAllDestinations) ...<Widget>[
+                      _DesktopNavCapsule(
+                        destination: dest,
+                        selected: selectedIndex == dest.branchIndex,
+                        onTap: () => onSelect(dest.branchIndex),
+                      ),
+                      const SizedBox(height: 4),
+                    ],
+
+                    const SizedBox(height: 16),
+
+                    // Primary CTA capsule button with `/` shortcut hint
+                    SizedBox(
+                      height: 48,
+                      child: FilledButton(
+                        onPressed: onQuickJump,
+                        style: FilledButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            const Text(
+                              '直达 / 快捷搜索',
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.2),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: const Text(
+                                '/',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  fontFeatures: XTheme.tabularFigures,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    const Spacer(),
+                    const SizedBox(height: 16),
+
+                    // Bottom Current Account Card -> navigates to /profile
+                    XHoverSurface(
+                      borderRadius: BorderRadius.circular(999),
+                      normalColor:
+                          palette.surfaceElevated.withValues(alpha: 0.55),
+                      hoverColor: palette.surfaceHover,
+                      onTap: () {
+                        if (!session.isAuthenticated && !session.isDemoMode) {
+                          context.push('/login');
+                        } else {
+                          onSelect(4);
+                        }
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Stack(
+                              clipBehavior: Clip.none,
+                              children: <Widget>[
+                                XAvatar(
+                                  name: user?.username ?? '未登录',
+                                  authorId: session.boundBbsUid,
+                                  avatarUrl: user?.avatarUrl,
+                                  size: 42,
+                                ),
+                                Positioned(
+                                  right: -1,
+                                  bottom: -1,
+                                  child: Container(
+                                    width: 13,
+                                    height: 13,
+                                    decoration: BoxDecoration(
+                                      color: dotColor,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: palette.surface,
+                                        width: 2,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Text(
+                                    displayName,
+                                    style: TextStyle(
+                                      fontSize: 15,
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.inkPrimary,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Row(
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: Text(
+                                          handleText,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: palette.inkSecondary,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                      if (isHepanReady) ...<Widget>[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          width: 6,
+                                          height: 6,
+                                          decoration: BoxDecoration(
+                                            color: palette.statusConnected,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.more_horiz_rounded,
+                              size: 20,
+                              color: palette.inkSecondary,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
-          ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _DesktopNavCapsule extends StatelessWidget {
+  const _DesktopNavCapsule({
+    required this.destination,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final _NavDestination destination;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return XHoverSurface(
+      borderRadius: BorderRadius.circular(999),
+      normalColor: selected
+          ? palette.accentSoft.withValues(alpha: 0.42)
+          : Colors.transparent,
+      hoverColor: palette.surfaceHover,
+      onTap: onTap,
+      child: SizedBox(
+        height: 52,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            children: <Widget>[
+              Icon(
+                selected ? destination.activeIcon : destination.icon,
+                size: 26,
+                color: selected ? palette.inkPrimary : palette.inkSecondary,
+              ),
+              const SizedBox(width: 18),
+              Expanded(
+                child: Text(
+                  destination.label,
+                  style: TextStyle(
+                    fontSize: 19,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected
+                        ? palette.inkPrimary
+                        : palette.inkPrimary.withValues(alpha: 0.88),
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -621,18 +817,18 @@ class _TabletIconRail extends ConsumerWidget {
     final palette = context.xPalette;
     final session = ref.watch(authSessionProvider);
     final user = session.bootstrap?.user;
-    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+    final dotColor = _hepanDotColor(palette, session);
 
     return SafeArea(
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.symmetric(vertical: 16),
         child: Column(
           children: <Widget>[
             GestureDetector(
               onTap: () => onSelect(0),
               child: const _XBrandMark(compact: true),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             for (final dest in _kAllDestinations)
               Padding(
                 padding: const EdgeInsets.only(bottom: 6),
@@ -640,15 +836,18 @@ class _TabletIconRail extends ConsumerWidget {
                   message: dest.label,
                   child: XHoverSurface(
                     borderRadius: BorderRadius.circular(999),
+                    normalColor: selectedIndex == dest.branchIndex
+                        ? palette.accentSoft.withValues(alpha: 0.42)
+                        : Colors.transparent,
                     onTap: () => onSelect(dest.branchIndex),
                     child: SizedBox(
-                      width: 48,
-                      height: 48,
+                      width: 52,
+                      height: 52,
                       child: Icon(
                         selectedIndex == dest.branchIndex
                             ? dest.activeIcon
                             : dest.icon,
-                        size: 24,
+                        size: 26,
                         color: selectedIndex == dest.branchIndex
                             ? palette.inkPrimary
                             : palette.inkSecondary,
@@ -657,24 +856,30 @@ class _TabletIconRail extends ConsumerWidget {
                   ),
                 ),
               ),
-            const SizedBox(height: 10),
+            const SizedBox(height: 12),
             Tooltip(
-              message: '直达 / 快捷搜索',
+              message: '直达 / 快捷搜索 (/)',
               child: FilledButton(
                 onPressed: onQuickJump,
                 style: FilledButton.styleFrom(
                   padding: EdgeInsets.zero,
-                  minimumSize: const Size(46, 46),
+                  minimumSize: const Size(48, 48),
                   shape: const CircleBorder(),
                 ),
-                child: const Icon(Icons.bolt_rounded, size: 22),
+                child: const Icon(Icons.bolt_rounded, size: 24),
               ),
             ),
             const Spacer(),
             Tooltip(
               message: _hepanStatusLabel(session),
               child: GestureDetector(
-                onTap: () => context.push('/hepan-connect'),
+                onTap: () {
+                  if (!session.isAuthenticated && !session.isDemoMode) {
+                    context.push('/login');
+                  } else {
+                    onSelect(4);
+                  }
+                },
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: <Widget>[
@@ -682,14 +887,13 @@ class _TabletIconRail extends ConsumerWidget {
                       name: user?.username ?? '未登录',
                       authorId: session.boundBbsUid,
                       avatarUrl: user?.avatarUrl,
-                      size: 38,
                     ),
                     Positioned(
                       right: -1,
                       bottom: -1,
                       child: Container(
-                        width: 11,
-                        height: 11,
+                        width: 12,
+                        height: 12,
                         decoration: BoxDecoration(
                           color: dotColor,
                           shape: BoxShape.circle,
@@ -764,7 +968,9 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
     final session = ref.watch(authSessionProvider);
     final hotAsync = ref.watch(hotlistProvider('now'));
     final jumpTarget = parseThreadJumpTarget(_query);
-    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+    final dotColor = _hepanDotColor(palette, session);
+    final binding = session.bbsBinding;
+    final cloudSavedReady = binding?.savedPasswordEnabled == true;
 
     return SafeArea(
       child: SingleChildScrollView(
@@ -883,10 +1089,36 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                     ],
                   ),
                   const SizedBox(height: 6),
+                  if (session.hepanSession == null && cloudSavedReady)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 3,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.statusConnected.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '云端河畔已就绪',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.statusConnected,
+                          ),
+                        ),
+                      ),
+                    ),
                   Text(
                     session.hepanSession != null
                         ? '本机 IP 直连：@${session.hepanSession!.bbsUsername} · UID ${session.hepanSession!.bbsUid}'
-                        : '赞 / 踩 / 回复由本机直发 bbs.uestc.edu.cn，零服务端代发。',
+                        : (cloudSavedReady
+                            ? '云端河畔已就绪：@${binding!.bbsUsername} · UID ${binding.bbsUid}（已保存密码，可直接赞踩/回复）'
+                            : (binding != null
+                                ? '服务端已绑定 @${binding.bbsUsername} · UID ${binding.bbsUid}'
+                                : '赞 / 踩 / 回复优先由本机 IP 直发 bbs.uestc.edu.cn，亦可在云端保存密码。')),
                     style: TextStyle(
                       fontSize: 13,
                       height: 1.4,
@@ -900,7 +1132,13 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                     child: OutlinedButton(
                       onPressed: () => context.push('/hepan-connect'),
                       child: Text(
-                        session.hepanSession != null ? '管理河畔直连' : '连接清水河畔',
+                        session.hepanSession != null
+                            ? '管理河畔直连'
+                            : (cloudSavedReady
+                                ? '管理云端绑定 / 直连'
+                                : (binding != null
+                                    ? '升级本机直连 / 保存密码'
+                                    : '连接清水河畔')),
                       ),
                     ),
                   ),
@@ -1134,7 +1372,7 @@ class _MobileXDrawer extends ConsumerWidget {
     final palette = context.xPalette;
     final session = ref.watch(authSessionProvider);
     final boot = session.bootstrap;
-    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+    final dotColor = _hepanDotColor(palette, session);
 
     return Drawer(
       width: 296,
@@ -1312,7 +1550,7 @@ class _MobileXDrawer extends ConsumerWidget {
                         if (context.mounted) context.go('/login');
                       },
                       icon: const Icon(Icons.logout_rounded, size: 18),
-                      label: const Text('退出 FuckUESTC 账号'),
+                      label: const Text('退出账号'),
                     )
                   : FilledButton.icon(
                       onPressed: () {
@@ -1320,7 +1558,7 @@ class _MobileXDrawer extends ConsumerWidget {
                         context.push('/login');
                       },
                       icon: const Icon(Icons.login_rounded, size: 18),
-                      label: const Text('登录 FuckUESTC'),
+                      label: const Text('登录清水河畔'),
                     ),
             ),
           ],

@@ -10,13 +10,18 @@ import 'x_avatar.dart';
 import 'x_lightbox.dart';
 import 'x_toast.dart';
 
-/// Native Flutter [RichText] / [WidgetSpan] renderer for [BbDocument] AST:
-/// - Block quotes rendered as X-style bordered quote cards
+/// Native Flutter [Text.rich] / [WidgetSpan] renderer for [BbDocument] AST:
+/// - Block quotes with clickable cross-page jump targets
 /// - Fenced / `[code]` blocks with language label + one-tap copy button
-/// - Inline `[a:N]` / `[s:N]` emojis
+/// - BBCode & GFM Markdown tables (horizontally scrollable, crisp hairline borders)
+/// - Collapsible `[spoiler]` / `[collapse]` / `[hide]` cards
+/// - Interactive `[audio]` / `[video]` / `[media]` cards
+/// - Inline `[a:N]` / `[s:N]` emojis via [XNetworkImage] (cached by MediaCacheManager)
 /// - Inline `[attach]ID[/attach]` images tapping straight into [XLightbox]
-/// - Clickable `@mention` navigating to `/author/<uid>`
-/// - Safe `http/https` links with external launcher
+/// - Clickable `@mention` & Hepan/archive internal link interception (never leaks
+///   back to `bbs.uestc.edu.cn` in external browser)
+/// - Optional [highlightQuery] for in-thread search result highlighting
+/// - Fully compatible with enclosing [SelectionArea] for native text copy
 class XBbCodeView extends ConsumerStatefulWidget {
   const XBbCodeView({
     super.key,
@@ -25,6 +30,11 @@ class XBbCodeView extends ConsumerStatefulWidget {
     this.attachments = const <AttachmentItem>[],
     this.baseStyle,
     this.onMentionTap,
+    this.onMentionNameTap,
+    this.onQuoteJump,
+    this.onMediaAttachmentTap,
+    this.highlightQuery,
+    this.isShareCard = false,
   });
 
   factory XBbCodeView.fromRaw(
@@ -34,6 +44,11 @@ class XBbCodeView extends ConsumerStatefulWidget {
     List<AttachmentItem> attachments = const <AttachmentItem>[],
     TextStyle? baseStyle,
     void Function(int uid)? onMentionTap,
+    void Function(String username)? onMentionNameTap,
+    void Function({int? threadId, int? floor, String? pid})? onQuoteJump,
+    void Function(String url)? onMediaAttachmentTap,
+    String? highlightQuery,
+    bool isShareCard = false,
   }) {
     return XBbCodeView(
       key: key,
@@ -42,6 +57,11 @@ class XBbCodeView extends ConsumerStatefulWidget {
       attachments: attachments,
       baseStyle: baseStyle,
       onMentionTap: onMentionTap,
+      onMentionNameTap: onMentionNameTap,
+      onQuoteJump: onQuoteJump,
+      onMediaAttachmentTap: onMediaAttachmentTap,
+      highlightQuery: highlightQuery,
+      isShareCard: isShareCard,
     );
   }
 
@@ -50,6 +70,14 @@ class XBbCodeView extends ConsumerStatefulWidget {
   final List<AttachmentItem> attachments;
   final TextStyle? baseStyle;
   final void Function(int uid)? onMentionTap;
+  final void Function(String username)? onMentionNameTap;
+  final void Function({int? threadId, int? floor, String? pid})? onQuoteJump;
+  final void Function(String url)? onMediaAttachmentTap;
+  final String? highlightQuery;
+
+  /// When `true`, renders cleanly for static PNG share-card capture (no Hero
+  /// tags, no copy buttons on code blocks, collapsed spoilers expand neatly).
+  final bool isShareCard;
 
   @override
   ConsumerState<XBbCodeView> createState() => _XBbCodeViewState();
@@ -77,25 +105,81 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
     return rec;
   }
 
-  void _handleMention(int uid) {
-    if (widget.onMentionTap != null) {
-      widget.onMentionTap!(uid);
+  void _handleMention(BbMentionNode node) {
+    if (widget.isShareCard) return;
+    if (node.uid > 0) {
+      if (widget.onMentionTap != null) {
+        widget.onMentionTap!(node.uid);
+        return;
+      }
+      if (mounted) {
+        context.push('/author/${node.uid}');
+      }
       return;
     }
-    if (uid > 0 && mounted) {
-      context.push('/author/$uid');
+    if (widget.onMentionNameTap != null) {
+      widget.onMentionNameTap!(node.username);
+      return;
+    }
+    if (mounted) {
+      final route = Uri(
+        path: '/explore',
+        queryParameters: <String, String>{'q': '@${node.username}'},
+      ).toString();
+      context.push(route);
     }
   }
 
   Future<void> _handleLink(String url) async {
-    final jump = parseThreadJumpTarget(url);
-    if (jump != null && mounted) {
-      await context.push(jump.toAppRoute());
+    if (widget.isShareCard) return;
+    final internal = parseInternalHepanRoute(url);
+    if (internal != null) {
+      if (internal.threadJump != null && widget.onQuoteJump != null) {
+        final jump = internal.threadJump!;
+        widget.onQuoteJump!(
+          threadId: jump.threadId,
+          floor: jump.floor,
+          pid: jump.pid,
+        );
+        return;
+      }
+      if (internal.authorUid != null && widget.onMentionTap != null) {
+        widget.onMentionTap!(internal.authorUid!);
+        return;
+      }
+      if (internal.authorName != null && widget.onMentionNameTap != null) {
+        widget.onMentionNameTap!(internal.authorName!);
+        return;
+      }
+      if (mounted) {
+        await context.push(internal.route);
+      }
       return;
     }
+
     final uri = Uri.tryParse(url);
     if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
       await launchUrl(uri, mode: LaunchMode.externalApplication);
+    }
+  }
+
+  void _handleQuoteJump(BbQuoteNode node) {
+    if (widget.isShareCard || !node.hasJumpTarget) return;
+    if (widget.onQuoteJump != null) {
+      widget.onQuoteJump!(
+        threadId: node.targetThreadId,
+        floor: node.targetFloor,
+        pid: node.targetPid,
+      );
+      return;
+    }
+    if (node.targetThreadId != null && node.targetThreadId! > 0 && mounted) {
+      final target = ThreadJumpTarget(
+        threadId: node.targetThreadId!,
+        floor: node.targetFloor,
+        pid: node.targetPid,
+      );
+      context.push(target.toAppRoute());
     }
   }
 
@@ -145,8 +229,8 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
 
     switch (node) {
       case BbParagraphNode():
-        return RichText(
-          text: TextSpan(
+        return Text.rich(
+          TextSpan(
             style: defaultStyle,
             children: _buildInlines(context, node.children, defaultStyle),
           ),
@@ -164,8 +248,8 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
           fontWeight: FontWeight.w700,
           height: 1.32,
         );
-        return RichText(
-          text: TextSpan(
+        return Text.rich(
+          TextSpan(
             style: style,
             children: _buildInlines(context, node.children, style),
           ),
@@ -194,17 +278,63 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
-                if (node.header != null &&
-                    node.header!.trim().isNotEmpty) ...<Widget>[
-                  Text(
-                    node.header!,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: palette.inkPrimary,
-                    ),
+                if ((node.header != null && node.header!.trim().isNotEmpty) ||
+                    node.hasJumpTarget) ...<Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          node.header?.trim().isNotEmpty == true
+                              ? node.header!.trim()
+                              : (node.targetFloor != null
+                                  ? '引用 #${node.targetFloor}楼'
+                                  : '引用原楼层'),
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.inkPrimary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      if (node.hasJumpTarget && !widget.isShareCard) ...<Widget>[
+                        const SizedBox(width: 8),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () => _handleQuoteJump(node),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 2,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                Text(
+                                  node.targetFloor != null
+                                      ? '跳至 #${node.targetFloor}楼'
+                                      : '查看原楼',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.accent,
+                                  ),
+                                ),
+                                const SizedBox(width: 2),
+                                Icon(
+                                  Icons.north_east_rounded,
+                                  size: 12,
+                                  color: palette.accent,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
-                  const SizedBox(height: 6),
+                  if (node.children.isNotEmpty) const SizedBox(height: 6),
                 ],
                 ..._buildBlockList(context, node.children, quoteStyle),
               ],
@@ -216,6 +346,7 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
         return _XCodeBlockCard(
           code: node.code,
           language: node.language,
+          showCopyButton: !widget.isShareCard,
         );
 
       case BbListNode():
@@ -239,8 +370,8 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                       ),
                     ),
                     Expanded(
-                      child: RichText(
-                        text: TextSpan(
+                      child: Text.rich(
+                        TextSpan(
                           style: defaultStyle,
                           children: _buildInlines(
                             context,
@@ -254,6 +385,34 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                 ),
               ),
           ],
+        );
+
+      case BbTableNode():
+        return _buildTableBlock(context, node, defaultStyle);
+
+      case BbSpoilerNode():
+        return _XSpoilerCard(
+          title: node.title,
+          kind: node.kind,
+          initiallyExpanded: widget.isShareCard,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: _buildBlockList(context, node.children, defaultStyle),
+          ),
+        );
+
+      case BbMediaNode():
+        return _XMediaCard(
+          node: node,
+          isShareCard: widget.isShareCard,
+          onTap: () async {
+            if (widget.isShareCard) return;
+            if (node.url.startsWith('/') && widget.onMediaAttachmentTap != null) {
+              widget.onMediaAttachmentTap!(node.url);
+              return;
+            }
+            await _handleLink(node.url);
+          },
         );
 
       case BbDividerNode():
@@ -271,6 +430,93 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
     }
   }
 
+  Widget _buildTableBlock(
+    BuildContext context,
+    BbTableNode node,
+    TextStyle defaultStyle,
+  ) {
+    final palette = context.xPalette;
+    final cols = node.columnCount;
+    if (cols <= 0) return const SizedBox.shrink();
+
+    final cellStyle = defaultStyle.copyWith(
+      fontSize: ((defaultStyle.fontSize ?? 15) - 1.5).clamp(12.0, 15.0),
+      height: 1.4,
+    );
+    final headerStyle = cellStyle.copyWith(fontWeight: FontWeight.w700);
+
+    TextAlign alignFor(int colIdx) {
+      if (colIdx >= node.alignments.length) return TextAlign.left;
+      return switch (node.alignments[colIdx]) {
+        BbTableAlign.left => TextAlign.left,
+        BbTableAlign.center => TextAlign.center,
+        BbTableAlign.right => TextAlign.right,
+      };
+    }
+
+    TableRow buildRow(
+      List<List<BbInlineNode>> cells, {
+      required bool isHeader,
+    }) {
+      return TableRow(
+        decoration: isHeader ? BoxDecoration(color: palette.surfaceElevated) : null,
+        children: <Widget>[
+          for (var c = 0; c < cols; c++)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              child: Text.rich(
+                TextSpan(
+                  style: isHeader ? headerStyle : cellStyle,
+                  children: c < cells.length
+                      ? _buildInlines(
+                          context,
+                          cells[c],
+                          isHeader ? headerStyle : cellStyle,
+                        )
+                      : const <InlineSpan>[],
+                ),
+                textAlign: alignFor(c),
+              ),
+            ),
+        ],
+      );
+    }
+
+    final tableWidget = ClipRRect(
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        decoration: BoxDecoration(
+          border: Border.all(color: palette.divider),
+          borderRadius: BorderRadius.circular(10),
+        ),
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          border: TableBorder.symmetric(
+            inside: BorderSide(color: palette.divider, width: 0.8),
+          ),
+          children: <TableRow>[
+            if (node.headers.isNotEmpty)
+              buildRow(node.headers, isHeader: true),
+            for (final row in node.rows) buildRow(row, isHeader: false),
+          ],
+        ),
+      ),
+    );
+
+    if (widget.isShareCard) {
+      return FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: tableWidget,
+      );
+    }
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: tableWidget,
+    );
+  }
+
   List<InlineSpan> _buildInlines(
     BuildContext context,
     List<BbInlineNode> nodes,
@@ -283,7 +529,13 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
     for (final node in nodes) {
       switch (node) {
         case BbTextNode():
-          spans.add(TextSpan(text: node.text, style: parentStyle));
+          spans.addAll(
+            _buildHighlightedTextSpans(
+              node.text,
+              parentStyle,
+              palette,
+            ),
+          );
 
         case BbStyledNode():
           final decorations = <TextDecoration>[
@@ -340,7 +592,9 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
             TextSpan(
               text: label.isEmpty ? node.url : label,
               style: linkStyle,
-              recognizer: _registerTap(() => _handleLink(node.url)),
+              recognizer: widget.isShareCard
+                  ? null
+                  : _registerTap(() => _handleLink(node.url)),
             ),
           );
 
@@ -352,7 +606,9 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                 color: palette.accent,
                 fontWeight: FontWeight.w600,
               ),
-              recognizer: _registerTap(() => _handleMention(node.uid)),
+              recognizer: widget.isShareCard
+                  ? null
+                  : _registerTap(() => _handleMention(node)),
             ),
           );
 
@@ -404,64 +660,67 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
             originalUrl: originalUrl,
             caption: node.alt ?? matched?.filename,
           );
+          final imageChild = XNetworkImage(
+            url: previewUrl,
+            height: widget.isShareCard ? 180 : 200,
+            width: double.infinity,
+            errorWidget: SizedBox(
+              height: 96,
+              child: Center(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(
+                      Icons.image_outlined,
+                      size: 18,
+                      color: palette.inkSecondary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      node.alt ?? matched?.filename ?? '附件图片 #${node.attachmentId}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+          final framed = ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              constraints: const BoxConstraints(
+                maxHeight: 320,
+                maxWidth: 520,
+              ),
+              decoration: BoxDecoration(
+                color: palette.surfaceElevated,
+                border: Border.all(color: palette.divider),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: widget.isShareCard
+                  ? imageChild
+                  : Hero(tag: mediaItem.heroTag, child: imageChild),
+            ),
+          );
           spans.add(
             WidgetSpan(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () => XLightbox.show(
-                      context,
-                      items: <XMediaItem>[mediaItem],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        constraints: const BoxConstraints(
-                          maxHeight: 320,
-                          maxWidth: 520,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.surfaceElevated,
-                          border: Border.all(color: palette.divider),
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: Hero(
-                          tag: mediaItem.heroTag,
-                          child: XNetworkImage(
-                            url: previewUrl,
-                            height: 200,
-                            width: double.infinity,
-                            errorWidget: SizedBox(
-                              height: 110,
-                              child: Center(
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: <Widget>[
-                                    Icon(
-                                      Icons.image_outlined,
-                                      size: 18,
-                                      color: palette.inkSecondary,
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Text(
-                                      '附件图片 #${node.attachmentId}',
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: palette.inkSecondary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                child: widget.isShareCard
+                    ? framed
+                    : MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => XLightbox.show(
+                            context,
+                            items: <XMediaItem>[mediaItem],
                           ),
+                          child: framed,
                         ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             ),
           );
@@ -473,31 +732,70 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
             originalUrl: node.url,
             caption: node.alt,
           );
+          final extImg = ClipRRect(
+            borderRadius: BorderRadius.circular(14),
+            child: XNetworkImage(
+              url: node.url,
+              height: widget.isShareCard ? 180 : 200,
+              width: double.infinity,
+            ),
+          );
           spans.add(
             WidgetSpan(
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: GestureDetector(
-                    onTap: () => XLightbox.show(
-                      context,
-                      items: <XMediaItem>[mediaItem],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: XNetworkImage(
-                        url: node.url,
-                        height: 200,
-                        width: double.infinity,
+                child: widget.isShareCard
+                    ? extImg
+                    : MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => XLightbox.show(
+                            context,
+                            items: <XMediaItem>[mediaItem],
+                          ),
+                          child: extImg,
+                        ),
                       ),
-                    ),
-                  ),
-                ),
               ),
             ),
           );
       }
+    }
+    return spans;
+  }
+
+  List<InlineSpan> _buildHighlightedTextSpans(
+    String text,
+    TextStyle baseStyle,
+    XPalette palette,
+  ) {
+    final query = (widget.highlightQuery ?? '').trim();
+    if (query.isEmpty || text.isEmpty) {
+      return <InlineSpan>[TextSpan(text: text, style: baseStyle)];
+    }
+    final lowerText = text.toLowerCase();
+    final lowerQuery = query.toLowerCase();
+    final spans = <InlineSpan>[];
+    var start = 0;
+    while (start < text.length) {
+      final idx = lowerText.indexOf(lowerQuery, start);
+      if (idx < 0) {
+        spans.add(TextSpan(text: text.substring(start), style: baseStyle));
+        break;
+      }
+      if (idx > start) {
+        spans.add(TextSpan(text: text.substring(start, idx), style: baseStyle));
+      }
+      spans.add(
+        TextSpan(
+          text: text.substring(idx, idx + query.length),
+          style: baseStyle.copyWith(
+            backgroundColor: palette.accent.withValues(alpha: 0.28),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+      start = idx + query.length;
     }
     return spans;
   }
@@ -532,14 +830,213 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
   }
 }
 
+class _XSpoilerCard extends StatefulWidget {
+  const _XSpoilerCard({
+    required this.kind,
+    required this.child,
+    this.title,
+    this.initiallyExpanded = false,
+  });
+
+  final String kind;
+  final String? title;
+  final Widget child;
+  final bool initiallyExpanded;
+
+  @override
+  State<_XSpoilerCard> createState() => _XSpoilerCardState();
+}
+
+class _XSpoilerCardState extends State<_XSpoilerCard> {
+  late bool _expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final defaultTitle = switch (widget.kind) {
+      'hide' => '隐藏内容',
+      'collapse' => '折叠内容',
+      _ => '剧透内容',
+    };
+    final label = (widget.title != null && widget.title!.trim().isNotEmpty)
+        ? widget.title!.trim()
+        : defaultTitle;
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: () => setState(() => _expanded = !_expanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Row(
+                children: <Widget>[
+                  Icon(
+                    _expanded
+                        ? Icons.visibility_outlined
+                        : Icons.visibility_off_outlined,
+                    size: 16,
+                    color: palette.accent,
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '$label${_expanded ? '' : ' · 点击展开'}',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  Icon(
+                    _expanded
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    size: 18,
+                    color: palette.inkSecondary,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          AnimatedSize(
+            duration: xMotionDuration(context, kFastDuration),
+            curve: kEaseOut,
+            alignment: Alignment.topCenter,
+            child: _expanded
+                ? Container(
+                    padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                    decoration: BoxDecoration(
+                      border: Border(top: BorderSide(color: palette.divider)),
+                    ),
+                    child: widget.child,
+                  )
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _XMediaCard extends StatelessWidget {
+  const _XMediaCard({
+    required this.node,
+    required this.isShareCard,
+    required this.onTap,
+  });
+
+  final BbMediaNode node;
+  final bool isShareCard;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final (IconData icon, String kindLabel) = switch (node.kind) {
+      BbMediaKind.audio => (Icons.audiotrack_rounded, '音频媒体'),
+      BbMediaKind.video => (Icons.play_circle_outline_rounded, '视频媒体'),
+      BbMediaKind.media => (Icons.perm_media_outlined, '多媒体'),
+    };
+    final uri = Uri.tryParse(node.url);
+    final subtitle = (uri != null && uri.host.isNotEmpty) ? uri.host : node.url;
+    final title = (node.title != null && node.title!.trim().isNotEmpty)
+        ? node.title!.trim()
+        : kindLabel;
+
+    final card = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: palette.divider),
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: palette.accentSoft,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            alignment: Alignment.center,
+            child: Icon(icon, size: 20, color: palette.accent),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: palette.inkPrimary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: palette.inkSecondary,
+                  ),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+            ),
+          ),
+          if (!isShareCard) ...<Widget>[
+            const SizedBox(width: 8),
+            Icon(
+              Icons.open_in_new_rounded,
+              size: 16,
+              color: palette.inkSecondary,
+            ),
+          ],
+        ],
+      ),
+    );
+
+    if (isShareCard) return card;
+    return InkWell(
+      borderRadius: BorderRadius.circular(12),
+      onTap: onTap,
+      child: card,
+    );
+  }
+}
+
 class _XCodeBlockCard extends ConsumerWidget {
   const _XCodeBlockCard({
     required this.code,
     this.language,
+    this.showCopyButton = true,
   });
 
   final String code;
   final String? language;
+  final bool showCopyButton;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -573,48 +1070,49 @@ class _XCodeBlockCard extends ConsumerWidget {
                   ),
                 ),
                 const Spacer(),
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () async {
-                    await Clipboard.setData(ClipboardData(text: code));
-                    ref.read(xToastProvider.notifier).show(
-                          '代码已复制',
-                          kind: XToastKind.success,
-                        );
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Icon(
-                          Icons.copy_rounded,
-                          size: 14,
-                          color: palette.inkSecondary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '复制',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                if (showCopyButton)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () async {
+                      await Clipboard.setData(ClipboardData(text: code));
+                      ref.read(xToastProvider.notifier).show(
+                            '代码已复制',
+                            kind: XToastKind.success,
+                          );
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.copy_rounded,
+                            size: 14,
                             color: palette.inkSecondary,
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 4),
+                          Text(
+                            '复制',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: palette.inkSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
               ],
             ),
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.all(12),
-            child: SelectableText(
+            child: Text(
               code,
               style: TextStyle(
                 fontFamily: 'monospace',

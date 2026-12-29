@@ -678,6 +678,9 @@ class PostItem {
     this.replyTo,
     this.attachments = const <AttachmentItem>[],
     this.isLiveRealtime = false,
+    this.crossReplyCount = 0,
+    this.isAuthorMuted = false,
+    this.essenceReason,
   });
 
   final String sourcePostId;
@@ -699,6 +702,12 @@ class PostItem {
   final List<AttachmentItem> attachments;
   /// True when merged from direct Hepan `GET /_/post/list` before archive sync.
   final bool isLiveRealtime;
+  /// Number of replies referencing this floor across the entire thread (B5).
+  final int crossReplyCount;
+  /// True when the floor's author is muted by the signed-in user (B5).
+  final bool isAuthorMuted;
+  /// Optional essence/summary inclusion reason badge (B5).
+  final String? essenceReason;
 
   int? get numericPostId => int.tryParse(sourcePostId);
 
@@ -708,6 +717,7 @@ class PostItem {
       json['source_post_id'] ?? json['post_id'] ?? json['pid'],
     );
     final seq = jsonIntOr(json['sequence_no'] ?? json['position'], 0);
+    final rawEssence = jsonString(json['essence_reason'])?.trim();
     return PostItem(
       sourcePostId: spid,
       sequenceNo: seq,
@@ -730,6 +740,10 @@ class PostItem {
           .map(AttachmentItem.fromJson)
           .toList(growable: false),
       isLiveRealtime: jsonBool(json['is_live_realtime']),
+      crossReplyCount: jsonIntOr(json['cross_reply_count'], 0),
+      isAuthorMuted: jsonBool(json['is_author_muted']),
+      essenceReason:
+          (rawEssence != null && rawEssence.isNotEmpty) ? rawEssence : null,
     );
   }
 
@@ -752,6 +766,9 @@ class PostItem {
         'attachments':
             attachments.map((a) => a.toJson()).toList(growable: false),
         if (isLiveRealtime) 'is_live_realtime': true,
+        if (crossReplyCount > 0) 'cross_reply_count': crossReplyCount,
+        if (isAuthorMuted) 'is_author_muted': true,
+        if (essenceReason != null) 'essence_reason': essenceReason,
       };
 
   PostItem copyWith({
@@ -773,6 +790,10 @@ class PostItem {
     ReplyToInfo? replyTo,
     List<AttachmentItem>? attachments,
     bool? isLiveRealtime,
+    int? crossReplyCount,
+    bool? isAuthorMuted,
+    String? essenceReason,
+    bool clearEssenceReason = false,
   }) {
     return PostItem(
       sourcePostId: sourcePostId ?? this.sourcePostId,
@@ -793,6 +814,10 @@ class PostItem {
       replyTo: replyTo ?? this.replyTo,
       attachments: attachments ?? this.attachments,
       isLiveRealtime: isLiveRealtime ?? this.isLiveRealtime,
+      crossReplyCount: crossReplyCount ?? this.crossReplyCount,
+      isAuthorMuted: isAuthorMuted ?? this.isAuthorMuted,
+      essenceReason:
+          clearEssenceReason ? null : (essenceReason ?? this.essenceReason),
     );
   }
 
@@ -816,11 +841,14 @@ class PostItem {
             other.revisionCount == revisionCount &&
             other.replyTo == replyTo &&
             _listEq.equals(other.attachments, attachments) &&
-            other.isLiveRealtime == isLiveRealtime);
+            other.isLiveRealtime == isLiveRealtime &&
+            other.crossReplyCount == crossReplyCount &&
+            other.isAuthorMuted == isAuthorMuted &&
+            other.essenceReason == essenceReason);
   }
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll(<Object?>[
         sourcePostId,
         sequenceNo,
         author,
@@ -838,6 +866,246 @@ class PostItem {
         replyTo,
         _listEq.hash(attachments),
         isLiveRealtime,
+        crossReplyCount,
+        isAuthorMuted,
+        essenceReason,
+      ]);
+}
+
+/// Participant summary inside [ThreadTopicMap].
+@immutable
+class TopicMapParticipant {
+  const TopicMapParticipant({
+    this.authorId,
+    required this.author,
+    this.postCount = 0,
+    this.firstSeq,
+    this.avatarUrl,
+  });
+
+  final int? authorId;
+  final String author;
+  final int postCount;
+  final int? firstSeq;
+  final String? avatarUrl;
+
+  factory TopicMapParticipant.fromJson(Map<String, dynamic> json) {
+    return TopicMapParticipant(
+      authorId: jsonInt(json['author_id'] ?? json['uid']),
+      author: jsonStringOr(json['author'] ?? json['username']),
+      postCount: jsonIntOr(json['post_count'] ?? json['count'], 0),
+      firstSeq: jsonInt(json['first_seq'] ?? json['first_floor']),
+      avatarUrl: jsonString(json['avatar_url']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        if (authorId != null) 'author_id': authorId,
+        'author': author,
+        'post_count': postCount,
+        if (firstSeq != null) 'first_seq': firstSeq,
+        if (avatarUrl != null) 'avatar_url': avatarUrl,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is TopicMapParticipant &&
+            other.authorId == authorId &&
+            other.author == author &&
+            other.postCount == postCount &&
+            other.firstSeq == firstSeq &&
+            other.avatarUrl == avatarUrl);
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(authorId, author, postCount, firstSeq, avatarUrl);
+}
+
+/// Thread overview summary returned inside `api_thread_rich` (`topic_map`).
+@immutable
+class ThreadTopicMap {
+  const ThreadTopicMap({
+    this.totalPosts = 0,
+    this.participantCount = 0,
+    this.imageCount = 0,
+    this.hotFloors = const <int>[],
+    this.participants = const <TopicMapParticipant>[],
+  });
+
+  final int totalPosts;
+  final int participantCount;
+  final int imageCount;
+  final List<int> hotFloors;
+  final List<TopicMapParticipant> participants;
+
+  bool get hasContent =>
+      participantCount > 0 ||
+      participants.isNotEmpty ||
+      hotFloors.isNotEmpty ||
+      imageCount > 0;
+
+  factory ThreadTopicMap.fromJson(Map<String, dynamic> json) {
+    final participants = jsonList(json['participants'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(TopicMapParticipant.fromJson)
+        .where((p) => p.author.trim().isNotEmpty)
+        .toList(growable: false);
+    final rawHot = jsonList(json['hot_floors'] ?? json['hot_posts']);
+    final hotFloors = <int>[];
+    for (final item in rawHot) {
+      final asNum = jsonInt(item);
+      if (asNum != null && asNum > 0) {
+        hotFloors.add(asNum);
+      } else {
+        final m = jsonMap(item);
+        final seq = jsonInt(m?['floor'] ?? m?['sequence_no']);
+        if (seq != null && seq > 0) hotFloors.add(seq);
+      }
+    }
+    return ThreadTopicMap(
+      totalPosts: jsonIntOr(json['total_posts'], 0),
+      participantCount: jsonIntOr(
+        json['participant_count'],
+        participants.length,
+      ),
+      imageCount: jsonIntOr(json['image_count'] ?? json['images_count'], 0),
+      hotFloors: List<int>.unmodifiable(hotFloors),
+      participants: participants,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'total_posts': totalPosts,
+        'participant_count': participantCount,
+        if (imageCount > 0) 'image_count': imageCount,
+        if (hotFloors.isNotEmpty) 'hot_floors': hotFloors,
+        'participants':
+            participants.map((p) => p.toJson()).toList(growable: false),
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is ThreadTopicMap &&
+            other.totalPosts == totalPosts &&
+            other.participantCount == participantCount &&
+            other.imageCount == imageCount &&
+            _listEq.equals(other.hotFloors, hotFloors) &&
+            _listEq.equals(other.participants, participants));
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        totalPosts,
+        participantCount,
+        imageCount,
+        _listEq.hash(hotFloors),
+        _listEq.hash(participants),
+      );
+}
+
+/// Sparse date anchor for jumping along a thread's timeline (`timeline_meta`).
+@immutable
+class ThreadTimelineAnchor {
+  const ThreadTimelineAnchor({
+    required this.floor,
+    required this.postedAt,
+  });
+
+  final int floor;
+  final int postedAt;
+
+  static ThreadTimelineAnchor? tryParse(Object? raw) {
+    if (raw is List && raw.length >= 2) {
+      final floor = jsonInt(raw[0]);
+      final ts = jsonInt(raw[1]);
+      if (floor != null && floor > 0 && ts != null && ts > 0) {
+        return ThreadTimelineAnchor(floor: floor, postedAt: ts);
+      }
+      return null;
+    }
+    final map = jsonMap(raw);
+    if (map != null) {
+      final floor = jsonInt(map['floor'] ?? map['sequence_no'] ?? map['seq']);
+      final ts = jsonInt(map['posted_at'] ?? map['ts'] ?? map['timestamp']);
+      if (floor != null && floor > 0 && ts != null && ts > 0) {
+        return ThreadTimelineAnchor(floor: floor, postedAt: ts);
+      }
+    }
+    return null;
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'floor': floor,
+        'posted_at': postedAt,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ThreadTimelineAnchor &&
+          other.floor == floor &&
+          other.postedAt == postedAt);
+
+  @override
+  int get hashCode => Object.hash(floor, postedAt);
+}
+
+/// Timeline metadata returned inside `api_thread_rich` (`timeline_meta`).
+@immutable
+class ThreadTimelineMeta {
+  const ThreadTimelineMeta({
+    this.firstPostedAt,
+    this.lastPostedAt,
+    this.dateAnchors = const <ThreadTimelineAnchor>[],
+    this.anchorsDegraded = false,
+  });
+
+  final int? firstPostedAt;
+  final int? lastPostedAt;
+  final List<ThreadTimelineAnchor> dateAnchors;
+  final bool anchorsDegraded;
+
+  factory ThreadTimelineMeta.fromJson(Map<String, dynamic> json) {
+    final anchors = jsonList(json['date_anchors'])
+        .map(ThreadTimelineAnchor.tryParse)
+        .whereType<ThreadTimelineAnchor>()
+        .toList(growable: false);
+    return ThreadTimelineMeta(
+      firstPostedAt: jsonInt(json['first_posted_at']),
+      lastPostedAt: jsonInt(json['last_posted_at']),
+      dateAnchors: anchors,
+      anchorsDegraded: jsonBool(json['anchors_degraded']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'first_posted_at': firstPostedAt,
+        'last_posted_at': lastPostedAt,
+        'date_anchors':
+            dateAnchors.map((a) => a.toJson()).toList(growable: false),
+        'anchors_degraded': anchorsDegraded,
+      };
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is ThreadTimelineMeta &&
+            other.firstPostedAt == firstPostedAt &&
+            other.lastPostedAt == lastPostedAt &&
+            _listEq.equals(other.dateAnchors, dateAnchors) &&
+            other.anchorsDegraded == anchorsDegraded);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        firstPostedAt,
+        lastPostedAt,
+        _listEq.hash(dateAnchors),
+        anchorsDegraded,
       );
 }
 
@@ -851,6 +1119,9 @@ class ThreadDetailResponse {
     this.totalPosts = 0,
     this.totalPages = 1,
     this.posts = const <PostItem>[],
+    this.topicMap,
+    this.timelineMeta,
+    this.essenceMeta,
   });
 
   final ThreadMeta thread;
@@ -859,6 +1130,9 @@ class ThreadDetailResponse {
   final int totalPosts;
   final int totalPages;
   final List<PostItem> posts;
+  final ThreadTopicMap? topicMap;
+  final ThreadTimelineMeta? timelineMeta;
+  final Map<String, dynamic>? essenceMeta;
 
   bool get hasMore => page < totalPages;
 
@@ -876,6 +1150,9 @@ class ThreadDetailResponse {
       json['total_pages'],
       pageSize > 0 ? ((totalPosts + pageSize - 1) ~/ pageSize).clamp(1, 99999) : 1,
     );
+    final rawTopicMap = jsonMap(json['topic_map']);
+    final rawTimeline = jsonMap(json['timeline_meta']);
+    final rawEssenceMeta = jsonMap(json['essence_meta']);
     return ThreadDetailResponse(
       thread: ThreadMeta.fromJson(threadMap),
       page: page,
@@ -883,6 +1160,14 @@ class ThreadDetailResponse {
       totalPosts: totalPosts,
       totalPages: totalPages,
       posts: posts,
+      topicMap:
+          rawTopicMap != null ? ThreadTopicMap.fromJson(rawTopicMap) : null,
+      timelineMeta: rawTimeline != null
+          ? ThreadTimelineMeta.fromJson(rawTimeline)
+          : null,
+      essenceMeta: rawEssenceMeta != null
+          ? Map<String, dynamic>.unmodifiable(rawEssenceMeta)
+          : null,
     );
   }
 
@@ -893,6 +1178,9 @@ class ThreadDetailResponse {
         'total_posts': totalPosts,
         'total_pages': totalPages,
         'posts': posts.map((p) => p.toJson()).toList(growable: false),
+        if (topicMap != null) 'topic_map': topicMap!.toJson(),
+        if (timelineMeta != null) 'timeline_meta': timelineMeta!.toJson(),
+        if (essenceMeta != null) 'essence_meta': essenceMeta,
       };
 
   ThreadDetailResponse copyWith({
@@ -902,6 +1190,9 @@ class ThreadDetailResponse {
     int? totalPosts,
     int? totalPages,
     List<PostItem>? posts,
+    ThreadTopicMap? topicMap,
+    ThreadTimelineMeta? timelineMeta,
+    Map<String, dynamic>? essenceMeta,
   }) {
     return ThreadDetailResponse(
       thread: thread ?? this.thread,
@@ -910,6 +1201,9 @@ class ThreadDetailResponse {
       totalPosts: totalPosts ?? this.totalPosts,
       totalPages: totalPages ?? this.totalPages,
       posts: posts ?? this.posts,
+      topicMap: topicMap ?? this.topicMap,
+      timelineMeta: timelineMeta ?? this.timelineMeta,
+      essenceMeta: essenceMeta ?? this.essenceMeta,
     );
   }
 
@@ -922,7 +1216,10 @@ class ThreadDetailResponse {
             other.pageSize == pageSize &&
             other.totalPosts == totalPosts &&
             other.totalPages == totalPages &&
-            _listEq.equals(other.posts, posts));
+            _listEq.equals(other.posts, posts) &&
+            other.topicMap == topicMap &&
+            other.timelineMeta == timelineMeta &&
+            _mapEq.equals(other.essenceMeta, essenceMeta));
   }
 
   @override
@@ -933,7 +1230,402 @@ class ThreadDetailResponse {
         totalPosts,
         totalPages,
         _listEq.hash(posts),
+        topicMap,
+        timelineMeta,
+        _mapEq.hash(essenceMeta),
       );
+}
+
+/// Sort order options for thread replies (combinable with all floor filters).
+enum ThreadSortOrder {
+  asc('asc', '正序'),
+  hot('hot', '热门'),
+  desc('desc', '倒序');
+
+  const ThreadSortOrder(this.wireValue, this.label);
+
+  final String wireValue;
+  final String label;
+
+  static ThreadSortOrder fromWire(String? raw) {
+    final norm = (raw ?? '').trim().toLowerCase();
+    for (final v in ThreadSortOrder.values) {
+      if (v.wireValue == norm) return v;
+    }
+    return ThreadSortOrder.asc;
+  }
+}
+
+/// Combinable filter & sort configuration for a thread view, locate API, and
+/// Markdown export API.
+@immutable
+class ThreadFilterState {
+  const ThreadFilterState({
+    this.order = ThreadSortOrder.asc,
+    this.onlyOp = false,
+    this.authorId,
+    this.authorName,
+    this.hasImages = false,
+    this.summary = false,
+  });
+
+  final ThreadSortOrder order;
+  final bool onlyOp;
+  final int? authorId;
+  final String? authorName;
+  final bool hasImages;
+  final bool summary;
+
+  bool get hasActiveFilters =>
+      onlyOp || authorId != null || hasImages || summary;
+
+  bool get isDefault => order == ThreadSortOrder.asc && !hasActiveFilters;
+
+  /// Builds query parameters shared across `/api/threads/<tid>`,
+  /// `/api/thread/<tid>/locate`, and `/api/threads/<tid>/export`.
+  Map<String, dynamic> toQueryParameters({int? page, int? pageSize}) {
+    final params = <String, dynamic>{
+      if (page != null && page > 0) 'page': page,
+      if (pageSize != null && pageSize > 0) 'page_size': pageSize.clamp(1, 50),
+      'order': order.wireValue,
+      if (onlyOp && authorId == null) 'only_op': 1,
+      if (authorId != null && authorId! > 0) 'author_id': authorId,
+      if (hasImages) 'has_images': 1,
+      if (summary) 'summary': 1,
+    };
+    return params;
+  }
+
+  ThreadFilterState copyWith({
+    ThreadSortOrder? order,
+    bool? onlyOp,
+    int? authorId,
+    String? authorName,
+    bool clearAuthorFilter = false,
+    bool? hasImages,
+    bool? summary,
+  }) {
+    final nextAuthorId = clearAuthorFilter ? null : (authorId ?? this.authorId);
+    final nextAuthorName =
+        clearAuthorFilter ? null : (authorName ?? this.authorName);
+    return ThreadFilterState(
+      order: order ?? this.order,
+      onlyOp: onlyOp ?? this.onlyOp,
+      authorId: nextAuthorId,
+      authorName: nextAuthorName,
+      hasImages: hasImages ?? this.hasImages,
+      summary: summary ?? this.summary,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is ThreadFilterState &&
+            other.order == order &&
+            other.onlyOp == onlyOp &&
+            other.authorId == authorId &&
+            other.authorName == authorName &&
+            other.hasImages == hasImages &&
+            other.summary == summary);
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(order, onlyOp, authorId, authorName, hasImages, summary);
+}
+
+/// Response from B3 `GET /api/thread/<tid>/locate`.
+@immutable
+class ThreadLocateResult {
+  const ThreadLocateResult({
+    this.ok = true,
+    this.threadId,
+    required this.page,
+    this.pageSize,
+    this.floor,
+    this.sourcePostId,
+    this.fellBack = false,
+  });
+
+  final bool ok;
+  final int? threadId;
+  final int page;
+  final int? pageSize;
+  final int? floor;
+  final String? sourcePostId;
+  /// True when the target post was excluded by the active filter/order and the
+  /// server resolved its page against the unfiltered ascending view instead.
+  final bool fellBack;
+
+  bool get found => ok && page > 0;
+
+  factory ThreadLocateResult.fromJson(Map<String, dynamic> json) {
+    final page = jsonIntOr(json['page'], 1);
+    final spid = jsonString(json['source_post_id'] ?? json['pid']);
+    return ThreadLocateResult(
+      ok: jsonBool(json['ok'], fallback: page > 0),
+      threadId: jsonInt(json['thread_id']),
+      page: page > 0 ? page : 1,
+      pageSize: jsonInt(json['page_size'] ?? json['per_page']),
+      floor: jsonInt(json['floor'] ?? json['sequence_no']),
+      sourcePostId:
+          (spid != null && spid.trim().isNotEmpty) ? spid.trim() : null,
+      fellBack: jsonBool(json['fell_back']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'ok': ok,
+        if (threadId != null) 'thread_id': threadId,
+        'page': page,
+        if (pageSize != null) 'page_size': pageSize,
+        if (floor != null) 'floor': floor,
+        if (sourcePostId != null) 'source_post_id': sourcePostId,
+        'fell_back': fellBack,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is ThreadLocateResult &&
+          other.ok == ok &&
+          other.threadId == threadId &&
+          other.page == page &&
+          other.pageSize == pageSize &&
+          other.floor == floor &&
+          other.sourcePostId == sourcePostId &&
+          other.fellBack == fellBack);
+
+  @override
+  int get hashCode =>
+      Object.hash(ok, threadId, page, pageSize, floor, sourcePostId, fellBack);
+}
+
+/// Single revision entry returned by `GET /api/thread/<tid>/revisions`.
+@immutable
+class PostRevisionItem {
+  const PostRevisionItem({
+    this.revisionId,
+    required this.key,
+    this.author = '',
+    this.supersededAt,
+    this.supersededAtDisplay = '',
+    this.changeKind = 'updated',
+    this.changeKindLabel = '历史版本',
+    this.optionLabel = '',
+    this.metaText = '',
+    this.bodyText = '',
+    this.diffText = '',
+    this.isCurrent = false,
+  });
+
+  final int? revisionId;
+  final String key;
+  final String author;
+  final int? supersededAt;
+  final String supersededAtDisplay;
+  final String changeKind;
+  final String changeKindLabel;
+  final String optionLabel;
+  final String metaText;
+  final String bodyText;
+  final String diffText;
+  final bool isCurrent;
+
+  static String _stripHtml(String raw) {
+    if (raw.isEmpty) return '';
+    return raw
+        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'</(p|div|li|tr|blockquote)>', caseSensitive: false), '\n')
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll('&amp;', '&')
+        .replaceAll('&lt;', '<')
+        .replaceAll('&gt;', '>')
+        .replaceAll('&quot;', '"')
+        .replaceAll('&#39;', "'")
+        .replaceAll('&nbsp;', ' ')
+        .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+        .trim();
+  }
+
+  factory PostRevisionItem.fromJson(Map<String, dynamic> json) {
+    final rid = jsonInt(json['revision_id']);
+    final rawContent = jsonString(json['content']) ??
+        jsonString(json['body_text']) ??
+        _stripHtml(jsonStringOr(json['body_html']));
+    final rawDiff = jsonString(json['diff_text']) ??
+        _stripHtml(jsonStringOr(json['diff_html']));
+    return PostRevisionItem(
+      revisionId: rid,
+      key: jsonStringOr(json['key'], rid != null ? 'rev-$rid' : 'current'),
+      author: jsonStringOr(json['author']),
+      supersededAt: jsonInt(json['superseded_at']),
+      supersededAtDisplay: jsonStringOr(json['superseded_at_display']),
+      changeKind: jsonStringOr(json['change_kind'], 'updated'),
+      changeKindLabel: jsonStringOr(json['change_kind_label'], '历史版本'),
+      optionLabel: jsonStringOr(json['option_label']),
+      metaText: jsonStringOr(json['meta_text']),
+      bodyText: rawContent.trim(),
+      diffText: rawDiff.trim(),
+      isCurrent: jsonBool(json['is_current']) || jsonString(json['key']) == 'current',
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is PostRevisionItem &&
+            other.revisionId == revisionId &&
+            other.key == key &&
+            other.author == author &&
+            other.supersededAt == supersededAt &&
+            other.changeKind == changeKind &&
+            other.bodyText == bodyText &&
+            other.isCurrent == isCurrent);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        revisionId,
+        key,
+        author,
+        supersededAt,
+        changeKind,
+        bodyText,
+        isCurrent,
+      );
+}
+
+/// Response from `GET /api/thread/<tid>/revisions`.
+@immutable
+class PostRevisionsResponse {
+  const PostRevisionsResponse({
+    required this.threadId,
+    required this.sourcePostId,
+    this.total = 0,
+    this.hasMasked = false,
+    this.hasMore = false,
+    this.currentMetaText = '',
+    this.revisions = const <PostRevisionItem>[],
+    this.activeRevision,
+  });
+
+  final int threadId;
+  final String sourcePostId;
+  final int total;
+  final bool hasMasked;
+  final bool hasMore;
+  final String currentMetaText;
+  final List<PostRevisionItem> revisions;
+  final PostRevisionItem? activeRevision;
+
+  factory PostRevisionsResponse.fromJson(Map<String, dynamic> json) {
+    final currentMap = jsonMap(json['current']);
+    final activeMap = jsonMap(json['active_revision']);
+    final revs = jsonList(json['revisions'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(PostRevisionItem.fromJson)
+        .toList(growable: false);
+    return PostRevisionsResponse(
+      threadId: jsonIntOr(json['thread_id'], 0),
+      sourcePostId: jsonStringOr(json['source_post_id']),
+      total: jsonIntOr(json['total'], revs.length),
+      hasMasked: jsonBool(json['has_masked']),
+      hasMore: jsonBool(json['has_more']),
+      currentMetaText: jsonStringOr(currentMap?['meta_text']),
+      revisions: revs,
+      activeRevision:
+          activeMap != null ? PostRevisionItem.fromJson(activeMap) : null,
+    );
+  }
+}
+
+/// Emoji descriptor returned by B6 `GET /api/emojis` or built-in fallback.
+@immutable
+class EmojiItem {
+  const EmojiItem({
+    required this.key,
+    required this.kind,
+    required this.id,
+    required this.code,
+    this.label = '',
+    this.url,
+    this.group = '常用',
+  });
+
+  final String key;
+  /// `'a'` (alu classic), `'s'` (smiley newbbs), or `'unicode'`.
+  final String kind;
+  final String id;
+  /// Text inserted into the reply composer (e.g. `[a:1]`, `[s:3]`, `😂`).
+  final String code;
+  final String label;
+  final String? url;
+  final String group;
+
+  bool get isUnicode => kind == 'unicode';
+
+  factory EmojiItem.fromJson(Map<String, dynamic> json) {
+    final rawKey = jsonStringOr(json['emoji_key'] ?? json['key']).trim();
+    var kind = jsonStringOr(
+      json['prefix'] ?? json['kind'] ?? json['type'],
+    ).trim().toLowerCase();
+    final rawToken = jsonString(json['token'] ?? json['bbcode'])?.trim();
+    final rawCode = jsonString(json['code'])?.trim();
+    var id = jsonStringOr(json['id'] ?? json['emoji_id']).trim();
+    if (id.isEmpty && rawToken != null && rawToken.isNotEmpty && rawCode != null) {
+      // Backend B6 contract: {prefix: "a", code: "12", token: "[a:12]"}.
+      id = rawCode;
+    }
+    if ((kind.isEmpty || id.isEmpty) && rawKey.contains('-')) {
+      final parts = rawKey.split('-');
+      if (parts.length >= 2) {
+        if (kind.isEmpty) kind = parts.first.toLowerCase();
+        if (id.isEmpty) id = parts.sublist(1).join('-');
+      }
+    }
+    final resolvedKind = kind.isEmpty ? 'a' : kind;
+    String insertCode;
+    if (rawToken != null && rawToken.isNotEmpty) {
+      insertCode = rawToken;
+    } else if (rawCode != null &&
+        rawCode.isNotEmpty &&
+        (resolvedKind == 'unicode' || rawCode.startsWith('['))) {
+      insertCode = rawCode;
+    } else {
+      insertCode = resolvedKind == 'unicode' ? id : '[$resolvedKind:$id]';
+    }
+    final key = rawKey.isNotEmpty ? rawKey : '$resolvedKind-$id';
+    return EmojiItem(
+      key: key,
+      kind: resolvedKind,
+      id: id,
+      code: insertCode,
+      label: jsonStringOr(
+        json['label'] ?? json['name'] ?? json['alt'],
+        insertCode,
+      ),
+      url: jsonString(json['url'] ?? json['image_url']),
+      group: jsonStringOr(
+        json['category_label'] ?? json['group'] ?? json['category'],
+        resolvedKind == 's' ? '新版表情' : '阿鲁经典',
+      ),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is EmojiItem &&
+          other.key == key &&
+          other.kind == kind &&
+          other.id == id &&
+          other.code == code);
+
+  @override
+  int get hashCode => Object.hash(key, kind, id, code);
 }
 
 /// Authoritative status code returned by Qingshuihepan `POST /_/post/review`.

@@ -139,6 +139,16 @@ class AppConfig {
   String avatarUrl(int uid) =>
       uid > 0 ? '$normalizedBbsOrigin/avatar/$uid' : '$normalizedBbsOrigin/avatar/default';
 
+  /// Canonical direct UCenter middle-avatar URL on `bbs.uestc.edu.cn` used as
+  /// Tier-2 fallback when `/avatar/<uid>` is not yet archived in R2/EWS.
+  String hepanAvatarUrl(int uid) {
+    if (uid <= 0) return '';
+    final digits = uid.toString().padLeft(9, '0');
+    return '$normalizedHepanOrigin/uc_server/data/avatar/'
+        '${digits.substring(0, 3)}/${digits.substring(3, 5)}/'
+        '${digits.substring(5, 7)}/${digits.substring(7)}_avatar_middle.jpg';
+  }
+
   String attachmentPreviewUrl(int attachmentId, {bool verify = false}) =>
       '$normalizedBbsOrigin/attachment-preview/$attachmentId${verify ? '?verify=1' : ''}';
 

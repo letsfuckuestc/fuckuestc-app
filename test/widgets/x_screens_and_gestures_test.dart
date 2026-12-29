@@ -156,7 +156,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('登录 FuckUESTC'), findsOneWidget);
+      expect(find.text('登录清水河畔'), findsOneWidget);
       expect(find.text('使用 8 位设备码登录'), findsOneWidget);
       expect(find.text('进入离线演示预览'), findsOneWidget);
       expect(tester.takeException(), isNull);

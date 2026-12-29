@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/core.dart';
+import 'x_brand_icon.dart';
 
 /// Reusable X Display picker (3 background themes: Light `#FFFFFF`,
 /// Dim `#15202B`, Lights Out `#000000` + 6 X accent colors + live preview card).
@@ -31,17 +32,7 @@ class XDisplayPicker extends ConsumerWidget {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              CircleAvatar(
-                radius: 20,
-                backgroundColor: palette.accent,
-                child: Text(
-                  '畔',
-                  style: TextStyle(
-                    color: palette.onAccent,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-              ),
+              const XBrandIcon(size: 40, withSurfaceBadge: true),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -64,7 +55,7 @@ class XDisplayPicker extends ConsumerWidget {
                         ),
                         const SizedBox(width: 6),
                         Text(
-                          '@fuckuestc · 刚刚',
+                          '@qingshuihepan · 刚刚',
                           style: TextStyle(
                             fontSize: 13,
                             color: palette.inkSecondary,

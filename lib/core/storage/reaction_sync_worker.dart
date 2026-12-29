@@ -5,6 +5,7 @@ import 'package:meta/meta.dart';
 
 import '../auth/hepan_auth_service.dart';
 import '../auth/secure_vault.dart';
+import '../models/json_helpers.dart';
 import '../models/thread_models.dart';
 import '../network/fuckuestc_client.dart';
 import '../network/hepan_direct_client.dart';
@@ -235,6 +236,7 @@ class ReactionCoordinator {
   ReactionCoordinator({
     required this.vault,
     required this.hepanClient,
+    this.fuckUestcClient,
     required this.store,
     required this.syncWorker,
     DateTime Function()? clock,
@@ -244,6 +246,7 @@ class ReactionCoordinator {
 
   final SecureVault vault;
   final HepanDirectClient hepanClient;
+  final FuckUestcClient? fuckUestcClient;
   final LocalStore store;
   final ReactionSyncWorker syncWorker;
   final DateTime Function() _clock;
@@ -354,16 +357,27 @@ class ReactionCoordinator {
     int? boundBbsUid,
     String boundBbsUsername = '',
     bool allowDirectOnlyOnMismatch = false,
+    bool allowServerFallback = false,
     void Function(ReactionSnapshot optimistic)? onOptimistic,
     void Function(ReactionSnapshot restored)? onRollback,
     bool triggerBackgroundDrain = true,
   }) async {
     final session = await vault.readHepanSession();
     if (session == null || !session.isValid) {
+      if (allowServerFallback && fuckUestcClient != null) {
+        return _toggleViaServerFallback(
+          threadId: threadId,
+          postId: postId,
+          support: support,
+          current: current,
+          onOptimistic: onOptimistic,
+          onRollback: onRollback,
+        );
+      }
       return ReactionActionResult(
         kind: ReactionActionKind.needsHepanLogin,
         snapshot: current,
-        message: '请先登录清水河畔直连账号后再点赞或点踩。',
+        message: '请先连接清水河畔直连账号，或在网页端绑定河畔账号后再点赞或点踩。',
       );
     }
 
@@ -459,6 +473,76 @@ class ReactionCoordinator {
         kind: ReactionActionKind.failed,
         snapshot: current,
         accountMatch: match,
+        message: '发送评价失败，请稍后重试。',
+      );
+    }
+  }
+
+  Future<ReactionActionResult> _toggleViaServerFallback({
+    required int threadId,
+    required int postId,
+    required bool support,
+    required ReactionSnapshot current,
+    void Function(ReactionSnapshot optimistic)? onOptimistic,
+    void Function(ReactionSnapshot restored)? onRollback,
+  }) async {
+    final optimistic = computeOptimistic(current: current, support: support);
+    onOptimistic?.call(optimistic);
+
+    try {
+      final resp = await fuckUestcClient!.reactViaServer(
+        threadId: threadId,
+        sourcePostId: '$postId',
+        support: support,
+      );
+      final statusStr = jsonStringOr(resp['status']).toLowerCase();
+      final rawRx = jsonString(resp['user_reaction'] ?? resp['reaction']);
+      final nextRx =
+          (rawRx == 'support' || rawRx == 'against') ? rawRx : null;
+      final nextSnap = ReactionSnapshot(
+        reaction: nextRx,
+        supportCount: jsonInt(resp['support_count']) ?? optimistic.supportCount,
+        opposeCount: jsonInt(resp['oppose_count']) ?? optimistic.opposeCount,
+      );
+      if (statusStr == 'locked' || statusStr == 'already_reviewed') {
+        final lockedSnap = ReactionSnapshot(
+          reaction: nextRx ?? current.reaction,
+          supportCount: jsonInt(resp['support_count']) ?? current.supportCount,
+          opposeCount: jsonInt(resp['oppose_count']) ?? current.opposeCount,
+        );
+        onRollback?.call(lockedSnap);
+        return ReactionActionResult(
+          kind: ReactionActionKind.locked,
+          snapshot: lockedSnap,
+          message: '您已评价过本帖，河畔当前已锁定修改。',
+        );
+      }
+      return ReactionActionResult(
+        kind: ReactionActionKind.succeeded,
+        snapshot: nextSnap,
+        syncedToFuckuestc: true,
+      );
+    } on FuckUestcApiException catch (err) {
+      onRollback?.call(current);
+      if (err.code == 'BBS_ACCOUNT_NOT_BOUND' ||
+          err.code == 'BBS_CRED_EXPIRED' ||
+          err.statusCode == 428) {
+        return ReactionActionResult(
+          kind: ReactionActionKind.needsHepanLogin,
+          snapshot: current,
+          message: err.message,
+        );
+      }
+      return ReactionActionResult(
+        kind: ReactionActionKind.failed,
+        snapshot: current,
+        message: err.message,
+      );
+    } catch (_) {
+      onRollback?.call(current);
+      return ReactionActionResult(
+        kind: ReactionActionKind.failed,
+        snapshot: current,
         message: '发送评价失败，请稍后重试。',
       );
     }

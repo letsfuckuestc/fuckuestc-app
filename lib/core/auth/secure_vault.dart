@@ -69,9 +69,47 @@ class FlutterSecureStorageVault implements KeyValueVault {
   Future<void> deleteAll() => _storage.deleteAll();
 }
 
-/// Credential vault keeping FuckUESTC OAuth tokens (`oauth_tokens`) and
-/// device-local direct Qingshuihepan session (`hepan_direct_session`) in
-/// strictly isolated storage namespaces.
+/// Ephemeral PKCE state persisted across Android Custom Tabs / activity
+/// recreation so deep-link OAuth callbacks never lose the code verifier.
+class PendingOAuthPkce {
+  const PendingOAuthPkce({
+    required this.codeVerifier,
+    required this.state,
+    required this.redirectUri,
+    required this.createdAt,
+  });
+
+  final String codeVerifier;
+  final String state;
+  final String redirectUri;
+  final DateTime createdAt;
+
+  bool isExpired({DateTime? now, Duration ttl = const Duration(minutes: 15)}) {
+    final current = (now ?? DateTime.now().toUtc()).toUtc();
+    return current.difference(createdAt.toUtc()) > ttl;
+  }
+
+  factory PendingOAuthPkce.fromJson(Map<String, dynamic> json) {
+    return PendingOAuthPkce(
+      codeVerifier: jsonStringOr(json['code_verifier']),
+      state: jsonStringOr(json['state']),
+      redirectUri: jsonStringOr(json['redirect_uri']),
+      createdAt: jsonDateTime(json['created_at']) ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'code_verifier': codeVerifier,
+        'state': state,
+        'redirect_uri': redirectUri,
+        'created_at': createdAt.toUtc().toIso8601String(),
+      };
+}
+
+/// Credential vault keeping OAuth tokens (`oauth_tokens`),
+/// device-local direct Qingshuihepan session (`hepan_direct_session`), and
+/// short-lived PKCE handshake state in strictly isolated storage namespaces.
 class SecureVault {
   SecureVault({KeyValueVault? backing})
       : _backing = backing ?? FlutterSecureStorageVault();
@@ -79,6 +117,7 @@ class SecureVault {
   static const String oauthTokensKey = 'fuckuestc.v1.oauth_tokens';
   static const String hepanDirectSessionKey =
       'fuckuestc.v1.hepan_direct_session';
+  static const String pendingOAuthPkceKey = 'fuckuestc.v1.pending_oauth_pkce';
 
   final KeyValueVault _backing;
 
@@ -103,6 +142,32 @@ class SecureVault {
 
   Future<void> clearOAuthTokens() => _backing.delete(oauthTokensKey);
 
+  Future<PendingOAuthPkce?> readPendingOAuthPkce({DateTime? now}) async {
+    final raw = await _backing.read(pendingOAuthPkceKey);
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      final map = jsonMap(decoded);
+      if (map == null) return null;
+      final pending = PendingOAuthPkce.fromJson(map);
+      if (pending.codeVerifier.trim().isEmpty ||
+          pending.state.trim().isEmpty ||
+          pending.isExpired(now: now)) {
+        await clearPendingOAuthPkce();
+        return null;
+      }
+      return pending;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writePendingOAuthPkce(PendingOAuthPkce pending) async {
+    await _backing.write(pendingOAuthPkceKey, jsonEncode(pending.toJson()));
+  }
+
+  Future<void> clearPendingOAuthPkce() => _backing.delete(pendingOAuthPkceKey);
+
   Future<HepanDirectSession?> readHepanSession() async {
     final raw = await _backing.read(hepanDirectSessionKey);
     if (raw == null || raw.trim().isEmpty) return null;
@@ -124,9 +189,10 @@ class SecureVault {
 
   Future<void> clearHepanSession() => _backing.delete(hepanDirectSessionKey);
 
-  /// Clears both namespaces cleanly.
+  /// Clears all namespaces cleanly.
   Future<void> clearAll() async {
     await clearOAuthTokens();
+    await clearPendingOAuthPkce();
     await clearHepanSession();
   }
 }

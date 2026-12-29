@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/core.dart';
@@ -34,16 +37,14 @@ bool isSameOriginBbsMediaUrl(String resolvedUrl, AppConfig config) {
   final target = Uri.tryParse(resolvedUrl.trim());
   final expected = Uri.tryParse(config.normalizedBbsOrigin);
   if (target == null || expected == null) return false;
-  if (target.userInfo.isNotEmpty) return false;
-  final targetScheme = target.scheme.toLowerCase();
-  final expectedScheme = expected.scheme.toLowerCase();
-  if (targetScheme != expectedScheme) return false;
-  if (targetScheme != 'http' && targetScheme != 'https') return false;
-  if (target.host.toLowerCase() != expected.host.toLowerCase()) return false;
-  int effectivePort(Uri uri) => uri.hasPort
-      ? uri.port
-      : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
-  return effectivePort(target) == effectivePort(expected);
+  return DioMediaFileService.isSameOrigin(target, expected);
+}
+
+bool _isSameOriginHepanUrl(String resolvedUrl, AppConfig config) {
+  final target = Uri.tryParse(resolvedUrl.trim());
+  final expected = Uri.tryParse(config.normalizedHepanOrigin);
+  if (target == null || expected == null) return false;
+  return DioMediaFileService.isSameOrigin(target, expected);
 }
 
 /// Resolves safe HTTP headers for [XNetworkImage].
@@ -64,31 +65,74 @@ Map<String, String> resolveSafeImageHeaders({
   return <String, String>{'User-Agent': config.userAgent};
 }
 
-/// Authenticated network image wrapper that uses [CachedNetworkImage] in
-/// production and safely falls back in headless widget tests.
+/// Bounded in-memory negative cache for non-avatar permanent 404/410/415 URLs
+/// (avatars use the persistent disk-backed [AvatarNegativeCache]).
+final Set<String> _failedImageUrlCache = <String>{};
+const int _kMaxFailedImageUrlCache = 1000;
+
+void _recordFailedImageUrl(String url) {
+  if (_failedImageUrlCache.length >= _kMaxFailedImageUrlCache) {
+    _failedImageUrlCache.remove(_failedImageUrlCache.first);
+  }
+  _failedImageUrlCache.add(url);
+}
+
+/// Clears the session negative image cache (called on sign-out or cache clear).
+void clearFailedImageUrlCache() {
+  _failedImageUrlCache.clear();
+}
+
+/// Authenticated persistent network image backed by [AvatarCacheManager] /
+/// [MediaCacheManager] and [DioMediaFileService].
+///
+/// Key guarantees:
+/// - Real-time OAuth Bearer injection, 401 singleflight refresh, cross-origin
+///   credential stripping, and dual-channel proxy routing live in
+///   [DioMediaFileService] (zero cold-start race or token-rotation flicker).
+/// - Uses stable signature-independent `cacheKey`s (`av:*`, `att:*`, `emoji:*`).
+/// - Uses Emil Kowalski `kEaseOut` for both fade-in and fade-out (never `ease-in`).
+/// - Supports DPR-scaled [memCacheWidth]/[memCacheHeight] downsampling without
+///   re-encoding disk files.
 class XNetworkImage extends ConsumerWidget {
   const XNetworkImage({
     super.key,
     required this.url,
+    this.fallbackUrls = const <String>[],
     this.fit = BoxFit.cover,
     this.width,
     this.height,
     this.placeholder,
     this.errorWidget,
+    this.cacheManager,
+    this.cacheKey,
+    this.memCacheWidth,
+    this.memCacheHeight,
+    this.isAvatar = false,
+    this.avatarAuthorId,
+    this.useOldImageOnUrlChange = false,
   });
 
   final String url;
+  final List<String> fallbackUrls;
   final BoxFit fit;
   final double? width;
   final double? height;
   final Widget? placeholder;
   final Widget? errorWidget;
+  final BaseCacheManager? cacheManager;
+  final String? cacheKey;
+  final int? memCacheWidth;
+  final int? memCacheHeight;
+  final bool isAvatar;
+  final int? avatarAuthorId;
+  final bool useOldImageOnUrlChange;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.xPalette;
     final enabled = ref.watch(xNetworkImagesEnabledProvider);
     final config = ref.watch(appConfigProvider);
+    final negCache = ref.watch(avatarNegativeCacheProvider);
     final resolved = resolveSafeImageUrl(url, config);
     final fallback = errorWidget ??
         Container(
@@ -103,11 +147,42 @@ class XNetworkImage extends ConsumerWidget {
           ),
         );
 
-    if (!enabled || resolved.isEmpty) {
+    final remainingFallbacks = fallbackUrls
+        .where((candidate) => candidate.trim().isNotEmpty)
+        .toList(growable: false);
+
+    Widget buildNextOrFallback() {
+      if (remainingFallbacks.isEmpty) return fallback;
+      return XNetworkImage(
+        url: remainingFallbacks.first,
+        fallbackUrls: remainingFallbacks.length > 1
+            ? remainingFallbacks.sublist(1)
+            : const <String>[],
+        fit: fit,
+        width: width,
+        height: height,
+        placeholder: placeholder,
+        errorWidget: fallback,
+        cacheManager: cacheManager,
+        memCacheWidth: memCacheWidth,
+        memCacheHeight: memCacheHeight,
+        isAvatar: isAvatar,
+        avatarAuthorId: avatarAuthorId,
+        useOldImageOnUrlChange: useOldImageOnUrlChange,
+      );
+    }
+
+    if (!enabled) {
       return fallback;
+    }
+    if (resolved.isEmpty ||
+        _failedImageUrlCache.contains(resolved) ||
+        negCache.isTransientBackoffActive(resolved)) {
+      return buildNextOrFallback();
     }
 
     final sameOrigin = isSameOriginBbsMediaUrl(resolved, config);
+    final isHepan = _isSameOriginHepanUrl(resolved, config);
     final authHeaders =
         sameOrigin ? ref.watch(mediaAuthHeadersProvider).valueOrNull : null;
     final safeHeaders = resolveSafeImageHeaders(
@@ -115,16 +190,37 @@ class XNetworkImage extends ConsumerWidget {
       config: config,
       bbsAuthHeaders: authHeaders,
     );
+
+    final effectiveManager = cacheManager ??
+        (isAvatar
+            ? ref.watch(avatarCacheManagerProvider)
+            : ref.watch(mediaCacheManagerProvider));
+    final effectiveKey = cacheKey ??
+        (isAvatar
+            ? avatarCacheKeyForUrl(
+                resolved,
+                config,
+                authorId: avatarAuthorId,
+              )
+            : mediaCacheKeyForUrl(resolved, config));
     final reduced = kReducedMotionGate(context);
 
     return CachedNetworkImage(
+      key: ValueKey<String>(effectiveKey),
       imageUrl: resolved,
+      cacheKey: effectiveKey,
+      cacheManager: effectiveManager,
       httpHeaders: safeHeaders,
       fit: fit,
       width: width,
       height: height,
+      memCacheWidth: memCacheWidth,
+      memCacheHeight: memCacheHeight,
+      useOldImageOnUrlChange: useOldImageOnUrlChange,
       fadeInDuration: reduced ? Duration.zero : kFastDuration,
       fadeOutDuration: reduced ? Duration.zero : kPressDuration,
+      fadeInCurve: kEaseOut,
+      fadeOutCurve: kEaseOut,
       placeholder: (_, __) =>
           placeholder ??
           Container(
@@ -132,13 +228,45 @@ class XNetworkImage extends ConsumerWidget {
             height: height,
             color: palette.surfaceElevated,
           ),
-      errorWidget: (_, __, ___) => fallback,
+      errorWidget: (_, __, error) {
+        final statusCode =
+            error is HttpExceptionWithStatus ? error.statusCode : null;
+        if (isAvatar && avatarAuthorId != null && avatarAuthorId! > 0) {
+          negCache.recordHttpError(
+            uid: avatarAuthorId,
+            url: resolved,
+            isBbsOrigin: sameOrigin,
+            isHepanOrigin: isHepan,
+            statusCode: statusCode,
+          );
+        } else if (statusCode == HttpStatus.notFound ||
+            statusCode == HttpStatus.gone ||
+            statusCode == HttpStatus.unsupportedMediaType) {
+          _recordFailedImageUrl(resolved);
+        } else {
+          negCache.recordTransientFailure(resolved);
+        }
+        return buildNextOrFallback();
+      },
     );
   }
 }
 
-/// X-style circular avatar with deterministic initial fallback and optional
-/// surface ring (e.g. 4px ring on X Profile header).
+/// Returns `true` when an author record represents an anonymous poster.
+bool isAnonymousAuthor({required String name, int? authorId}) {
+  final trimmed = name.trim();
+  if (authorId != null && authorId > 0) return false;
+  return trimmed.isEmpty || trimmed == '匿名' || trimmed == '匿名用户';
+}
+
+/// X-style circular avatar backed by [AvatarCacheManager] + persistent
+/// [AvatarNegativeCache] with 3-tier resolution:
+/// 1. Explicit [avatarUrl] (e.g. `/account/avatar/<id>?v=1`) or archived
+///    `https://bbs.fuckuestc.com/avatar/<uid>` (skipped for 12h after `bbs404`)
+/// 2. Live UCenter source avatar `https://bbs.uestc.edu.cn/uc_server/data/avatar/...`
+///    (Client 2 direct proxy, zero credentials; skipped for 24h after `source404`)
+/// 3. Cached default River silhouette `/avatar/default` (`av:default`) ->
+///    vector silhouette fallback (zero network requests on `source404`!).
 class XAvatar extends ConsumerWidget {
   const XAvatar({
     super.key,
@@ -166,17 +294,41 @@ class XAvatar extends ConsumerWidget {
     final palette = context.xPalette;
     final config = ref.watch(appConfigProvider);
     final enabled = ref.watch(xNetworkImagesEnabledProvider);
+    final negCache = ref.watch(avatarNegativeCacheProvider);
+    final effectiveAnon =
+        isAnonymous || isAnonymousAuthor(name: name, authorId: authorId);
 
-    final rawUrl = (avatarUrl != null && avatarUrl!.trim().isNotEmpty)
-        ? config.resolveBbsUrl(avatarUrl)
-        : (!isAnonymous && authorId != null && authorId! > 0
-            ? config.avatarUrl(authorId!)
-            : '');
+    final candidateUrls = <String>[];
+    void addCandidate(String raw) {
+      final resolved = resolveSafeImageUrl(raw, config);
+      if (resolved.isNotEmpty && !candidateUrls.contains(resolved)) {
+        candidateUrls.add(resolved);
+      }
+    }
 
-    final bgColor = isAnonymous
-        ? palette.surfaceSubtle
+    if (effectiveAnon) {
+      addCandidate(config.avatarUrl(0));
+    } else {
+      if (avatarUrl != null && avatarUrl!.trim().isNotEmpty) {
+        addCandidate(config.resolveBbsUrl(avatarUrl));
+      }
+      if (authorId != null && authorId! > 0) {
+        final missStage = negCache.stageFor(authorId!);
+        if (missStage == null) {
+          addCandidate(config.avatarUrl(authorId!));
+          addCandidate(config.hepanAvatarUrl(authorId!));
+        } else if (missStage == AvatarMissStage.bbs404) {
+          addCandidate(config.hepanAvatarUrl(authorId!));
+        }
+        // When missStage == AvatarMissStage.source404, skip both remote tiers
+        // and resolve directly from the cached `/avatar/default` (`av:default`).
+      }
+      addCandidate(config.avatarUrl(0));
+    }
+
+    final bgColor = effectiveAnon
+        ? palette.surfaceElevated
         : deterministicAvatarColor('${authorId ?? 0}:$name');
-    final initial = isAnonymous ? '匿' : extractAvatarInitial(name);
 
     final fallback = Container(
       width: size,
@@ -184,28 +336,37 @@ class XAvatar extends ConsumerWidget {
       decoration: BoxDecoration(
         color: bgColor,
         shape: BoxShape.circle,
+        border: effectiveAnon ? Border.all(color: palette.divider) : null,
       ),
       alignment: Alignment.center,
-      child: Text(
-        initial,
-        style: TextStyle(
-          color: isAnonymous ? palette.inkSecondary : Colors.white,
-          fontSize: (size * 0.42).clamp(11.0, 32.0),
-          fontWeight: FontWeight.w700,
-          height: 1,
-        ),
+      child: Icon(
+        Icons.person_rounded,
+        size: (size * 0.56).clamp(14.0, 42.0),
+        color: effectiveAnon
+            ? palette.inkSecondary
+            : Colors.white.withValues(alpha: 0.92),
       ),
     );
 
     Widget content;
-    if (!enabled || rawUrl.isEmpty || isAnonymous) {
+    if (!enabled || candidateUrls.isEmpty) {
       content = fallback;
     } else {
+      final dpr = MediaQuery.devicePixelRatioOf(context);
+      final memSize = (size * dpr).round().clamp(48, 256);
       content = ClipOval(
         child: XNetworkImage(
-          url: rawUrl,
+          url: candidateUrls.first,
+          fallbackUrls: candidateUrls.length > 1
+              ? candidateUrls.sublist(1)
+              : const <String>[],
           width: size,
           height: size,
+          memCacheWidth: memSize,
+          memCacheHeight: memSize,
+          isAvatar: true,
+          avatarAuthorId: effectiveAnon ? null : authorId,
+          cacheManager: ref.watch(avatarCacheManagerProvider),
           placeholder: fallback,
           errorWidget: fallback,
         ),

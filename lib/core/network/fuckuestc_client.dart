@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:meta/meta.dart';
@@ -245,6 +246,9 @@ class FuckUestcClient {
                 final retryOpts = response.requestOptions;
                 retryOpts.extra['_retried401'] = true;
                 retryOpts.headers['Authorization'] = 'Bearer $fresh';
+                if (retryOpts.data is FormData) {
+                  retryOpts.data = (retryOpts.data as FormData).clone();
+                }
                 final retryResp = await _dio.fetch<dynamic>(retryOpts);
                 handler.resolve(retryResp);
                 return;
@@ -286,10 +290,75 @@ class FuckUestcClient {
     return headers;
   }
 
+  static const Set<String> _validSearchScopes = <String>{
+    'all',
+    'title',
+    'body',
+    'author',
+    'forum',
+  };
+
+  static const Set<String> _validSearchSorts = <String>{
+    'newest',
+    'oldest',
+    'relevance',
+    'hot',
+  };
+
+  static const Set<String> _validBookmarkSorts = <String>{
+    'pinned_newest',
+    'newest',
+    'oldest',
+    'updated',
+  };
+
+  static const Set<String> _validBookmarkTypes = <String>{
+    'all',
+    'thread',
+    'floor',
+  };
+
+  static const Set<String> _validFeedStages = <String>{
+    'auto',
+    'h1',
+    'h2',
+    'h3',
+  };
+
+  /// Normalizes client/legacy search scope values to backend-legal values:
+  /// `all | title | body | author | forum` (eliminates legacy `subject`/`content`).
+  static String normalizeSearchScope(String raw) {
+    final lower = raw.trim().toLowerCase();
+    if (lower == 'subject') return 'title';
+    if (lower == 'content') return 'body';
+    if (_validSearchScopes.contains(lower)) return lower;
+    return 'all';
+  }
+
+  /// Normalizes bookmark sort values to backend-legal values:
+  /// `pinned_newest | newest | oldest | updated`.
+  static String normalizeBookmarkSort(String raw) {
+    final lower = raw.trim().toLowerCase();
+    if (lower == 'recent' || lower.isEmpty) return 'pinned_newest';
+    if (_validBookmarkSorts.contains(lower)) return lower;
+    return 'pinned_newest';
+  }
+
   /// `GET /api/app/bootstrap`
   Future<AppBootstrap> fetchBootstrap() async {
-    final json = await _getJsonMap('/api/app/bootstrap');
+    final json = await getJsonMap('/api/app/bootstrap');
     return AppBootstrap.fromJson(json);
+  }
+
+  /// Fetches static feed taxonomy from `GET /api/app/bootstrap` (`taxonomy`
+  /// field from backend B6), seamlessly falling back to [FeedTaxonomy.defaults].
+  Future<FeedTaxonomy> fetchTaxonomy() async {
+    try {
+      final json = await getJsonMap('/api/app/bootstrap');
+      return FeedTaxonomy.fromJson(jsonMap(json['taxonomy']));
+    } catch (_) {
+      return FeedTaxonomy.defaults;
+    }
   }
 
   /// `GET /api/feed/for-you`
@@ -297,21 +366,31 @@ class FuckUestcClient {
     int page = 1,
     int limit = 20,
     String? topic,
-    bool? unreadOnly,
     int? hideMask,
-    int? styleGuardMask,
-    String? styleLens,
+    int? guardMask,
+    String? lens,
+    bool? showRead,
+    bool? relaxSkips,
+    String? stage,
+    String? window,
   }) async {
-    final json = await _getJsonMap(
+    final cleanStage =
+        stage != null && _validFeedStages.contains(stage.trim().toLowerCase())
+            ? stage.trim().toLowerCase()
+            : null;
+    final json = await getJsonMap(
       '/api/feed/for-you',
       queryParameters: _cleanQuery(<String, dynamic>{
         'page': page,
         'limit': limit.clamp(1, 50),
         'topic': topic,
-        'unread_only': unreadOnly == null ? null : (unreadOnly ? 1 : 0),
         'hide_mask': hideMask,
-        'style_guard_mask': styleGuardMask,
-        'style_lens': styleLens,
+        'guard_mask': guardMask,
+        'lens': lens,
+        if (showRead == true) 'show_read': 1,
+        if (relaxSkips == true) 'relax_skips': 1,
+        'stage': cleanStage,
+        'window': window,
       }),
     );
     return FeedPageResponse.fromJson(json);
@@ -322,13 +401,31 @@ class FuckUestcClient {
     int page = 1,
     int limit = 20,
     String? topic,
+    String? window,
+    int? hideMask,
+    int? guardMask,
+    String? lens,
+    bool? showRead,
+    bool? relaxSkips,
+    String? stage,
   }) async {
-    final json = await _getJsonMap(
+    final cleanStage =
+        stage != null && _validFeedStages.contains(stage.trim().toLowerCase())
+            ? stage.trim().toLowerCase()
+            : null;
+    final json = await getJsonMap(
       '/api/feed/quality',
       queryParameters: _cleanQuery(<String, dynamic>{
         'page': page,
         'limit': limit.clamp(1, 50),
         'topic': topic,
+        'window': window,
+        'hide_mask': hideMask,
+        'guard_mask': guardMask,
+        'lens': lens,
+        if (showRead == true) 'show_read': 1,
+        if (relaxSkips == true) 'relax_skips': 1,
+        'stage': cleanStage,
       }),
     );
     return FeedPageResponse.fromJson(json);
@@ -344,23 +441,24 @@ class FuckUestcClient {
     String? topic,
     bool? unreadOnly,
     int? hideMask,
-    int? styleGuardMask,
-    String? styleLens,
+    int? guardMask,
+    String? lens,
   }) async {
-    final json = await _getJsonMap(
+    final cleanSort = sort.trim().toLowerCase() == 'created' ? 'created' : 'latest';
+    final json = await getJsonMap(
       '/api/latest',
       queryParameters: _cleanQuery(<String, dynamic>{
         'rich': 1,
         'page': page,
         'limit': limit.clamp(1, 50),
         'forum_id': forumId,
-        'sort': sort,
+        'sort': cleanSort,
         'scope': scope,
         'topic': topic,
-        'unread_only': unreadOnly == null ? null : (unreadOnly ? 1 : 0),
+        if (unreadOnly == true) 'unread': 1,
         'hide_mask': hideMask,
-        'style_guard_mask': styleGuardMask,
-        'style_lens': styleLens,
+        'guard_mask': guardMask,
+        'lens': lens,
       }),
     );
     return FeedPageResponse.fromJson(json);
@@ -371,18 +469,28 @@ class FuckUestcClient {
     int page = 1,
     int limit = 20,
     String sort = 'latest',
+    String? topic,
+    bool? unreadOnly,
+    int? hideMask,
+    int? guardMask,
+    String? lens,
   }) {
     return fetchLatestFeed(
       page: page,
       limit: limit,
       sort: sort,
       scope: 'following',
+      topic: topic,
+      unreadOnly: unreadOnly,
+      hideMask: hideMask,
+      guardMask: guardMask,
+      lens: lens,
     );
   }
 
   /// `GET /api/hot?window=now|24h|7d`
   Future<List<HotThreadItem>> fetchHotlist({String window = 'now'}) async {
-    final raw = await _getRawJson(
+    final raw = await getRawJson(
       '/api/hot',
       queryParameters: <String, dynamic>{'window': window},
     );
@@ -394,19 +502,52 @@ class FuckUestcClient {
         .toList(growable: false);
   }
 
-  /// `GET /api/forums`
-  Future<List<ForumItem>> fetchForums({int limit = 100, int offset = 0}) async {
-    final raw = await _getRawJson(
+  /// `GET /api/forum-preferences/state`
+  Future<ForumPreferencesState> fetchForumPreferences() async {
+    final json = await getJsonMap('/api/forum-preferences/state');
+    return ForumPreferencesState.fromJson(json);
+  }
+
+  /// `GET /api/forums` concurrently merged with `GET /api/forum-preferences/state`
+  /// so `isFavorite` and `isMuted` reflect true user preferences (BUG-7).
+  Future<List<ForumItem>> fetchForums({
+    int limit = 100,
+    int offset = 0,
+    bool mergePreferences = true,
+  }) async {
+    final forumsFuture = getRawJson(
       '/api/forums',
       queryParameters: <String, dynamic>{'limit': limit, 'offset': offset},
     );
+    Future<ForumPreferencesState?> prefsFuture;
+    if (mergePreferences) {
+      prefsFuture = fetchForumPreferences().then<ForumPreferencesState?>(
+        (value) => value,
+        onError: (_, __) => null,
+      );
+    } else {
+      prefsFuture = Future<ForumPreferencesState?>.value();
+    }
+
+    final raw = await forumsFuture;
+    final prefs = await prefsFuture;
     final list = raw is List
         ? raw
         : jsonList(jsonMap(raw)?['forums'] ?? jsonMap(raw)?['items']);
+    final favs = prefs?.favoriteSet ?? const <int>{};
+    final muted = prefs?.mutedSet ?? const <int>{};
     return list
         .map(jsonMap)
         .whereType<Map<String, dynamic>>()
         .map(ForumItem.fromJson)
+        .map(
+          (f) => prefs == null
+              ? f
+              : f.copyWith(
+                  isFavorite: favs.contains(f.forumId),
+                  isMuted: muted.contains(f.forumId),
+                ),
+        )
         .toList(growable: false);
   }
 
@@ -421,7 +562,7 @@ class FuckUestcClient {
     bool hasImages = false,
     bool summary = false,
   }) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/threads/$threadId',
       queryParameters: _cleanQuery(<String, dynamic>{
         'rich': 1,
@@ -444,7 +585,7 @@ class FuckUestcClient {
     bool refresh = false,
     List<String>? pids,
   }) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/bbs/thread/$threadId/reactions',
       queryParameters: _cleanQuery(<String, dynamic>{
         'page': page,
@@ -457,7 +598,7 @@ class FuckUestcClient {
 
   /// `GET /api/thread/<tid>/post?pid=...` — used for cross-page quote expansion.
   Future<PostItem?> fetchThreadPost(int threadId, String sourcePostId) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/thread/$threadId/post',
       queryParameters: <String, dynamic>{'pid': sourcePostId},
     );
@@ -486,11 +627,17 @@ class FuckUestcClient {
     int limit = 20,
     int offset = 0,
   }) async {
-    final json = await _getJsonMap(
+    final cleanScope = normalizeSearchScope(scope);
+    final lowerSort = sort.trim().toLowerCase();
+    final cleanSort =
+        _validSearchSorts.contains(lowerSort) ? lowerSort : 'newest';
+    final cleanGroupBy =
+        groupBy.trim().toLowerCase() == 'thread' ? 'thread' : 'none';
+    final json = await getJsonMap(
       '/api/search',
       queryParameters: _cleanQuery(<String, dynamic>{
         'q': query,
-        'scope': scope,
+        'scope': cleanScope,
         'author': author,
         'author_id': authorId,
         'forum_id': forumId,
@@ -501,8 +648,8 @@ class FuckUestcClient {
         'before': before,
         if (hasImages) 'has_images': 1,
         if (hasAttachments) 'has_attachments': 1,
-        'sort': sort,
-        'group_by': groupBy,
+        'sort': cleanSort,
+        'group_by': cleanGroupBy,
         'limit': limit.clamp(1, 50),
         'offset': offset,
       }),
@@ -510,43 +657,189 @@ class FuckUestcClient {
     return SearchResponse.fromJson(json);
   }
 
-  /// `GET /api/search/suggest`
-  Future<List<SearchSuggestItem>> searchSuggest(String query) async {
-    final trimmed = query.trim();
+  /// `GET /api/search/suggest` — parses both backend `{authors, forums}`
+  /// payloads and flat `{suggestions|items|results}` lists.
+  Future<List<SearchSuggestItem>> fetchSearchSuggest(
+    String q, {
+    String kind = 'all',
+    int limit = 8,
+  }) async {
+    final trimmed = q.trim();
     if (trimmed.isEmpty) return const <SearchSuggestItem>[];
-    final raw = await _getRawJson(
+    final cleanKind =
+        const <String>{'all', 'author', 'forum'}.contains(kind) ? kind : 'all';
+    final raw = await getRawJson(
       '/api/search/suggest',
-      queryParameters: <String, dynamic>{'q': trimmed},
+      queryParameters: <String, dynamic>{
+        'q': trimmed,
+        'kind': cleanKind,
+        'limit': limit.clamp(1, 10),
+      },
     );
-    final list = raw is List
-        ? raw
-        : jsonList(
-            jsonMap(raw)?['suggestions'] ??
-                jsonMap(raw)?['items'] ??
-                jsonMap(raw)?['results'],
-          );
-    return list
+
+    if (raw is List) {
+      return raw
+          .map(jsonMap)
+          .whereType<Map<String, dynamic>>()
+          .map(SearchSuggestItem.fromJson)
+          .where((s) => s.text.isNotEmpty)
+          .toList(growable: false);
+    }
+
+    final map = jsonMap(raw);
+    if (map == null) return const <SearchSuggestItem>[];
+
+    final out = <SearchSuggestItem>[];
+    for (final rawForum in jsonList(map['forums'])) {
+      final fm = jsonMap(rawForum);
+      if (fm == null) continue;
+      final name = jsonStringOr(fm['forum_name'] ?? fm['name'] ?? fm['label']);
+      if (name.isEmpty) continue;
+      final count = jsonInt(fm['thread_count'] ?? fm['count']);
+      out.add(
+        SearchSuggestItem(
+          text: name,
+          kind: 'forum',
+          forumId: jsonInt(fm['forum_id'] ?? fm['id']),
+          subtitle: count != null ? '版面 · $count 帖' : '版面',
+        ),
+      );
+    }
+    for (final rawAuthor in jsonList(map['authors'])) {
+      final am = jsonMap(rawAuthor);
+      if (am == null) continue;
+      final name =
+          jsonStringOr(am['author'] ?? am['username'] ?? am['name']);
+      if (name.isEmpty) continue;
+      final posts = jsonInt(am['post_count'] ?? am['count']);
+      out.add(
+        SearchSuggestItem(
+          text: name,
+          kind: 'author',
+          authorId: jsonInt(am['author_id'] ?? am['uid']),
+          subtitle: posts != null ? '作者 · $posts 帖' : '作者',
+        ),
+      );
+    }
+    if (out.isNotEmpty) return out;
+
+    final flat = jsonList(
+      map['suggestions'] ?? map['items'] ?? map['results'],
+    );
+    return flat
         .map(jsonMap)
         .whereType<Map<String, dynamic>>()
         .map(SearchSuggestItem.fromJson)
+        .where((s) => s.text.isNotEmpty)
         .toList(growable: false);
   }
 
-  /// `GET /api/bookmarks/list`
+  /// Backward-compatible alias for [fetchSearchSuggest].
+  Future<List<SearchSuggestItem>> searchSuggest(String query) =>
+      fetchSearchSuggest(query);
+
+  /// `GET /api/saved-searches/state`
+  Future<List<SavedSearchItem>> fetchSavedSearches() async {
+    final json = await getJsonMap('/api/saved-searches/state');
+    return jsonList(json['items'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(SavedSearchItem.fromJson)
+        .toList(growable: false);
+  }
+
+  /// `POST /api/saved-searches/item` (`action: "save"`)
+  Future<List<SavedSearchItem>> saveSearch({
+    required String query,
+    String? name,
+    String scope = 'all',
+    String sort = 'newest',
+    int? forumId,
+    String? forumLabel,
+    int? threadId,
+    String? author,
+    int? authorId,
+    String? after,
+    String? before,
+    bool hasImages = false,
+    bool hasAttachments = false,
+  }) async {
+    final cleanScope = normalizeSearchScope(scope);
+    final lowerSort = sort.trim().toLowerCase();
+    final cleanSort =
+        _validSearchSorts.contains(lowerSort) ? lowerSort : 'newest';
+    final json = await postJsonMap(
+      '/api/saved-searches/item',
+      body: <String, dynamic>{
+        'action': 'save',
+        if (name != null && name.trim().isNotEmpty) 'name': name.trim(),
+        'q': query.trim(),
+        'scope': cleanScope,
+        'sort': cleanSort,
+        if (forumId != null && forumId > 0) 'forum_id': forumId,
+        if (forumLabel != null && forumLabel.trim().isNotEmpty)
+          'forum_label': forumLabel.trim(),
+        if (threadId != null && threadId > 0) 'thread_id': threadId,
+        if (author != null && author.trim().isNotEmpty)
+          'author': author.trim(),
+        if (authorId != null && authorId > 0) 'author_id': authorId,
+        if (after != null && after.trim().isNotEmpty)
+          'after_date': after.trim(),
+        if (before != null && before.trim().isNotEmpty)
+          'before_date': before.trim(),
+        'has_images': hasImages,
+        'has_attachments': hasAttachments,
+      },
+    );
+    return jsonList(json['items'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(SavedSearchItem.fromJson)
+        .toList(growable: false);
+  }
+
+  /// `POST /api/saved-searches/item` (`action: "delete"`)
+  Future<List<SavedSearchItem>> deleteSavedSearch({
+    int? id,
+    String? canonicalKey,
+  }) async {
+    final json = await postJsonMap(
+      '/api/saved-searches/item',
+      body: <String, dynamic>{
+        'action': 'delete',
+        if (id != null && id > 0) 'id': id,
+        if (canonicalKey != null && canonicalKey.trim().isNotEmpty)
+          'canonical_key': canonicalKey.trim(),
+      },
+    );
+    return jsonList(json['items'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(SavedSearchItem.fromJson)
+        .toList(growable: false);
+  }
+
+  /// `GET /api/bookmarks/list` (BUG-7 fixed: default `pinned_newest` + `type`)
   Future<BookmarksListResponse> fetchBookmarks({
     String? tag,
     String? query,
-    String sort = 'recent',
+    String sort = 'pinned_newest',
+    String type = 'all',
     bool? pinned,
     int page = 1,
     int perPage = 20,
   }) async {
-    final json = await _getJsonMap(
+    final cleanSort = normalizeBookmarkSort(sort);
+    final lowerType = type.trim().toLowerCase();
+    final cleanType =
+        _validBookmarkTypes.contains(lowerType) ? lowerType : 'all';
+    final json = await getJsonMap(
       '/api/bookmarks/list',
       queryParameters: _cleanQuery(<String, dynamic>{
         'tag': tag,
         'q': query,
-        'sort': sort,
+        'sort': cleanSort,
+        'type': cleanType,
         if (pinned != null) 'pinned': pinned ? 1 : 0,
         'page': page,
         'per_page': perPage.clamp(1, 50),
@@ -560,7 +853,7 @@ class FuckUestcClient {
     required int threadId,
     String? sourcePostId,
   }) async {
-    final json = await _postJsonMap(
+    final json = await postJsonMap(
       '/api/bookmarks/toggle',
       body: <String, dynamic>{
         'thread_id': threadId,
@@ -579,7 +872,7 @@ class FuckUestcClient {
     bool? pinned,
     List<String>? tags,
   }) async {
-    await _postJsonMap(
+    await postJsonMap(
       '/api/bookmarks/meta',
       body: <String, dynamic>{
         'thread_id': threadId,
@@ -599,7 +892,7 @@ class FuckUestcClient {
     int page = 1,
     int perPage = 20,
   }) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/history/list',
       queryParameters: _cleanQuery(<String, dynamic>{
         'filter': filter,
@@ -611,18 +904,52 @@ class FuckUestcClient {
     return HistoryListResponse.fromJson(json);
   }
 
-  /// `POST /api/read-progress/sync`
+  /// `POST /api/read-progress/sync` (BUG-2 fixed: wraps payload in `entries`)
   Future<void> syncReadProgress({
     required int threadId,
     required int lastFloor,
     int? lastPage,
   }) async {
-    await _postJsonMap(
+    await postJsonMap(
       '/api/read-progress/sync',
       body: <String, dynamic>{
-        'thread_id': threadId,
-        'last_floor': lastFloor,
-        if (lastPage != null) 'last_page': lastPage,
+        'entries': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'thread_id': threadId,
+            'last_floor': lastFloor,
+            if (lastPage != null) 'last_page': lastPage,
+          },
+        ],
+      },
+    );
+  }
+
+  /// `POST /api/read-progress/dismiss` — mark all threads (or one forum) as read
+  /// or undo using `undo: true` (and optional `beforeTs` watermark).
+  Future<ReadProgressDismissResult> dismissReadProgress({
+    int? forumId,
+    bool undo = false,
+    int? beforeTs,
+  }) async {
+    final scope = (forumId != null && forumId > 0) ? 'forum:$forumId' : 'all';
+    final json = await postJsonMap(
+      '/api/read-progress/dismiss',
+      body: <String, dynamic>{
+        'scope': scope,
+        if (beforeTs != null) 'before_ts': beforeTs,
+        if (undo) 'undo': true,
+      },
+    );
+    return ReadProgressDismissResult.fromJson(json);
+  }
+
+  /// `POST /api/feed/impressions` — batch-reports viewed feed cards (max 50).
+  Future<void> sendFeedImpressions(List<Map<String, dynamic>> items) async {
+    if (items.isEmpty) return;
+    await postJsonMap(
+      '/api/feed/impressions',
+      body: <String, dynamic>{
+        'items': items.take(50).toList(growable: false),
       },
     );
   }
@@ -632,7 +959,7 @@ class FuckUestcClient {
     int page = 1,
     int perPage = 20,
   }) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/bbs/likes',
       queryParameters: <String, dynamic>{
         'page': page,
@@ -668,7 +995,7 @@ class FuckUestcClient {
     int page = 1,
     int perPage = 20,
   }) async {
-    final json = await _getJsonMap(
+    final json = await getJsonMap(
       '/api/authors/$uid',
       queryParameters: _cleanQuery(<String, dynamic>{
         'tab': tab,
@@ -681,27 +1008,30 @@ class FuckUestcClient {
     return AuthorDetailResponse.fromJson(json);
   }
 
-  /// `POST /api/author-preferences/state`
+  /// `POST /api/author-preferences/item` (BUG-1 fixed)
   Future<void> updateAuthorPreference({
     required int authorId,
     required String action,
+    String? authorName,
   }) async {
-    await _postJsonMap(
-      '/api/author-preferences/state',
+    await postJsonMap(
+      '/api/author-preferences/item',
       body: <String, dynamic>{
         'author_id': authorId,
         'action': action,
+        if (authorName != null && authorName.trim().isNotEmpty)
+          'author_name': authorName.trim(),
       },
     );
   }
 
-  /// `POST /api/forum-preferences/state`
+  /// `POST /api/forum-preferences/item` (BUG-1 fixed)
   Future<void> updateForumPreference({
     required int forumId,
     required String action,
   }) async {
-    await _postJsonMap(
-      '/api/forum-preferences/state',
+    await postJsonMap(
+      '/api/forum-preferences/item',
       body: <String, dynamic>{
         'forum_id': forumId,
         'action': action,
@@ -714,7 +1044,7 @@ class FuckUestcClient {
     required int threadId,
     String? reason,
   }) async {
-    await _postJsonMap(
+    await postJsonMap(
       '/api/feed/not-interested',
       body: <String, dynamic>{
         'thread_id': threadId,
@@ -739,14 +1069,57 @@ class FuckUestcClient {
       if (supportCount != null) 'support_count': supportCount.clamp(0, 1000000),
       if (opposeCount != null) 'oppose_count': opposeCount.clamp(0, 1000000),
     };
-    await _postJsonMap('/api/bbs/reactions/sync', body: body);
+    await postJsonMap('/api/bbs/reactions/sync', body: body);
   }
 
-  Future<Map<String, dynamic>> _getJsonMap(
+  /// `POST /api/bbs/react` — server-side reaction fallback using the user's
+  /// bound & saved Qingshuihepan credentials when local direct session isn't
+  /// connected on this device yet (first-party OAuth `write` scope only).
+  Future<Map<String, dynamic>> reactViaServer({
+    required int threadId,
+    required String sourcePostId,
+    required bool support,
+  }) async {
+    return postJsonMap(
+      '/api/bbs/react',
+      body: <String, dynamic>{
+        'thread_id': threadId,
+        'source_post_id': sourcePostId,
+        'action': support ? 'support' : 'against',
+      },
+    );
+  }
+
+  /// `POST /api/bbs/reply` — server-side reply fallback using the user's
+  /// bound & saved Qingshuihepan credentials when local direct session isn't
+  /// connected on this device yet (first-party OAuth `write` scope only).
+  Future<Map<String, dynamic>> postReplyViaServer({
+    required int threadId,
+    required String message,
+    int? replyToPostId,
+    bool isAnonymous = false,
+  }) async {
+    return postJsonMap(
+      '/api/bbs/reply',
+      body: <String, dynamic>{
+        'thread_id': threadId,
+        'message': message,
+        if (replyToPostId != null && replyToPostId > 0)
+          'reply_to_post_id': replyToPostId,
+        if (isAnonymous) 'is_anonymous': true,
+      },
+    );
+  }
+
+  // -------------------------------------------------------------------------
+  // Public authenticated HTTP helpers (used directly and by parity extensions)
+  // -------------------------------------------------------------------------
+
+  Future<Map<String, dynamic>> getJsonMap(
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
-    final raw = await _getRawJson(path, queryParameters: queryParameters);
+    final raw = await getRawJson(path, queryParameters: queryParameters);
     final map = jsonMap(raw);
     if (map == null) {
       throw const FuckUestcApiException(
@@ -758,7 +1131,7 @@ class FuckUestcClient {
     return map;
   }
 
-  Future<dynamic> _getRawJson(
+  Future<dynamic> getRawJson(
     String path, {
     Map<String, dynamic>? queryParameters,
   }) async {
@@ -773,7 +1146,7 @@ class FuckUestcClient {
     }
   }
 
-  Future<Map<String, dynamic>> _postJsonMap(
+  Future<Map<String, dynamic>> postJsonMap(
     String path, {
     Map<String, dynamic>? body,
   }) async {
@@ -782,6 +1155,80 @@ class FuckUestcClient {
         path,
         data: body ?? const <String, dynamic>{},
         options: Options(contentType: Headers.jsonContentType),
+      );
+      final raw = _unwrapResponse(response);
+      return jsonMap(raw) ?? const <String, dynamic>{};
+    } on DioException catch (err) {
+      throw _fromDioException(err);
+    }
+  }
+
+  Future<Uint8List> getRawBytes(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+  }) async {
+    try {
+      final response = await _dio.get<List<int>>(
+        path,
+        queryParameters: queryParameters,
+        options: Options(
+          responseType: ResponseType.bytes,
+          headers: const <String, String>{'Accept': '*/*'},
+        ),
+      );
+      final status = response.statusCode ?? 0;
+      final rawBytes = response.data ?? const <int>[];
+      if (status >= 200 && status < 300) {
+        return rawBytes is Uint8List
+            ? rawBytes
+            : Uint8List.fromList(rawBytes);
+      }
+      String decodedText = '';
+      if (rawBytes.isNotEmpty) {
+        try {
+          decodedText = utf8.decode(rawBytes, allowMalformed: true);
+        } catch (_) {
+          decodedText = '';
+        }
+      }
+      _unwrapResponse(
+        Response<dynamic>(
+          requestOptions: response.requestOptions,
+          statusCode: status,
+          headers: response.headers,
+          data: decodedText,
+        ),
+      );
+      return Uint8List(0);
+    } on DioException catch (err) {
+      throw _fromDioException(err);
+    }
+  }
+
+  Future<Map<String, dynamic>> postMultipart(
+    String path, {
+    required String fieldName,
+    required Uint8List bytes,
+    required String filename,
+    String? contentType,
+    Map<String, String>? fields,
+  }) async {
+    try {
+      final parsedMediaType =
+          (contentType != null && contentType.trim().isNotEmpty)
+              ? DioMediaType.parse(contentType.trim())
+              : null;
+      final formMap = <String, dynamic>{
+        if (fields != null) ...fields,
+        fieldName: MultipartFile.fromBytes(
+          bytes,
+          filename: filename,
+          contentType: parsedMediaType,
+        ),
+      };
+      final response = await _dio.post<dynamic>(
+        path,
+        data: FormData.fromMap(formMap),
       );
       final raw = _unwrapResponse(response);
       return jsonMap(raw) ?? const <String, dynamic>{};
@@ -851,7 +1298,7 @@ class FuckUestcClient {
     return FuckUestcApiException(
       statusCode: status,
       code: 'NETWORK_ERROR',
-      message: '无法连接到 FuckUESTC 服务，请检查网络或代理设置。',
+      message: '无法连接到清水河畔归档服务，请检查网络或代理设置。',
       isTransient: true,
     );
   }

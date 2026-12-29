@@ -219,12 +219,13 @@ void main() {
         findsOneWidget,
       );
 
-      // Filter pills present
-      expect(find.text('全部'), findsOneWidget);
-      expect(find.text('只看楼主'), findsOneWidget);
-      expect(find.text('仅看图'), findsOneWidget);
+      // Combinable sort tabs & filter capsules present
+      expect(find.text('正序'), findsOneWidget);
+      expect(find.text('热门'), findsOneWidget);
       expect(find.text('倒序'), findsOneWidget);
-      expect(find.text('精华'), findsOneWidget);
+      expect(find.text('只看楼主'), findsOneWidget);
+      expect(find.text('只看有图'), findsOneWidget);
+      expect(find.text('精华摘要'), findsOneWidget);
 
       // 2px vertical X conversation connector line on threaded replies
       expect(

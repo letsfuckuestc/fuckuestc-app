@@ -2,15 +2,18 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'auth/hepan_auth_service.dart';
 import 'auth/oauth_service.dart';
 import 'auth/secure_vault.dart';
 import 'config/app_config.dart';
+import 'media/media.dart';
 import 'network/fuckuestc_client.dart';
 import 'network/hepan_direct_client.dart';
 import 'network/proxy_router.dart';
+import 'share/native_share_service.dart';
 import 'storage/local_store.dart';
 import 'storage/reaction_sync_worker.dart';
 import 'theme/x_colors.dart';
@@ -138,6 +141,7 @@ final reactionCoordinatorProvider = Provider<ReactionCoordinator>((ref) {
   return ReactionCoordinator(
     vault: ref.watch(secureVaultProvider),
     hepanClient: ref.watch(hepanDirectClientProvider),
+    fuckUestcClient: ref.watch(fuckUestcClientProvider),
     store: ref.watch(localStoreProvider),
     syncWorker: ref.watch(reactionSyncWorkerProvider),
   );
@@ -199,6 +203,145 @@ class XAccentColorNotifier extends StateNotifier<XAccentColor> {
 final updateInstallerProvider = Provider<UpdateInstaller>((ref) {
   return PlatformUpdateInstaller();
 });
+
+/// Persistent atomic-JSON negative cache for missing avatars (12h `bbs404` /
+/// 24h `source404`) + 30s memory-only backoff for transient failures.
+///
+/// Overridden in `main.dart` with a pre-initialized instance.
+final avatarNegativeCacheProvider = Provider<AvatarNegativeCache>((ref) {
+  final cache = AvatarNegativeCache();
+  unawaited(cache.initialize());
+  ref.onDispose(cache.dispose);
+  return cache;
+});
+
+/// Persistent avatar disk cache (`fuckuestc_avatars_v1`, 14d / 4000 objects)
+/// routed through dual-channel [DioMediaFileService] with hot proxy switching.
+final avatarCacheManagerProvider = Provider<AvatarCacheManager>((ref) {
+  final manager = AvatarCacheManager(
+    config: ref.watch(appConfigProvider),
+    oauthService: ref.watch(oauthServiceProvider),
+    readProxyConfig: () => ref.read(dualProxyConfigProvider),
+  );
+  ref.listen<DualProxyConfig>(
+    dualProxyConfigProvider,
+    (_, next) => manager.updateProxyConfig(next),
+  );
+  ref.onDispose(() => unawaited(manager.dispose()));
+  return manager;
+});
+
+/// Persistent attachment / media / emoji disk cache (`fuckuestc_media_v1`,
+/// 30d / 800 objects) routed through dual-channel [DioMediaFileService].
+final mediaCacheManagerProvider = Provider<MediaCacheManager>((ref) {
+  final manager = MediaCacheManager(
+    config: ref.watch(appConfigProvider),
+    oauthService: ref.watch(oauthServiceProvider),
+    readProxyConfig: () => ref.read(dualProxyConfigProvider),
+  );
+  ref.listen<DualProxyConfig>(
+    dualProxyConfigProvider,
+    (_, next) => manager.updateProxyConfig(next),
+  );
+  ref.onDispose(() => unawaited(manager.dispose()));
+  return manager;
+});
+
+/// Throttled, concurrency-bounded avatar preheater (default + lookahead 10).
+final avatarPreheaterProvider = Provider<AvatarPreheater>((ref) {
+  final preheater = AvatarPreheater(
+    config: ref.watch(appConfigProvider),
+    avatarCacheManager: ref.watch(avatarCacheManagerProvider),
+    negativeCache: ref.watch(avatarNegativeCacheProvider),
+  );
+  ref.onDispose(preheater.dispose);
+  return preheater;
+});
+
+/// Zero-third-party-plugin native share / gallery save / clipboard / picker
+/// bridge (override in widget tests with a mock implementation).
+final nativeShareServiceProvider = Provider<NativeShareService>((ref) {
+  return PlatformNativeShareService();
+});
+
+/// Real on-disk byte footprint of avatar + media caches shown in Settings.
+final mediaCacheStatsProvider = FutureProvider<MediaCacheStats>((ref) async {
+  final avatarCache = ref.watch(avatarCacheManagerProvider);
+  final mediaCache = ref.watch(mediaCacheManagerProvider);
+  final negativeCache = ref.watch(avatarNegativeCacheProvider);
+
+  final results = await Future.wait<int>(<Future<int>>[
+    avatarCache.computeDiskBytes(),
+    mediaCache.computeDiskBytes(),
+    avatarCache.countDiskFiles(),
+    mediaCache.countDiskFiles(),
+  ]);
+
+  return MediaCacheStats(
+    avatarBytes: results[0],
+    mediaBytes: results[1],
+    avatarFileCount: results[2],
+    mediaFileCount: results[3],
+    negativeCacheEntries: negativeCache.length,
+  );
+});
+
+/// Clears all persistent avatar/media disk caches (purging real files to avoid
+/// the `flutter_cache_manager 3.4.1` leak bug), resets the avatar negative
+/// cache, evicts decoded images from [PaintingBinding.instance.imageCache],
+/// and invalidates [mediaCacheStatsProvider].
+///
+/// Accepts either a Riverpod [Ref] or [WidgetRef] and returns the pre-clear
+/// [MediaCacheStats] so callers can display the exact freed size in a Toast.
+Future<MediaCacheStats> clearAllMediaCaches(Object ref) async {
+  T readProvider<T>(ProviderListenable<T> provider) {
+    if (ref is WidgetRef) return ref.read(provider);
+    if (ref is Ref) return ref.read(provider);
+    throw ArgumentError.value(ref, 'ref', 'Expected a Riverpod Ref or WidgetRef');
+  }
+
+  final avatarCache = readProvider(avatarCacheManagerProvider);
+  final mediaCache = readProvider(mediaCacheManagerProvider);
+  final negativeCache = readProvider(avatarNegativeCacheProvider);
+  final preheater = readProvider(avatarPreheaterProvider);
+
+  final beforeResults = await Future.wait<int>(<Future<int>>[
+    avatarCache.computeDiskBytes(),
+    mediaCache.computeDiskBytes(),
+    avatarCache.countDiskFiles(),
+    mediaCache.countDiskFiles(),
+  ]);
+  final beforeStats = MediaCacheStats(
+    avatarBytes: beforeResults[0],
+    mediaBytes: beforeResults[1],
+    avatarFileCount: beforeResults[2],
+    mediaFileCount: beforeResults[3],
+    negativeCacheEntries: negativeCache.length,
+  );
+
+  preheater.reset();
+  await Future.wait<void>(<Future<void>>[
+    avatarCache.clearAllAndPurgeFiles(),
+    mediaCache.clearAllAndPurgeFiles(),
+    negativeCache.clearAll(),
+  ]);
+
+  try {
+    PaintingBinding.instance.imageCache
+      ..clear()
+      ..clearLiveImages();
+  } catch (_) {
+    // Pure-Dart unit tests without a WidgetsBinding have no PaintingBinding.
+  }
+
+  if (ref is WidgetRef) {
+    ref.invalidate(mediaCacheStatsProvider);
+  } else if (ref is Ref) {
+    ref.invalidate(mediaCacheStatsProvider);
+  }
+
+  return beforeStats;
+}
 
 /// Cross-platform in-app updater service bound to Client 1 proxy settings.
 final appUpdateServiceProvider = Provider<AppUpdateService>((ref) {

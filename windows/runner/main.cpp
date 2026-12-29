@@ -27,7 +27,8 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   FlutterWindow window(project);
   Win32Window::Point origin(10, 10);
   Win32Window::Size size(1280, 720);
-  if (!window.Create(L"FuckUESTC", origin, size)) {
+  // Window title: "清水河畔" (ASCII escapes keep MSVC /W4 /WX clean on CP1252)
+  if (!window.Create(L"\u6e05\u6c34\u6cb3\u7554", origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

@@ -1,17 +1,27 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/core.dart';
+import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/utils/sample_data.dart';
 import '../../shared/utils/time_format.dart';
+import '../../shared/widgets/x_motion_widgets.dart';
 import '../../shared/widgets/x_pressable.dart';
 import '../../shared/widgets/x_toast.dart';
 
-/// Bookmarks (tags / pinned / notes) & Reading History screen.
+/// Bookmarks (type tabs / valid sorts / tags / notes / undo remove / batch ops
+/// / export) & Reading History (pagination / undo delete / mark-read / clear
+/// all) screen with full Web parity.
 class BookmarksScreen extends ConsumerStatefulWidget {
   const BookmarksScreen({super.key, this.initialTab = 'bookmarks'});
 
@@ -70,7 +80,7 @@ class _BookmarksScreenState extends ConsumerState<BookmarksScreen>
           ),
         ),
         Expanded(
-          child: TabBarView(
+          child: XAnimatedTabView(
             controller: _tabController,
             children: const <Widget>[
               _BookmarksListPane(),
@@ -91,75 +101,260 @@ class _BookmarksListPane extends ConsumerStatefulWidget {
 }
 
 class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
+  static const List<(String, String)> _typeOptions = <(String, String)>[
+    ('all', '全部'),
+    ('thread', '主题'),
+    ('floor', '楼层'),
+  ];
+
+  static const List<(String, String)> _sortOptions = <(String, String)>[
+    ('pinned_newest', '置顶优先'),
+    ('newest', '最新收藏'),
+    ('oldest', '最早收藏'),
+    ('updated', '帖子更新'),
+  ];
+
   final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _exporting = false;
   bool _pinnedOnly = false;
+  bool _batchMode = false;
+  String _type = 'all';
+  String _sort = 'pinned_newest';
   String? _activeTag;
+
+  int _page = 1;
+  bool _hasMore = false;
+  int _total = 0;
+
   List<BookmarkTagCount> _tags = const <BookmarkTagCount>[];
   List<BookmarkItem> _items = const <BookmarkItem>[];
+  final Set<String> _selectedKeys = <String>{};
 
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _scrollController.addListener(_onScroll);
+    unawaited(_load(reset: true));
   }
 
   @override
   void dispose() {
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  String _itemKey(BookmarkItem bm) =>
+      '${bm.threadId}:${(bm.sourcePostId ?? '').trim()}';
+
+  String get _sortLabel {
+    for (final entry in _sortOptions) {
+      if (entry.$1 == _sort) return entry.$2;
+    }
+    return '置顶优先';
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 260) {
+      unawaited(_load(reset: false));
+    }
+  }
+
+  Future<void> _load({required bool reset}) async {
+    if (reset) {
+      setState(() {
+        _loading = true;
+        _page = 1;
+        _selectedKeys.clear();
+      });
+    } else {
+      if (_loadingMore || !_hasMore) return;
+      setState(() => _loadingMore = true);
+    }
+
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       if (!mounted) return;
+      final demoItems = <BookmarkItem>[
+        BookmarkItem(
+          id: 1,
+          threadId: DemoFixtures.feedCards.first.threadId,
+          subject: DemoFixtures.feedCards.first.subject,
+          forumName: DemoFixtures.feedCards.first.forumName,
+          author: DemoFixtures.feedCards.first.author,
+          excerpt: DemoFixtures.feedCards.first.excerpt,
+          tags: const <String>['求职'],
+          note: '秋招重要薪资参考',
+          pinned: true,
+          replyCount: DemoFixtures.feedCards.first.replyCount,
+        ),
+        BookmarkItem(
+          id: 2,
+          threadId: DemoFixtures.feedCards.last.threadId,
+          sourcePostId: '41912999',
+          type: 'floor',
+          floor: 18,
+          subject: DemoFixtures.feedCards.last.subject,
+          forumName: DemoFixtures.feedCards.last.forumName,
+          author: DemoFixtures.feedCards.last.author,
+          excerpt: '这一楼整理的避坑清单很有用。',
+          tags: const <String>['干饭'],
+          note: '楼层收藏示例',
+          replyCount: DemoFixtures.feedCards.last.replyCount,
+        ),
+      ].where((bm) {
+        if (_type == 'thread' && bm.type == 'floor') return false;
+        if (_type == 'floor' && bm.type != 'floor') return false;
+        if (_pinnedOnly && !bm.pinned) return false;
+        if (_activeTag != null && !bm.tags.contains(_activeTag)) return false;
+        final q = _searchController.text.trim().toLowerCase();
+        if (q.isNotEmpty &&
+            !bm.subject.toLowerCase().contains(q) &&
+            !bm.note.toLowerCase().contains(q)) {
+          return false;
+        }
+        return true;
+      }).toList(growable: false);
+
       setState(() {
         _tags = const <BookmarkTagCount>[
           BookmarkTagCount(name: '求职', count: 1),
           BookmarkTagCount(name: '干饭', count: 1),
         ];
-        _items = <BookmarkItem>[
-          BookmarkItem(
-            id: 1,
-            threadId: DemoFixtures.feedCards.first.threadId,
-            subject: DemoFixtures.feedCards.first.subject,
-            forumName: DemoFixtures.feedCards.first.forumName,
-            author: DemoFixtures.feedCards.first.author,
-            excerpt: DemoFixtures.feedCards.first.excerpt,
-            tags: const <String>['求职'],
-            note: '秋招重要薪资参考',
-            pinned: true,
-            replyCount: DemoFixtures.feedCards.first.replyCount,
-          ),
-        ];
+        _items = demoItems;
+        _total = demoItems.length;
+        _hasMore = false;
         _loading = false;
+        _loadingMore = false;
       });
       return;
     }
 
     if (!session.isAuthenticated) {
-      setState(() => _loading = false);
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+      });
       return;
     }
 
+    final targetPage = reset ? 1 : (_page + 1);
     try {
-      final resp = await ref.read(fuckUestcClientProvider).fetchBookmarks(
+      final resp = await ref
+          .read(fuckUestcClientProvider)
+          .fetchBookmarksParity(
+            type: _type,
+            sort: _sort,
             tag: _activeTag,
             query: _searchController.text.trim().isEmpty
                 ? null
                 : _searchController.text.trim(),
             pinned: _pinnedOnly ? true : null,
+            page: targetPage,
           );
       if (!mounted) return;
       setState(() {
         _tags = resp.userTags;
-        _items = resp.items;
+        _page = resp.page;
+        _total = resp.total;
+        _hasMore = resp.hasMore;
+        _items = reset
+            ? resp.items
+            : <BookmarkItem>[..._items, ...resp.items];
         _loading = false;
+        _loadingMore = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _removeSingle(BookmarkItem bm) async {
+    final key = _itemKey(bm);
+    final prevItems = _items;
+    setState(() {
+      _items = _items.where((e) => _itemKey(e) != key).toList(growable: false);
+      _selectedKeys.remove(key);
+      if (_total > 0) _total -= 1;
+    });
+
+    if (ref.read(authSessionProvider).isDemoMode) {
+      ref.read(xToastProvider.notifier).show(
+            '已移除收藏',
+            actionLabel: '撤销',
+            onAction: () {
+              if (mounted) {
+                setState(() {
+                  _items = prevItems;
+                  _total = prevItems.length;
+                });
+              }
+            },
+          );
+      return;
+    }
+
+    try {
+      final snapshot = await ref.read(fuckUestcClientProvider).removeBookmark(
+            threadId: bm.threadId,
+            sourcePostId: bm.sourcePostId,
+          );
+      if (!mounted) return;
+      ref.read(xToastProvider.notifier).show(
+            '已移除收藏',
+            actionLabel: snapshot != null ? '撤销' : null,
+            onAction: snapshot == null
+                ? null
+                : () async {
+                    try {
+                      await ref
+                          .read(fuckUestcClientProvider)
+                          .restoreBookmark(snapshot);
+                      if (mounted) {
+                        unawaited(_load(reset: true));
+                        ref.read(xToastProvider.notifier).show(
+                              '已恢复收藏',
+                              kind: XToastKind.success,
+                            );
+                      }
+                    } catch (_) {
+                      ref.read(xToastProvider.notifier).show(
+                            '撤销恢复失败',
+                            kind: XToastKind.error,
+                          );
+                    }
+                  },
+          );
+    } on FuckUestcApiException catch (err) {
+      if (mounted) {
+        setState(() => _items = prevItems);
+        ref.read(xToastProvider.notifier).show(
+              err.message,
+              kind: XToastKind.error,
+            );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _items = prevItems);
+        ref.read(xToastProvider.notifier).show(
+              '移除收藏失败',
+              kind: XToastKind.error,
+            );
+      }
     }
   }
 
@@ -173,33 +368,62 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
           title: const Text('编辑收藏标签与笔记'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              TextField(
-                controller: tagsCtrl,
-                decoration: const InputDecoration(
-                  labelText: '标签（逗号分隔）',
-                  hintText: '例如：求职, 经验, 必看',
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                TextField(
+                  controller: tagsCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '标签（逗号分隔）',
+                    hintText: '例如：求职, 经验, 必看',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: noteCtrl,
-                maxLines: 3,
-                decoration: const InputDecoration(
-                  labelText: '个人笔记',
-                  hintText: '写点备忘…',
+                if (_tags.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final t in _tags.take(10))
+                        ActionChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text('#${t.name}'),
+                          onPressed: () {
+                            final existing = tagsCtrl.text
+                                .split(RegExp(r'[,，]'))
+                                .map((e) => e.trim())
+                                .where((e) => e.isNotEmpty)
+                                .toList();
+                            if (!existing.contains(t.name)) {
+                              existing.add(t.name);
+                              tagsCtrl.text = existing.join(', ');
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                TextField(
+                  controller: noteCtrl,
+                  maxLines: 3,
+                  maxLength: 100,
+                  decoration: const InputDecoration(
+                    labelText: '个人笔记',
+                    hintText: '写点备忘…',
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('置顶此收藏'),
-                value: pinned,
-                onChanged: (v) => setDialogState(() => pinned = v),
-              ),
-            ],
+                const SizedBox(height: 4),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('置顶此收藏'),
+                  value: pinned,
+                  onChanged: (v) => setDialogState(() => pinned = v),
+                ),
+              ],
+            ),
           ),
           actions: <Widget>[
             TextButton(
@@ -230,7 +454,15 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                 pinned: pinned,
                 tags: parsedTags,
               );
-          await _load();
+          await _load(reset: true);
+          ref
+              .read(xToastProvider.notifier)
+              .show('已更新收藏备注', kind: XToastKind.success);
+        } on FuckUestcApiException catch (err) {
+          ref.read(xToastProvider.notifier).show(
+                err.message,
+                kind: XToastKind.error,
+              );
         } catch (_) {
           ref.read(xToastProvider.notifier).show(
                 '保存收藏备注失败',
@@ -241,7 +473,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
         setState(() {
           _items = _items
               .map(
-                (e) => e.threadId == bm.threadId
+                (e) => _itemKey(e) == _itemKey(bm)
                     ? e.copyWith(
                         note: noteCtrl.text.trim(),
                         pinned: pinned,
@@ -251,12 +483,361 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
               )
               .toList(growable: false);
         });
+        ref
+            .read(xToastProvider.notifier)
+            .show('已更新收藏备注', kind: XToastKind.success);
       }
-      ref.read(xToastProvider.notifier).show('已更新收藏备注', kind: XToastKind.success);
     }
 
     noteCtrl.dispose();
     tagsCtrl.dispose();
+  }
+
+  Future<void> _manageTagsDialog() async {
+    if (_tags.isEmpty) return;
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('管理收藏标签'),
+        content: SizedBox(
+          width: 340,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                for (final t in _tags)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text('#${t.name}'),
+                    subtitle: Text('${t.count} 条收藏'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        IconButton(
+                          tooltip: '重命名',
+                          icon: const Icon(Icons.edit_outlined, size: 18),
+                          onPressed: () async {
+                            Navigator.of(ctx).pop();
+                            await _renameTag(t.name);
+                          },
+                        ),
+                        IconButton(
+                          tooltip: '删除标签',
+                          icon: const Icon(Icons.delete_outline_rounded, size: 18),
+                          onPressed: () async {
+                            Navigator.of(ctx).pop();
+                            await _deleteTag(t.name);
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _renameTag(String oldName) async {
+    final ctrl = TextEditingController(text: oldName);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('重命名标签 #$oldName'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: '新标签名'),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('保存'),
+          ),
+        ],
+      ),
+    );
+    final nextName = ctrl.text.trim();
+    ctrl.dispose();
+    if (confirmed != true || nextName.isEmpty || nextName == oldName) return;
+    if (ref.read(authSessionProvider).isDemoMode) return;
+    try {
+      await ref.read(fuckUestcClientProvider).manageBookmarkTag(
+            action: 'rename',
+            name: oldName,
+            newName: nextName,
+          );
+      if (_activeTag == oldName) _activeTag = nextName;
+      await _load(reset: true);
+      ref.read(xToastProvider.notifier).show(
+            '标签已重命名为 #$nextName',
+            kind: XToastKind.success,
+          );
+    } catch (_) {
+      ref.read(xToastProvider.notifier).show(
+            '重命名标签失败',
+            kind: XToastKind.error,
+          );
+    }
+  }
+
+  Future<void> _deleteTag(String name) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('删除标签 #$name？'),
+        content: const Text('仅从所有收藏中移除该标签，不会删除收藏本身。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (ref.read(authSessionProvider).isDemoMode) return;
+    try {
+      await ref.read(fuckUestcClientProvider).manageBookmarkTag(
+            action: 'delete',
+            name: name,
+          );
+      if (_activeTag == name) _activeTag = null;
+      await _load(reset: true);
+      ref.read(xToastProvider.notifier).show(
+            '已删除标签 #$name',
+            kind: XToastKind.success,
+          );
+    } catch (_) {
+      ref.read(xToastProvider.notifier).show(
+            '删除标签失败',
+            kind: XToastKind.error,
+          );
+    }
+  }
+
+  List<({int threadId, String? sourcePostId})> _selectedTargets() {
+    final out = <({int threadId, String? sourcePostId})>[];
+    for (final bm in _items) {
+      if (_selectedKeys.contains(_itemKey(bm))) {
+        out.add((threadId: bm.threadId, sourcePostId: bm.sourcePostId));
+      }
+    }
+    return out;
+  }
+
+  Future<void> _runBulkAction(String action) async {
+    final targets = _selectedTargets();
+    if (targets.isEmpty) return;
+
+    List<String>? tags;
+    if (action == 'add_tags') {
+      final ctrl = TextEditingController();
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('为 ${targets.length} 条收藏批量打标'),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            decoration: const InputDecoration(
+              labelText: '输入标签（逗号分隔）',
+              hintText: '例如：精华, 归档',
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('应用'),
+            ),
+          ],
+        ),
+      );
+      final parsed = ctrl.text
+          .split(RegExp(r'[,，]'))
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList(growable: false);
+      ctrl.dispose();
+      if (ok != true || parsed.isEmpty) return;
+      tags = parsed;
+    } else if (action == 'delete') {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: Text('删除已选 ${targets.length} 条收藏？'),
+          content: const Text('批量删除后将从收藏夹移除所选条目。'),
+          actions: <Widget>[
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('确认删除'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+    }
+
+    if (ref.read(authSessionProvider).isDemoMode) {
+      setState(() {
+        if (action == 'delete') {
+          _items = _items
+              .where((e) => !_selectedKeys.contains(_itemKey(e)))
+              .toList(growable: false);
+        } else if (action == 'pin') {
+          _items = _items
+              .map(
+                (e) => _selectedKeys.contains(_itemKey(e))
+                    ? e.copyWith(pinned: true)
+                    : e,
+              )
+              .toList(growable: false);
+        } else if (action == 'add_tags' && tags != null) {
+          _items = _items
+              .map(
+                (e) => _selectedKeys.contains(_itemKey(e))
+                    ? e.copyWith(
+                        tags: <String>{...e.tags, ...tags!}.toList(),
+                      )
+                    : e,
+              )
+              .toList(growable: false);
+        }
+        _selectedKeys.clear();
+        _batchMode = false;
+      });
+      ref
+          .read(xToastProvider.notifier)
+          .show('批量操作已完成', kind: XToastKind.success);
+      return;
+    }
+
+    try {
+      await ref.read(fuckUestcClientProvider).bulkUpdateBookmarks(
+            action: action,
+            items: targets,
+            tags: tags,
+          );
+      if (!mounted) return;
+      setState(() {
+        _selectedKeys.clear();
+        _batchMode = false;
+      });
+      await _load(reset: true);
+      ref
+          .read(xToastProvider.notifier)
+          .show('已批量处理 ${targets.length} 条收藏', kind: XToastKind.success);
+    } on FuckUestcApiException catch (err) {
+      ref.read(xToastProvider.notifier).show(
+            err.message,
+            kind: XToastKind.error,
+          );
+    } catch (_) {
+      ref.read(xToastProvider.notifier).show(
+            '批量操作失败',
+            kind: XToastKind.error,
+          );
+    }
+  }
+
+  Future<void> _exportBookmarks(String format) async {
+    if (_exporting) return;
+    setState(() => _exporting = true);
+    try {
+      late final String text;
+      final ext = format == 'json' ? 'json' : 'md';
+      if (ref.read(authSessionProvider).isDemoMode) {
+        text = format == 'json'
+            ? const JsonEncoder.withIndent('  ')
+                .convert(_items.map((e) => e.toJson()).toList())
+            : _items
+                .map((e) => '- [${e.subject}](/thread/${e.threadId}) ${e.note}')
+                .join('\n');
+      } else {
+        final bytes = await ref
+            .read(fuckUestcClientProvider)
+            .exportBookmarksBytes(
+              format: format,
+              type: _type,
+              sort: _sort,
+              tag: _activeTag,
+              query: _searchController.text.trim().isEmpty
+                  ? null
+                  : _searchController.text.trim(),
+              pinned: _pinnedOnly ? true : null,
+            );
+        text = utf8.decode(bytes, allowMalformed: true);
+      }
+
+      String? savedPath;
+      if (!kIsWeb && Platform.environment['FLUTTER_TEST'] != 'true') {
+        try {
+          final dir = await getApplicationDocumentsDirectory();
+          final exportDir = Directory(p.join(dir.path, 'Qingshuihepan'));
+          await exportDir.create(recursive: true);
+          final stamp = DateTime.now().millisecondsSinceEpoch;
+          final outFile = File(
+            p.join(exportDir.path, 'bookmarks_$stamp.$ext'),
+          );
+          await outFile.writeAsString(text, flush: true);
+          savedPath = outFile.path;
+        } catch (_) {
+          // Clipboard fallback still succeeds below.
+        }
+      }
+      if (text.length <= 500000) {
+        await Clipboard.setData(ClipboardData(text: text));
+      }
+      if (!mounted) return;
+      final label = format == 'json' ? 'JSON' : 'Markdown';
+      ref.read(xToastProvider.notifier).show(
+            savedPath != null
+                ? '已导出 $label 并复制剪贴板（${p.basename(savedPath)}）'
+                : '已导出 $label 到剪贴板',
+            kind: XToastKind.success,
+          );
+    } on FuckUestcApiException catch (err) {
+      if (mounted) {
+        ref.read(xToastProvider.notifier).show(
+              err.message,
+              kind: XToastKind.error,
+            );
+      }
+    } catch (_) {
+      if (mounted) {
+        ref.read(xToastProvider.notifier).show(
+              '导出收藏失败',
+              kind: XToastKind.error,
+            );
+      }
+    } finally {
+      if (mounted) setState(() => _exporting = false);
+    }
   }
 
   @override
@@ -264,9 +845,10 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
       if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
-        unawaited(_load());
+        unawaited(_load(reset: true));
       }
     });
+
     return Column(
       children: <Widget>[
         Padding(
@@ -274,19 +856,155 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              TextField(
-                controller: _searchController,
-                onSubmitted: (_) => _load(),
-                decoration: InputDecoration(
-                  hintText: '搜索我的收藏与笔记…',
-                  prefixIcon: Icon(
-                    Icons.search_rounded,
-                    size: 18,
-                    color: palette.inkSecondary,
+              // Row 1: Search + Batch Mode + Export
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      onSubmitted: (_) => _load(reset: true),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '搜索我的收藏与笔记…',
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: palette.inkSecondary,
+                        ),
+                        suffixIcon: _searchController.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  unawaited(_load(reset: true));
+                                },
+                              )
+                            : null,
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: _batchMode ? '退出批量管理' : '批量管理',
+                    onPressed: () {
+                      setState(() {
+                        _batchMode = !_batchMode;
+                        _selectedKeys.clear();
+                      });
+                    },
+                    icon: Icon(
+                      _batchMode
+                          ? Icons.close_rounded
+                          : Icons.checklist_rounded,
+                      color: _batchMode ? palette.accent : palette.inkSecondary,
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '导出收藏',
+                    enabled: !_exporting,
+                    icon: _exporting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            Icons.ios_share_rounded,
+                            color: palette.inkSecondary,
+                          ),
+                    onSelected: _exportBookmarks,
+                    itemBuilder: (_) => const <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        value: 'markdown',
+                        child: Text('导出为 Markdown'),
+                      ),
+                      PopupMenuItem<String>(
+                        value: 'json',
+                        child: Text('导出为 JSON'),
+                      ),
+                    ],
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
+
+              // Row 2: Type Tabs (全部/主题/楼层) + Sort selector
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: <Widget>[
+                          for (final opt in _typeOptions)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 6),
+                              child: ChoiceChip(
+                                label: Text(opt.$2),
+                                selected: _type == opt.$1,
+                                visualDensity: VisualDensity.compact,
+                                onSelected: (_) {
+                                  if (_type == opt.$1) return;
+                                  setState(() => _type = opt.$1);
+                                  unawaited(_load(reset: true));
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '排序方式',
+                    onSelected: (value) {
+                      if (_sort == value) return;
+                      setState(() => _sort = value);
+                      unawaited(_load(reset: true));
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      for (final opt in _sortOptions)
+                        CheckedPopupMenuItem<String>(
+                          value: opt.$1,
+                          checked: _sort == opt.$1,
+                          child: Text(opt.$2),
+                        ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceElevated,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: palette.divider),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.sort_rounded,
+                            size: 15,
+                            color: palette.inkSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _sortLabel,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.inkPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 6),
+
+              // Row 3: Pin + User Tags
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
@@ -297,7 +1015,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                       visualDensity: VisualDensity.compact,
                       onSelected: (v) {
                         setState(() => _pinnedOnly = v);
-                        unawaited(_load());
+                        unawaited(_load(reset: true));
                       },
                     ),
                     const SizedBox(width: 8),
@@ -313,9 +1031,16 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                               () => _activeTag =
                                   _activeTag == tag.name ? null : tag.name,
                             );
-                            unawaited(_load());
+                            unawaited(_load(reset: true));
                           },
                         ),
+                      ),
+                    if (_tags.isNotEmpty)
+                      ActionChip(
+                        avatar: const Icon(Icons.sell_outlined, size: 15),
+                        label: const Text('管理标签'),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _manageTagsDialog,
                       ),
                   ],
                 ),
@@ -330,127 +1055,314 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
               : _items.isEmpty
                   ? Center(
                       child: Text(
-                        '还没有收藏帖子',
+                        '还没有符合条件的收藏',
                         style: TextStyle(color: palette.inkSecondary),
                       ),
                     )
                   : RefreshIndicator(
-                      onRefresh: _load,
+                      onRefresh: () => _load(reset: true),
                       child: ListView.builder(
-                        itemCount: _items.length,
+                        controller: _scrollController,
+                        itemCount: _items.length + (_loadingMore || _hasMore ? 1 : 0),
                         itemBuilder: (context, index) {
+                          if (index >= _items.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Center(
+                                child: _loadingMore
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : TextButton(
+                                        onPressed: () => _load(reset: false),
+                                        child: Text('加载更多（共 $_total 条）'),
+                                      ),
+                              ),
+                            );
+                          }
                           final bm = _items[index];
-                          return XHoverSurface(
-                            onTap: () => context.push(
-                              '/thread/${bm.threadId}${bm.floor != null ? '?floor=${bm.floor}' : ''}',
-                            ),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 12,
-                              ),
-                              decoration: BoxDecoration(
-                                border: Border(
-                                  bottom: BorderSide(color: palette.divider),
-                                ),
-                              ),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Row(
-                                    children: <Widget>[
-                                      if (bm.pinned) ...<Widget>[
-                                        Icon(
-                                          Icons.push_pin_rounded,
-                                          size: 14,
-                                          color: palette.accent,
-                                        ),
-                                        const SizedBox(width: 4),
-                                      ],
-                                      Text(
-                                        bm.forumName.isEmpty
-                                            ? '收藏'
-                                            : bm.forumName,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: palette.inkSecondary,
-                                        ),
-                                      ),
-                                      if (bm.author.isNotEmpty)
-                                        Text(
-                                          ' · ${bm.author}',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: palette.inkSecondary,
-                                          ),
-                                        ),
-                                      const Spacer(),
-                                      IconButton(
-                                        tooltip: '编辑标签与笔记',
-                                        visualDensity: VisualDensity.compact,
-                                        onPressed: () => _editMeta(bm),
-                                        icon: Icon(
-                                          Icons.edit_note_rounded,
-                                          size: 19,
-                                          color: palette.inkSecondary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  Text(
-                                    bm.subject,
-                                    style: TextStyle(
-                                      fontSize: 15.5,
-                                      fontWeight: FontWeight.w600,
-                                      color: palette.inkPrimary,
-                                    ),
-                                  ),
-                                  if (bm.note.isNotEmpty) ...<Widget>[
-                                    const SizedBox(height: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 6,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: palette.surfaceElevated,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        bm.note,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: palette.inkPrimary,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                  if (bm.tags.isNotEmpty) ...<Widget>[
-                                    const SizedBox(height: 6),
-                                    Wrap(
-                                      spacing: 6,
-                                      children: <Widget>[
-                                        for (final t in bm.tags)
-                                          Text(
-                                            '#$t',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
-                                              color: palette.accent,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ),
+                          final key = _itemKey(bm);
+                          final selected = _selectedKeys.contains(key);
+                          return _BookmarkTile(
+                            item: bm,
+                            batchMode: _batchMode,
+                            selected: selected,
+                            onTap: () {
+                              if (_batchMode) {
+                                setState(() {
+                                  if (selected) {
+                                    _selectedKeys.remove(key);
+                                  } else {
+                                    _selectedKeys.add(key);
+                                  }
+                                });
+                                return;
+                              }
+                              final suffix = bm.sourcePostId != null &&
+                                      bm.sourcePostId!.isNotEmpty
+                                  ? '?pid=${bm.sourcePostId}'
+                                  : (bm.floor != null
+                                      ? '?floor=${bm.floor}'
+                                      : '');
+                              unawaited(
+                                context.push('/thread/${bm.threadId}$suffix'),
+                              );
+                            },
+                            onEdit: () => _editMeta(bm),
+                            onRemove: () => _removeSingle(bm),
                           );
                         },
                       ),
                     ),
         ),
+        if (_batchMode)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: palette.surfaceElevated,
+              border: Border(top: BorderSide(color: palette.divider)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Row(
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_selectedKeys.length == _items.length) {
+                          _selectedKeys.clear();
+                        } else {
+                          _selectedKeys.addAll(_items.map(_itemKey));
+                        }
+                      });
+                    },
+                    child: Text(
+                      _selectedKeys.length == _items.length ? '全不选' : '全选',
+                    ),
+                  ),
+                  Text(
+                    '已选 ${_selectedKeys.length}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.inkSecondary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: _selectedKeys.isEmpty
+                        ? null
+                        : () => _runBulkAction('pin'),
+                    child: const Text('置顶'),
+                  ),
+                  TextButton(
+                    onPressed: _selectedKeys.isEmpty
+                        ? null
+                        : () => _runBulkAction('add_tags'),
+                    child: const Text('打标'),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: palette.statusError,
+                    ),
+                    onPressed: _selectedKeys.isEmpty
+                        ? null
+                        : () => _runBulkAction('delete'),
+                    child: const Text('删除'),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
+    );
+  }
+}
+
+class _BookmarkTile extends StatelessWidget {
+  const _BookmarkTile({
+    required this.item,
+    required this.batchMode,
+    required this.selected,
+    required this.onTap,
+    required this.onEdit,
+    required this.onRemove,
+  });
+
+  final BookmarkItem item;
+  final bool batchMode;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback onEdit;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return XHoverSurface(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        decoration: BoxDecoration(
+          color: selected ? palette.accentSoft.withValues(alpha: 0.35) : null,
+          border: Border(bottom: BorderSide(color: palette.divider)),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            if (batchMode) ...<Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 10, top: 2),
+                child: Icon(
+                  selected
+                      ? Icons.check_circle_rounded
+                      : Icons.radio_button_unchecked_rounded,
+                  size: 20,
+                  color: selected ? palette.accent : palette.inkTertiary,
+                ),
+              ),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      if (item.pinned) ...<Widget>[
+                        Icon(
+                          Icons.push_pin_rounded,
+                          size: 14,
+                          color: palette.accent,
+                        ),
+                        const SizedBox(width: 4),
+                      ],
+                      if (item.type == 'floor' || item.floor != null) ...<Widget>[
+                        Container(
+                          margin: const EdgeInsets.only(right: 6),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 1,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            item.floor != null ? '#${item.floor}楼' : '楼层',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: palette.accent,
+                              fontFeatures: XTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                      ],
+                      Flexible(
+                        child: Text(
+                          '${item.forumName.isEmpty ? '收藏' : item.forumName}'
+                          '${item.author.isNotEmpty ? ' · ${item.author}' : ''}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      if (!batchMode) ...<Widget>[
+                        IconButton(
+                          tooltip: '编辑标签与笔记',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onEdit,
+                          icon: Icon(
+                            Icons.edit_note_rounded,
+                            size: 19,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: '移除收藏',
+                          visualDensity: VisualDensity.compact,
+                          onPressed: onRemove,
+                          icon: Icon(
+                            Icons.delete_outline_rounded,
+                            size: 18,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  Text(
+                    item.subject,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      color: palette.inkPrimary,
+                    ),
+                  ),
+                  if (item.excerpt.isNotEmpty &&
+                      item.type == 'floor') ...<Widget>[
+                    const SizedBox(height: 4),
+                    Text(
+                      item.excerpt,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
+                  if (item.note.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 6,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceElevated,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        item.note,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (item.tags.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      children: <Widget>[
+                        for (final t in item.tags)
+                          Text(
+                            '#$t',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: palette.accent,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -463,57 +1375,343 @@ class _HistoryListPane extends ConsumerStatefulWidget {
 }
 
 class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
+  static const List<(String, String)> _filterOptions = <(String, String)>[
+    ('all', '全部历史'),
+    ('updated', '有新回复'),
+  ];
+
+  static const List<(String, String)> _sortOptions = <(String, String)>[
+    ('recent', '最近阅读'),
+    ('latest', '最新回复'),
+    ('unread', '未读优先'),
+  ];
+
+  final TextEditingController _searchController = TextEditingController();
+  final ScrollController _scrollController = ScrollController();
+
   String _filter = 'all';
+  String _sort = 'recent';
   bool _loading = true;
+  bool _loadingMore = false;
+  bool _batchMode = false;
+  int _page = 1;
+  bool _hasMore = false;
+  int _total = 0;
+
   List<HistoryItem> _items = const <HistoryItem>[];
+  final Set<int> _selectedThreadIds = <int>{};
 
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _scrollController.addListener(_onScroll);
+    unawaited(_load(reset: true));
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  @override
+  void dispose() {
+    _scrollController
+      ..removeListener(_onScroll)
+      ..dispose();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  String get _sortLabel {
+    for (final opt in _sortOptions) {
+      if (opt.$1 == _sort) return opt.$2;
+    }
+    return '最近阅读';
+  }
+
+  void _onScroll() {
+    if (_loading || _loadingMore || !_hasMore) return;
+    if (!_scrollController.hasClients) return;
+    final pos = _scrollController.position;
+    if (pos.pixels >= pos.maxScrollExtent - 260) {
+      unawaited(_load(reset: false));
+    }
+  }
+
+  Future<void> _load({required bool reset}) async {
+    if (reset) {
+      setState(() {
+        _loading = true;
+        _page = 1;
+        _selectedThreadIds.clear();
+      });
+    } else {
+      if (_loadingMore || !_hasMore) return;
+      setState(() => _loadingMore = true);
+    }
+
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       if (!mounted) return;
+      final q = _searchController.text.trim().toLowerCase();
+      final demo = DemoFixtures.feedCards
+          .map(
+            (c) => HistoryItem(
+              threadId: c.threadId,
+              subject: c.subject,
+              forumName: c.forumName,
+              author: c.author,
+              lastFloor: c.readProgress?.lastFloor ?? 1,
+              unreadReplies: c.readProgress?.unreadReplies ?? 0,
+              visitedAt: c.latestPostAt,
+              hasUpdates: (c.readProgress?.unreadReplies ?? 0) > 0,
+            ),
+          )
+          .where((item) {
+            if (_filter == 'updated' && !item.hasUpdates) return false;
+            if (q.isNotEmpty && !item.subject.toLowerCase().contains(q)) {
+              return false;
+            }
+            return true;
+          })
+          .toList(growable: false);
       setState(() {
-        _items = DemoFixtures.feedCards
-            .map(
-              (c) => HistoryItem(
-                threadId: c.threadId,
-                subject: c.subject,
-                forumName: c.forumName,
-                author: c.author,
-                lastFloor: c.readProgress?.lastFloor ?? 1,
-                unreadReplies: c.readProgress?.unreadReplies ?? 0,
-                visitedAt: c.latestPostAt,
-                hasUpdates: (c.readProgress?.unreadReplies ?? 0) > 0,
-              ),
-            )
-            .toList(growable: false);
+        _items = demo;
+        _total = demo.length;
+        _hasMore = false;
         _loading = false;
+        _loadingMore = false;
       });
       return;
     }
 
     if (!session.isAuthenticated) {
-      setState(() => _loading = false);
+      setState(() {
+        _loading = false;
+        _loadingMore = false;
+      });
+      return;
+    }
+
+    final targetPage = reset ? 1 : (_page + 1);
+    try {
+      final resp = await ref.read(fuckUestcClientProvider).fetchHistoryParity(
+            filter: _filter,
+            sort: _sort,
+            query: _searchController.text.trim().isEmpty
+                ? null
+                : _searchController.text.trim(),
+            page: targetPage,
+          );
+      if (!mounted) return;
+      setState(() {
+        _page = resp.page;
+        _total = resp.total;
+        _hasMore = resp.hasMore;
+        _items = reset ? resp.items : <HistoryItem>[..._items, ...resp.items];
+        _loading = false;
+        _loadingMore = false;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
+    }
+  }
+
+  Future<void> _markReadSingle(HistoryItem item) async {
+    final prev = _items;
+    setState(() {
+      _items = _items
+          .map(
+            (e) => e.threadId == item.threadId
+                ? e.copyWith(unreadReplies: 0, hasUpdates: false)
+                : e,
+          )
+          .toList(growable: false);
+    });
+    if (ref.read(authSessionProvider).isDemoMode) {
+      ref.read(xToastProvider.notifier).show('已标记为已读');
+      return;
+    }
+    try {
+      await ref.read(fuckUestcClientProvider).bulkUpdateHistory(
+            action: 'dismiss',
+            threadIds: <int>[item.threadId],
+          );
+      ref
+          .read(xToastProvider.notifier)
+          .show('已标记为已读', kind: XToastKind.success);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _items = prev);
+        ref
+            .read(xToastProvider.notifier)
+            .show('标记已读失败', kind: XToastKind.error);
+      }
+    }
+  }
+
+  Future<void> _removeHistoryItems(List<int> threadIds) async {
+    if (threadIds.isEmpty) return;
+    final idSet = threadIds.toSet();
+    final prev = _items;
+    setState(() {
+      _items = _items
+          .where((e) => !idSet.contains(e.threadId))
+          .toList(growable: false);
+      _selectedThreadIds.removeAll(idSet);
+      _batchMode = false;
+    });
+
+    if (ref.read(authSessionProvider).isDemoMode) {
+      ref.read(xToastProvider.notifier).show(
+            '已删除 ${threadIds.length} 条阅读历史',
+            actionLabel: '撤销',
+            onAction: () {
+              if (mounted) setState(() => _items = prev);
+            },
+          );
       return;
     }
 
     try {
-      final resp = await ref
+      final snapshots = await ref
           .read(fuckUestcClientProvider)
-          .fetchHistory(filter: _filter);
+          .bulkUpdateHistory(action: 'remove', threadIds: threadIds);
+      if (!mounted) return;
+      ref.read(xToastProvider.notifier).show(
+            '已删除 ${threadIds.length} 条阅读历史',
+            actionLabel: snapshots.isNotEmpty ? '撤销' : null,
+            onAction: snapshots.isEmpty
+                ? null
+                : () async {
+                    try {
+                      await ref
+                          .read(fuckUestcClientProvider)
+                          .restoreHistoryEntries(snapshots);
+                      if (mounted) {
+                        unawaited(_load(reset: true));
+                        ref.read(xToastProvider.notifier).show(
+                              '已恢复阅读历史',
+                              kind: XToastKind.success,
+                            );
+                      }
+                    } catch (_) {
+                      ref.read(xToastProvider.notifier).show(
+                            '撤销恢复失败',
+                            kind: XToastKind.error,
+                          );
+                    }
+                  },
+          );
+    } catch (_) {
+      if (mounted) {
+        setState(() => _items = prev);
+        ref
+            .read(xToastProvider.notifier)
+            .show('删除阅读历史失败', kind: XToastKind.error);
+      }
+    }
+  }
+
+  Future<void> _dismissSelectedOrAll({required bool all}) async {
+    final ids = all ? const <int>[] : _selectedThreadIds.toList(growable: false);
+    if (!all && ids.isEmpty) return;
+
+    if (ref.read(authSessionProvider).isDemoMode) {
+      setState(() {
+        _items = _items
+            .map(
+              (e) => (all || _selectedThreadIds.contains(e.threadId))
+                  ? e.copyWith(unreadReplies: 0, hasUpdates: false)
+                  : e,
+            )
+            .toList(growable: false);
+        _selectedThreadIds.clear();
+        _batchMode = false;
+      });
+      ref.read(xToastProvider.notifier).show('已标记为已读', kind: XToastKind.success);
+      return;
+    }
+
+    try {
+      await ref.read(fuckUestcClientProvider).bulkUpdateHistory(
+            action: all ? 'dismiss_all' : 'dismiss',
+            threadIds: ids,
+          );
       if (!mounted) return;
       setState(() {
-        _items = resp.items;
-        _loading = false;
+        _selectedThreadIds.clear();
+        _batchMode = false;
       });
+      await _load(reset: true);
+      ref
+          .read(xToastProvider.notifier)
+          .show('已更新已读状态', kind: XToastKind.success);
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      ref.read(xToastProvider.notifier).show('标已读失败', kind: XToastKind.error);
+    }
+  }
+
+  Future<void> _clearAllHistory() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('清空全部阅读历史？'),
+        content: const Text('将清空账号下所有阅读记录与续读进度，此操作不可撤销。'),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const Key('confirm_clear_history_btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('确认清空'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    if (ref.read(authSessionProvider).isDemoMode) {
+      setState(() {
+        _items = const <HistoryItem>[];
+        _total = 0;
+        _hasMore = false;
+        _selectedThreadIds.clear();
+        _batchMode = false;
+      });
+      ref.read(xToastProvider.notifier).show(
+            '已清空全部阅读历史',
+            kind: XToastKind.success,
+          );
+      return;
+    }
+
+    try {
+      await ref.read(fuckUestcClientProvider).clearAllHistory();
+      if (!mounted) return;
+      setState(() {
+        _items = const <HistoryItem>[];
+        _total = 0;
+        _hasMore = false;
+        _selectedThreadIds.clear();
+        _batchMode = false;
+      });
+      ref.read(xToastProvider.notifier).show(
+            '已清空全部阅读历史',
+            kind: XToastKind.success,
+          );
+    } on FuckUestcApiException catch (err) {
+      ref.read(xToastProvider.notifier).show(
+            err.message,
+            kind: XToastKind.error,
+          );
+    } catch (_) {
+      ref.read(xToastProvider.notifier).show(
+            '清空阅读历史失败',
+            kind: XToastKind.error,
+          );
     }
   }
 
@@ -522,32 +1720,128 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
       if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
-        unawaited(_load());
+        unawaited(_load(reset: true));
       }
     });
+
     return Column(
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          child: Column(
             children: <Widget>[
-              for (final entry in const <(String, String)>[
-                ('all', '全部历史'),
-                ('updated', '有新回复'),
-                ('unread', '未读完'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text(entry.$2),
-                    selected: _filter == entry.$1,
-                    visualDensity: VisualDensity.compact,
-                    onSelected: (_) {
-                      setState(() => _filter = entry.$1);
-                      unawaited(_load());
-                    },
+              Row(
+                children: <Widget>[
+                  Expanded(
+                    child: TextField(
+                      controller: _searchController,
+                      onSubmitted: (_) => _load(reset: true),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        hintText: '搜索阅读历史…',
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 6),
+                  IconButton(
+                    tooltip: _batchMode ? '退出批量管理' : '批量管理',
+                    onPressed: () {
+                      setState(() {
+                        _batchMode = !_batchMode;
+                        _selectedThreadIds.clear();
+                      });
+                    },
+                    icon: Icon(
+                      _batchMode
+                          ? Icons.close_rounded
+                          : Icons.checklist_rounded,
+                      color: _batchMode ? palette.accent : palette.inkSecondary,
+                    ),
+                  ),
+                  IconButton(
+                    key: const Key('clear_all_history_btn'),
+                    tooltip: '清空全部历史',
+                    onPressed: _items.isEmpty ? null : _clearAllHistory,
+                    icon: Icon(
+                      Icons.delete_sweep_outlined,
+                      color: _items.isEmpty
+                          ? palette.inkTertiary
+                          : palette.statusError,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: <Widget>[
+                  for (final entry in _filterOptions)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ChoiceChip(
+                        label: Text(entry.$2),
+                        selected: _filter == entry.$1,
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) {
+                          if (_filter == entry.$1) return;
+                          setState(() => _filter = entry.$1);
+                          unawaited(_load(reset: true));
+                        },
+                      ),
+                    ),
+                  const Spacer(),
+                  PopupMenuButton<String>(
+                    tooltip: '排序方式',
+                    onSelected: (value) {
+                      if (_sort == value) return;
+                      setState(() => _sort = value);
+                      unawaited(_load(reset: true));
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      for (final opt in _sortOptions)
+                        CheckedPopupMenuItem<String>(
+                          value: opt.$1,
+                          checked: _sort == opt.$1,
+                          child: Text(opt.$2),
+                        ),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.surfaceElevated,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(color: palette.divider),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Icon(
+                            Icons.sort_rounded,
+                            size: 15,
+                            color: palette.inkSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            _sortLabel,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.inkPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -563,93 +1857,195 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                       ),
                     )
                   : RefreshIndicator(
-                      onRefresh: _load,
+                      onRefresh: () => _load(reset: true),
                       child: ListView.builder(
-                        itemCount: _items.length,
+                        controller: _scrollController,
+                        itemCount:
+                            _items.length + (_loadingMore || _hasMore ? 1 : 0),
                         itemBuilder: (context, index) {
+                          if (index >= _items.length) {
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: Center(
+                                child: _loadingMore
+                                    ? const SizedBox(
+                                        width: 20,
+                                        height: 20,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : TextButton(
+                                        onPressed: () => _load(reset: false),
+                                        child: Text('加载更多（共 $_total 条）'),
+                                      ),
+                              ),
+                            );
+                          }
                           final item = _items[index];
+                          final selected =
+                              _selectedThreadIds.contains(item.threadId);
                           return XHoverSurface(
-                            onTap: () => context.push(
-                              '/thread/${item.threadId}?floor=${item.lastFloor}',
-                            ),
+                            onTap: () {
+                              if (_batchMode) {
+                                setState(() {
+                                  if (selected) {
+                                    _selectedThreadIds.remove(item.threadId);
+                                  } else {
+                                    _selectedThreadIds.add(item.threadId);
+                                  }
+                                });
+                                return;
+                              }
+                              unawaited(
+                                context.push(
+                                  '/thread/${item.threadId}?floor=${item.lastFloor}',
+                                ),
+                              );
+                            },
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 16,
                                 vertical: 12,
                               ),
                               decoration: BoxDecoration(
+                                color: selected
+                                    ? palette.accentSoft.withValues(alpha: 0.35)
+                                    : null,
                                 border: Border(
                                   bottom: BorderSide(color: palette.divider),
                                 ),
                               ),
-                              child: Column(
+                              child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: <Widget>[
-                                  Row(
-                                    children: <Widget>[
-                                      Text(
-                                        item.forumName,
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: palette.inkSecondary,
-                                        ),
+                                  if (_batchMode)
+                                    Padding(
+                                      padding: const EdgeInsets.only(
+                                        right: 10,
+                                        top: 2,
                                       ),
-                                      const Spacer(),
-                                      Text(
-                                        formatRelativeTime(item.visitedAt),
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: palette.inkSecondary,
-                                          fontFeatures: XTheme.tabularFigures,
-                                        ),
+                                      child: Icon(
+                                        selected
+                                            ? Icons.check_circle_rounded
+                                            : Icons
+                                                .radio_button_unchecked_rounded,
+                                        size: 20,
+                                        color: selected
+                                            ? palette.accent
+                                            : palette.inkTertiary,
                                       ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4),
-                                  Text(
-                                    item.subject,
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w600,
-                                      color: palette.inkPrimary,
                                     ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Row(
-                                    children: <Widget>[
-                                      Text(
-                                        '上次读到 #${item.lastFloor}楼',
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          color: palette.inkSecondary,
-                                          fontFeatures: XTheme.tabularFigures,
-                                        ),
-                                      ),
-                                      if (item.unreadReplies > 0) ...<Widget>[
-                                        const SizedBox(width: 8),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 7,
-                                            vertical: 2,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: palette.accentSoft,
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            '+${item.unreadReplies} 新回复',
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: palette.accent,
-                                              fontFeatures:
-                                                  XTheme.tabularFigures,
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Row(
+                                          children: <Widget>[
+                                            Text(
+                                              item.forumName,
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: palette.inkSecondary,
+                                              ),
                                             ),
+                                            const Spacer(),
+                                            Text(
+                                              formatRelativeTime(
+                                                item.visitedAt,
+                                              ),
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                color: palette.inkSecondary,
+                                                fontFeatures:
+                                                    XTheme.tabularFigures,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          item.subject,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w600,
+                                            color: palette.inkPrimary,
                                           ),
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Row(
+                                          children: <Widget>[
+                                            Text(
+                                              '上次读到 #${item.lastFloor}楼',
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                color: palette.inkSecondary,
+                                                fontFeatures:
+                                                    XTheme.tabularFigures,
+                                              ),
+                                            ),
+                                            if (item.unreadReplies > 0) ...<Widget>[
+                                              const SizedBox(width: 8),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 7,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: palette.accentSoft,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    999,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '+${item.unreadReplies} 新回复',
+                                                  style: TextStyle(
+                                                    fontSize: 11.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: palette.accent,
+                                                    fontFeatures:
+                                                        XTheme.tabularFigures,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                            const Spacer(),
+                                            if (!_batchMode) ...<Widget>[
+                                              if (item.unreadReplies > 0)
+                                                IconButton(
+                                                  tooltip: '标为已读',
+                                                  visualDensity:
+                                                      VisualDensity.compact,
+                                                  onPressed: () =>
+                                                      _markReadSingle(item),
+                                                  icon: Icon(
+                                                    Icons.done_all_rounded,
+                                                    size: 18,
+                                                    color: palette.accent,
+                                                  ),
+                                                ),
+                                              IconButton(
+                                                tooltip: '删除此条历史',
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onPressed: () =>
+                                                    _removeHistoryItems(
+                                                  <int>[item.threadId],
+                                                ),
+                                                icon: Icon(
+                                                  Icons.delete_outline_rounded,
+                                                  size: 18,
+                                                  color: palette.inkSecondary,
+                                                ),
+                                              ),
+                                            ],
+                                          ],
                                         ),
                                       ],
-                                    ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -659,6 +2055,67 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                       ),
                     ),
         ),
+        if (_batchMode)
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: palette.surfaceElevated,
+              border: Border(top: BorderSide(color: palette.divider)),
+            ),
+            child: SafeArea(
+              top: false,
+              child: Row(
+                children: <Widget>[
+                  TextButton(
+                    onPressed: () {
+                      setState(() {
+                        if (_selectedThreadIds.length == _items.length) {
+                          _selectedThreadIds.clear();
+                        } else {
+                          _selectedThreadIds.addAll(
+                            _items.map((e) => e.threadId),
+                          );
+                        }
+                      });
+                    },
+                    child: Text(
+                      _selectedThreadIds.length == _items.length ? '全不选' : '全选',
+                    ),
+                  ),
+                  Text(
+                    '已选 ${_selectedThreadIds.length}',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.inkSecondary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => _dismissSelectedOrAll(all: true),
+                    child: const Text('全部标已读'),
+                  ),
+                  TextButton(
+                    onPressed: _selectedThreadIds.isEmpty
+                        ? null
+                        : () => _dismissSelectedOrAll(all: false),
+                    child: const Text('标已读'),
+                  ),
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: palette.statusError,
+                    ),
+                    onPressed: _selectedThreadIds.isEmpty
+                        ? null
+                        : () => _removeHistoryItems(
+                              _selectedThreadIds.toList(growable: false),
+                            ),
+                    child: const Text('删除'),
+                  ),
+                ],
+              ),
+            ),
+          ),
       ],
     );
   }

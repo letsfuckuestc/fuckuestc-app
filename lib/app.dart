@@ -1,6 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
@@ -13,6 +17,7 @@ import 'features/forums/forums_screen.dart';
 import 'features/hepan_connect/hepan_connect_screen.dart';
 import 'features/profile/author_screen.dart';
 import 'features/profile/profile_screen.dart';
+import 'features/settings/changelog_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/thread/thread_screen.dart';
 import 'shared/state/app_state.dart';
@@ -29,159 +34,325 @@ const List<String> _kShellBranchRoutes = <String>[
   '/settings',
 ];
 
-/// Builds the application's [GoRouter] with X stateful shell routes and
-/// direct deep-link routes (`/thread/:tid`, `/author/:uid`, `/login`,
-/// `/hepan-connect`, `/settings`).
-GoRouter buildAppRouter({String initialLocation = '/'}) {
+/// Returns `true` when [uri] is an OAuth 2.0 PKCE callback deep link
+/// (`com.fuckuestc.app://oauth/callback?...` or `/oauth/callback` or `/callback`).
+bool isOAuthCallbackLocation(Uri uri) {
+  if (uri.scheme.toLowerCase() == 'com.fuckuestc.app' &&
+      uri.host.toLowerCase() == 'oauth') {
+    return true;
+  }
+  final path = uri.path.toLowerCase();
+  if ((path == '/oauth/callback' || path == '/callback') &&
+      (uri.queryParameters.containsKey('code') ||
+          uri.queryParameters.containsKey('error') ||
+          uri.queryParameters.containsKey('state'))) {
+    return true;
+  }
+  return false;
+}
+
+/// Route transition tailored per platform:
+/// - Android / iOS: native [CupertinoPage] enabling interactive edge
+///   right-swipe back gesture (`CupertinoPageTransitionsBuilder`).
+/// - Desktop: crisp `200ms kEaseOut` subtle center-column horizontal glide
+///   (`Offset(0.04, 0) -> zero`) + fade so the persistent outer shell never
+///   jumps; degrades to fade-only under reduced motion.
+Page<void> _xRoutePage({
+  required GoRouterState state,
+  required Widget child,
+}) {
+  if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+    return CupertinoPage<void>(
+      key: state.pageKey,
+      child: child,
+    );
+  }
+  return CustomTransitionPage<void>(
+    key: state.pageKey,
+    transitionDuration: const Duration(milliseconds: 200),
+    reverseTransitionDuration: const Duration(milliseconds: 180),
+    child: child,
+    transitionsBuilder: (context, animation, secondaryAnimation, pageChild) {
+      if (kReducedMotionGate(context)) {
+        return FadeTransition(opacity: animation, child: pageChild);
+      }
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: kEaseOut,
+        reverseCurve: kEaseOut,
+      );
+      return FadeTransition(
+        opacity: Tween<double>(begin: 0.0, end: 1.0).animate(curved),
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0.04, 0),
+            end: Offset.zero,
+          ).animate(curved),
+          child: pageChild,
+        ),
+      );
+    },
+  );
+}
+
+int _branchIndexForPath(String path) {
+  if (path.startsWith('/explore')) return 1;
+  if (path.startsWith('/forums')) return 2;
+  if (path.startsWith('/bookmarks')) return 3;
+  if (path.startsWith('/profile') || path.startsWith('/author')) return 4;
+  if (path.startsWith('/settings') ||
+      path.startsWith('/hepan-connect') ||
+      path.startsWith('/changelog')) {
+    return 5;
+  }
+  return 0;
+}
+
+bool _isDetailPath(String path) {
+  return path.startsWith('/thread/') ||
+      path.startsWith('/author/') ||
+      path.startsWith('/hepan-connect') ||
+      path.startsWith('/changelog');
+}
+
+/// Builds the application's [GoRouter] with a persistent outer [ShellRoute]
+/// hosting [XAdaptiveShell] so Desktop's left nav and right sidebar NEVER
+/// unmount or jump when navigating into `/thread/:tid`, `/author/:uid`, or
+/// `/hepan-connect` — only the center column transitions smoothly!
+GoRouter buildAppRouter({
+  String initialLocation = '/',
+  void Function(Uri callbackUri)? onOAuthCallbackUri,
+}) {
   final rootNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'root_nav');
+  final shellNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'shell_nav');
 
   return GoRouter(
     navigatorKey: rootNavigatorKey,
     initialLocation: initialLocation,
-    routes: <RouteBase>[
-      StatefulShellRoute.indexedStack(
-        builder: (context, state, navigationShell) {
-          return XAdaptiveShell(
-            selectedBranchIndex: navigationShell.currentIndex,
-            onSelectBranch: (index) {
-              navigationShell.goBranch(
-                index,
-                initialLocation: index == navigationShell.currentIndex,
-              );
-            },
-            body: navigationShell,
-          );
-        },
-        branches: <StatefulShellBranch>[
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/',
-                builder: (context, state) => const FeedScreen(),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/explore',
-                builder: (context, state) => ExploreScreen(
-                  initialQuery: state.uri.queryParameters['q'],
+    redirect: (context, state) {
+      if (isOAuthCallbackLocation(state.uri)) {
+        onOAuthCallbackUri?.call(state.uri);
+        return '/login';
+      }
+      return null;
+    },
+    errorBuilder: (context, state) {
+      if (isOAuthCallbackLocation(state.uri)) {
+        onOAuthCallbackUri?.call(state.uri);
+        return const LoginScreen();
+      }
+      final palette = context.xPalette;
+      return Scaffold(
+        backgroundColor: palette.surface,
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Icon(
+                  Icons.explore_off_outlined,
+                  size: 42,
+                  color: palette.inkSecondary,
                 ),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/forums',
-                builder: (context, state) => ForumsScreen(
-                  initialForumId: int.tryParse(
-                    state.uri.queryParameters['fid'] ?? '',
+                const SizedBox(height: 12),
+                Text(
+                  '页面未找到',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: palette.inkPrimary,
                   ),
                 ),
-              ),
-            ],
-          ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/bookmarks',
-                builder: (context, state) => BookmarksScreen(
-                  initialTab: state.uri.queryParameters['tab'] ?? 'bookmarks',
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: () => context.go('/'),
+                  child: const Text('返回首页'),
                 ),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+    routes: <RouteBase>[
+      ShellRoute(
+        navigatorKey: shellNavigatorKey,
+        builder: (context, state, child) {
+          final path = state.uri.path;
+          return XAdaptiveShell(
+            selectedBranchIndex: _branchIndexForPath(path),
+            isDetailRoute: _isDetailPath(path),
+            onSelectBranch: (idx) {
+              if (idx >= 0 && idx < _kShellBranchRoutes.length) {
+                context.go(_kShellBranchRoutes[idx]);
+              }
+            },
+            body: child,
+          );
+        },
+        routes: <RouteBase>[
+          StatefulShellRoute.indexedStack(
+            parentNavigatorKey: shellNavigatorKey,
+            builder: (context, state, navigationShell) => navigationShell,
+            branches: <StatefulShellBranch>[
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/',
+                    builder: (context, state) => const FeedScreen(),
+                  ),
+                ],
+              ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/explore',
+                    builder: (context, state) => ExploreScreen(
+                      initialQuery: state.uri.queryParameters['q'],
+                    ),
+                  ),
+                ],
+              ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/forums',
+                    builder: (context, state) => ForumsScreen(
+                      initialForumId: int.tryParse(
+                        state.uri.queryParameters['fid'] ?? '',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/bookmarks',
+                    builder: (context, state) => BookmarksScreen(
+                      initialTab:
+                          state.uri.queryParameters['tab'] ?? 'bookmarks',
+                    ),
+                  ),
+                ],
+              ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/profile',
+                    builder: (context, state) => const ProfileScreen(),
+                  ),
+                ],
+              ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/settings',
+                    builder: (context, state) => const SettingsScreen(),
+                  ),
+                ],
               ),
             ],
           ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/profile',
-                builder: (context, state) => const ProfileScreen(),
-              ),
-            ],
+
+          // Conversation Thread route: transitions ONLY inside the center
+          // column of the persistent XAdaptiveShell (zero full-page jump!).
+          GoRoute(
+            path: '/thread/:tid',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) {
+              final tid = int.tryParse(state.pathParameters['tid'] ?? '') ?? 0;
+              final page =
+                  int.tryParse(state.uri.queryParameters['page'] ?? '') ?? 1;
+              final floor =
+                  int.tryParse(state.uri.queryParameters['floor'] ?? '');
+              final pid = state.uri.queryParameters['pid'];
+              return _xRoutePage(
+                state: state,
+                child: ThreadScreen(
+                  threadId: tid,
+                  initialPage: page,
+                  targetFloor: floor,
+                  highlightPid: pid,
+                ),
+              );
+            },
           ),
-          StatefulShellBranch(
-            routes: <RouteBase>[
-              GoRoute(
-                path: '/settings',
-                builder: (context, state) => const SettingsScreen(),
-              ),
-            ],
+
+          // Public Author Profile route
+          GoRoute(
+            path: '/author/:uid',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) {
+              final uid = int.tryParse(state.pathParameters['uid'] ?? '') ?? 0;
+              return _xRoutePage(
+                state: state,
+                child: AuthorScreen(uid: uid),
+              );
+            },
+          ),
+
+          // Direct Hepan Connect route
+          GoRoute(
+            path: '/hepan-connect',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) => _xRoutePage(
+              state: state,
+              child: const HepanConnectScreen(),
+            ),
+          ),
+
+          // Public Changelog route (stays inside persistent ShellRoute)
+          GoRoute(
+            path: '/changelog',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) => _xRoutePage(
+              state: state,
+              child: const ChangelogScreen(),
+            ),
           ),
         ],
       ),
 
-      // Conversation Thread route: preserves Desktop 3-column shell while giving
-      // Mobile full height for the borderless sticky bottom reply bar.
+      // Defense-in-depth OAuth callback route (full-screen, outside shell)
       GoRoute(
-        path: '/thread/:tid',
+        path: '/oauth/callback',
         parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) {
-          final tid = int.tryParse(state.pathParameters['tid'] ?? '') ?? 0;
-          final page =
-              int.tryParse(state.uri.queryParameters['page'] ?? '') ?? 1;
-          final floor = int.tryParse(state.uri.queryParameters['floor'] ?? '');
-          final pid = state.uri.queryParameters['pid'];
-          return XAdaptiveShell(
-            selectedBranchIndex: 0,
-            isDetailRoute: true,
-            onSelectBranch: (idx) => context.go(_kShellBranchRoutes[idx]),
-            body: ThreadScreen(
-              threadId: tid,
-              initialPage: page,
-              targetFloor: floor,
-              highlightPid: pid,
-            ),
-          );
-        },
-      ),
-
-      // Public Author Profile route
-      GoRoute(
-        path: '/author/:uid',
-        parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) {
-          final uid = int.tryParse(state.pathParameters['uid'] ?? '') ?? 0;
-          return XAdaptiveShell(
-            selectedBranchIndex: 4,
-            isDetailRoute: true,
-            onSelectBranch: (idx) => context.go(_kShellBranchRoutes[idx]),
-            body: AuthorScreen(uid: uid),
-          );
-        },
-      ),
-
-      // Direct Hepan Connect route
-      GoRoute(
-        path: '/hepan-connect',
-        parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) => XAdaptiveShell(
-          selectedBranchIndex: 5,
-          isDetailRoute: true,
-          onSelectBranch: (idx) => context.go(_kShellBranchRoutes[idx]),
-          body: const HepanConnectScreen(),
+        pageBuilder: (context, state) => _xRoutePage(
+          state: state,
+          child: const LoginScreen(),
         ),
       ),
 
-      // Clean standalone X-styled OAuth Login gate
+      // Clean standalone X-styled OAuth Login gate (full-screen, outside shell)
       GoRoute(
         path: '/login',
         parentNavigatorKey: rootNavigatorKey,
-        builder: (context, state) => const LoginScreen(),
+        pageBuilder: (context, state) => _xRoutePage(
+          state: state,
+          child: const LoginScreen(),
+        ),
       ),
     ],
   );
 }
 
 final appRouterProvider = Provider<GoRouter>((ref) {
-  final router = buildAppRouter();
+  final router = buildAppRouter(
+    onOAuthCallbackUri: (uri) {
+      unawaited(
+        ref.read(authSessionProvider.notifier).completeOAuthCallbackUri(uri),
+      );
+    },
+  );
   ref.onDispose(router.dispose);
   return router;
 });
 
-/// Root FuckUESTC application wired with live X 3-mode theme + 6 accents,
-/// [GoRouter], silent startup update check, and interruptible [XToastOverlay].
+/// Root Qingshuihepan application wired with live X 3-mode theme + 6 accents,
+/// [GoRouter], global Android OAuth deep-link listener, silent startup update
+/// check, and interruptible [XToastOverlay].
 class FuckUestcApp extends ConsumerStatefulWidget {
   const FuckUestcApp({
     super.key,
@@ -200,12 +371,21 @@ class FuckUestcApp extends ConsumerStatefulWidget {
 }
 
 class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
+  static const MethodChannel _oauthLinksChannel =
+      MethodChannel('com.fuckuestc.app/oauth_links');
+
   Timer? _startupUpdateTimer;
   bool _promptedUpdate = false;
+
+  bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
   @override
   void initState() {
     super.initState();
+    if (_isAndroid) {
+      _oauthLinksChannel.setMethodCallHandler(_handleOAuthChannelCall);
+      unawaited(_drainInitialAndroidOAuthUri());
+    }
     if (widget.enableAutoUpdateCheck) {
       _startupUpdateTimer = Timer(
         const Duration(milliseconds: 1800),
@@ -216,8 +396,48 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
 
   @override
   void dispose() {
+    if (_isAndroid) {
+      _oauthLinksChannel.setMethodCallHandler(null);
+    }
     _startupUpdateTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _drainInitialAndroidOAuthUri() async {
+    try {
+      final raw = await _oauthLinksChannel.invokeMethod<String>('getInitialUri');
+      if (raw != null && raw.trim().isNotEmpty) {
+        await _processAndroidOAuthCallback(raw.trim());
+      }
+    } on MissingPluginException {
+      // Headless tests / non-Android embedder.
+    } catch (_) {
+      // Non-fatal startup check.
+    }
+  }
+
+  Future<dynamic> _handleOAuthChannelCall(MethodCall call) async {
+    if (call.method == 'onCallbackUri' && call.arguments is String) {
+      await _processAndroidOAuthCallback((call.arguments as String).trim());
+    }
+  }
+
+  Future<void> _processAndroidOAuthCallback(String rawUri) async {
+    final uri = Uri.tryParse(rawUri);
+    if (uri == null) return;
+    final ok = await ref
+        .read(authSessionProvider.notifier)
+        .completeOAuthCallbackUri(uri);
+    if (!mounted) return;
+    if (ok) {
+      ref.read(xToastProvider.notifier).show(
+            '登录清水河畔成功',
+            kind: XToastKind.success,
+          );
+      final GoRouter router =
+          widget.routerOverride ?? ref.read(appRouterProvider);
+      router.go('/');
+    }
   }
 
   Future<void> _runSilentUpdateCheck() async {
@@ -238,16 +458,28 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
   Widget build(BuildContext context) {
     final mode = ref.watch(xThemeModeProvider);
     final accent = ref.watch(xAccentColorProvider);
-    final router = widget.routerOverride ?? ref.watch(appRouterProvider);
+    final readingPrefs = ref.watch(readingPreferencesProvider);
+    final GoRouter router =
+        widget.routerOverride ?? ref.watch(appRouterProvider);
 
     return MaterialApp.router(
-      title: 'FuckUESTC',
+      title: '清水河畔',
       debugShowCheckedModeBanner: false,
       theme: XTheme.build(mode, accent: accent),
       routerConfig: router,
       builder: (context, child) {
-        return XToastOverlay(
+        final content = XToastOverlay(
           child: child ?? const SizedBox.shrink(),
+        );
+        if ((readingPrefs.fontScale - 1.0).abs() <= 0.001) {
+          return content;
+        }
+        final mq = MediaQuery.of(context);
+        return MediaQuery(
+          data: mq.copyWith(
+            textScaler: TextScaler.linear(readingPrefs.fontScale),
+          ),
+          child: content,
         );
       },
     );

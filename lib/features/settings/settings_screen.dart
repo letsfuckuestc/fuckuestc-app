@@ -6,18 +6,24 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/core.dart';
+import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
+import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_display_dialog.dart';
 import '../../shared/widgets/x_toast.dart';
 import '../../shared/widgets/x_update_dialog.dart';
+import 'preferences_sections.dart';
 
-/// Settings screen featuring:
-/// 1. X Display section (Light `#FFFFFF` / Dim `#15202B` / Lights Out `#000000`
-///    + 6 X accent colors live preview!)
-/// 2. Dual-account & Hepan direct status shortcuts
-/// 3. Split Proxy Router (independent Client 1 FuckUESTC vs Client 2 Direct Hepan)
-/// 4. Offline reaction sync queue status & cache clearing
-/// 5. About section
+/// Full Web-parity Settings screen featuring:
+/// 1. X Display (Light / Dim / Lights Out + 6 Accents)
+/// 2. Reading Preferences (font scale, card density, posts/page)
+/// 3. Dual-account & Cloud Hepan Binding shortcuts
+/// 4. Persistent Disk Media/Avatar Cache stats & purge + offline sync queue
+/// 5. Content Filters (7-bit `hide_mask`) & Style Guardrails (5-bit `guard_mask`)
+/// 6. Feed Switches, Topics / 10-D Styles, & Ranking Presets / Core Knobs / Profile
+/// 7. Forum & Author Mute/Follow Moderation
+/// 8. Dual-channel Split Proxy Router
+/// 9. Auto Update & Changelog (`/changelog`)
 class SettingsScreen extends ConsumerStatefulWidget {
   const SettingsScreen({super.key});
 
@@ -32,10 +38,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int _pendingSyncCount = 0;
   String? _proxyError;
 
+  // Remote synced preferences state
+  bool _prefsLoading = false;
+  bool _prefsBusy = false;
+  bool _showCoreRankingKnobs = false;
+  UserPreferencesState _userPrefs = const UserPreferencesState();
+  ForumModerationPreferences _forumPrefs = const ForumModerationPreferences();
+  AuthorPreferencesState _authorPrefs = const AuthorPreferencesState();
+
   @override
   void initState() {
     super.initState();
     unawaited(_refreshPendingCount());
+    unawaited(_loadRemotePreferences());
   }
 
   @override
@@ -50,6 +65,143 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         await ref.read(localStoreProvider).listPendingReactionSyncs();
     if (mounted) {
       setState(() => _pendingSyncCount = pending.length);
+    }
+  }
+
+  Future<void> _loadRemotePreferences() async {
+    final session = ref.read(authSessionProvider);
+    if (!session.isAuthenticated) return;
+    if (mounted) setState(() => _prefsLoading = true);
+    try {
+      final client = ref.read(fuckUestcClientProvider);
+      final results = await Future.wait<dynamic>(<Future<dynamic>>[
+        client.fetchUserPreferencesState().then<UserPreferencesState?>(
+              (v) => v,
+              onError: (_, __) => null,
+            ),
+        client
+            .fetchForumModerationPreferences()
+            .then<ForumModerationPreferences?>(
+              (v) => v,
+              onError: (_, __) => null,
+            ),
+        client.fetchAuthorPreferencesState().then<AuthorPreferencesState?>(
+              (v) => v,
+              onError: (_, __) => null,
+            ),
+      ]);
+      if (!mounted) return;
+      setState(() {
+        if (results[0] is UserPreferencesState) {
+          _userPrefs = results[0] as UserPreferencesState;
+        }
+        if (results[1] is ForumModerationPreferences) {
+          _forumPrefs = results[1] as ForumModerationPreferences;
+        }
+        if (results[2] is AuthorPreferencesState) {
+          _authorPrefs = results[2] as AuthorPreferencesState;
+        }
+        _prefsLoading = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _prefsLoading = false);
+    }
+  }
+
+  Future<void> _updateTagMask(int nextMask) async {
+    final prev = _userPrefs.hideMask;
+    setState(() => _userPrefs = _userPrefs.copyWith(hideMask: nextMask));
+    if (!ref.read(authSessionProvider).isAuthenticated) return;
+    try {
+      final saved =
+          await ref.read(fuckUestcClientProvider).updateTagHideMask(nextMask);
+      if (mounted) {
+        setState(() => _userPrefs = _userPrefs.copyWith(hideMask: saved));
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() => _userPrefs = _userPrefs.copyWith(hideMask: prev));
+        ref
+            .read(xToastProvider.notifier)
+            .show('保存标签过滤偏好失败', kind: XToastKind.error);
+      }
+    }
+  }
+
+  Future<void> _updateGuardMask(int nextMask) async {
+    final prev = _userPrefs.styleGuardMask;
+    setState(
+      () => _userPrefs = _userPrefs.copyWith(styleGuardMask: nextMask),
+    );
+    if (!ref.read(authSessionProvider).isAuthenticated) return;
+    try {
+      final saved = await ref
+          .read(fuckUestcClientProvider)
+          .updateStyleGuardMask(nextMask);
+      if (mounted) {
+        setState(
+          () => _userPrefs = _userPrefs.copyWith(styleGuardMask: saved),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _userPrefs = _userPrefs.copyWith(styleGuardMask: prev),
+        );
+        ref
+            .read(xToastProvider.notifier)
+            .show('保存内容护栏失败', kind: XToastKind.error);
+      }
+    }
+  }
+
+  Future<void> _applyRankingUpdate({
+    String? preset,
+    Map<String, dynamic>? overrides,
+    bool reset = false,
+    bool resetImplicitOnly = false,
+    String? scope,
+    String? toastMessage,
+  }) async {
+    if (!ref.read(authSessionProvider).isAuthenticated) {
+      ref.read(xToastProvider.notifier).show(
+            '请先登录正式账号以同步推荐偏好',
+            kind: XToastKind.warning,
+          );
+      return;
+    }
+    setState(() => _prefsBusy = true);
+    try {
+      await ref.read(fuckUestcClientProvider).updateRankingPreferences(
+            preset: preset,
+            overrides: overrides,
+            reset: reset,
+            resetImplicitOnly: resetImplicitOnly,
+            scope: scope,
+          );
+      await _loadRemotePreferences();
+      if (mounted && toastMessage != null) {
+        ref.read(xToastProvider.notifier).show(
+              toastMessage,
+              kind: XToastKind.success,
+            );
+      }
+    } on FuckUestcApiException catch (err) {
+      if (mounted) {
+        ref.read(xToastProvider.notifier).show(
+              err.message,
+              kind: XToastKind.error,
+            );
+      }
+    } catch (_) {
+      if (mounted) {
+        ref.read(xToastProvider.notifier).show(
+              '更新推荐算法偏好失败',
+              kind: XToastKind.error,
+            );
+      }
+    } finally {
+      if (mounted) setState(() => _prefsBusy = false);
     }
   }
 
@@ -83,12 +235,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final session = ref.watch(authSessionProvider);
     final proxy = ref.watch(dualProxyConfigProvider);
     final updateState = ref.watch(appUpdateProvider);
+    final forumsAsync = ref.watch(forumsDirectoryProvider);
+
+    ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
+      if (prev?.isAuthenticated != next.isAuthenticated &&
+          next.isAuthenticated) {
+        unawaited(_loadRemotePreferences());
+      }
+    });
 
     if (!_syncedControllers) {
       _c1ProxyUrlController.text = proxy.fuckuestc.customUrl;
       _c2ProxyUrlController.text = proxy.hepanDirect.customUrl;
       _syncedControllers = true;
     }
+
+    final forumNamesById = <int, String>{
+      for (final f in forumsAsync.valueOrNull ?? const <ForumItem>[])
+        f.forumId: f.forumName,
+    };
 
     return Scaffold(
       backgroundColor: palette.surface,
@@ -99,7 +264,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: Text('设置'),
           ),
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
             sliver: SliverList.list(
               children: <Widget>[
                 // Section 1: X Display (Light / Dim / Lights Out + 6 Accents)
@@ -114,10 +279,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: palette.divider, height: 1),
                 const SizedBox(height: 20),
 
-                // Section 2: Accounts & Hepan Direct
+                // Section 2: Local Reading Preferences
                 const _SectionHeader(
-                  title: '账号与河畔直连',
-                  subtitle: 'FuckUESTC 归档会话与清水河畔本机直连会话相互隔离',
+                  title: '阅读偏好',
+                  subtitle: '字体大小倍率、列表卡片密度与帖子每页楼层数（本机持久保存）',
+                ),
+                const SizedBox(height: 10),
+                const ReadingPreferencesCard(),
+
+                const SizedBox(height: 24),
+                Divider(color: palette.divider, height: 1),
+                const SizedBox(height: 20),
+
+                // Section 3: Accounts & Cloud Hepan Binding
+                const _SectionHeader(
+                  title: '账号与河畔云端绑定',
+                  subtitle: '归档账号、云端河畔密码绑定与本机直连会话分离管理',
                 ),
                 const SizedBox(height: 10),
                 Container(
@@ -135,15 +312,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ),
                         title: Text(
                           session.isAuthenticated
-                              ? 'FuckUESTC：@${session.bootstrap?.user.username ?? '已登录'}'
+                              ? '归档账号：@${session.bootstrap?.user.username ?? '已登录'}'
                               : (session.isDemoMode
-                                  ? 'FuckUESTC：离线演示模式'
-                                  : 'FuckUESTC：未登录'),
+                                  ? '归档账号：离线演示模式'
+                                  : '归档账号：未登录'),
                         ),
                         subtitle: const Text('OAuth 2.0 PKCE / Device Code'),
                         trailing: TextButton(
                           onPressed: () async {
                             if (session.isAuthenticated) {
+                              clearFailedImageUrlCache();
                               await ref
                                   .read(authSessionProvider.notifier)
                                   .signOutFuckuestc();
@@ -159,16 +337,28 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ListTile(
                         leading: Icon(
                           Icons.cable_rounded,
-                          color: session.hepanSession != null
+                          color: session.hepanSession != null ||
+                                  session.bbsBinding?.savedPasswordEnabled ==
+                                      true
                               ? palette.statusConnected
-                              : palette.inkSecondary,
+                              : (session.hasServerHepanFallback
+                                  ? palette.accent
+                                  : palette.inkSecondary),
                         ),
                         title: Text(
-                          session.hepanSession != null
-                              ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
-                              : '清水河畔直连：未连接',
+                          session.bbsBinding != null
+                              ? '云端河畔绑定：@${session.bbsBinding!.bbsUsername}'
+                              : (session.hepanSession != null
+                                  ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
+                                  : '清水河畔：未绑定 / 未直连'),
                         ),
-                        subtitle: const Text('本机 IP 直发赞 / 踩 / 回复'),
+                        subtitle: Text(
+                          session.bbsBinding?.savedPasswordEnabled == true
+                              ? '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登'
+                              : (session.hepanSession != null
+                                  ? '本机 IP 直发赞 / 踩 / 回复'
+                                  : '前往管理云端河畔绑定或本机直连会话'),
+                        ),
                         trailing: TextButton(
                           onPressed: () => context.push('/hepan-connect'),
                           child: const Text('管理'),
@@ -182,14 +372,160 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: palette.divider, height: 1),
                 const SizedBox(height: 20),
 
-                // Section 3: Split Proxy Router (FuckUESTC vs Direct Hepan)
+                // Section 4: Persistent Disk Media Cache & Offline Sync
+                const _SectionHeader(
+                  title: '缓存与离线同步',
+                  subtitle: '查看真实持久化磁盘缓存占用、一键清零图片/头像缓存与冲刷离线队列',
+                ),
+                const SizedBox(height: 10),
+                const MediaCacheStatsCard(),
+                const SizedBox(height: 10),
+                Container(
+                  decoration: BoxDecoration(
+                    color: palette.surfaceElevated,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: palette.divider),
+                  ),
+                  child: Column(
+                    children: <Widget>[
+                      ListTile(
+                        leading: const Icon(Icons.sync_outlined),
+                        title: const Text('待同步赞踩记账'),
+                        subtitle: Text(
+                          '当前队列：$_pendingSyncCount 条',
+                          style: const TextStyle(
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            final summary = await ref
+                                .read(reactionSyncWorkerProvider)
+                                .drainOnce();
+                            await _refreshPendingCount();
+                            ref.read(xToastProvider.notifier).show(
+                                  '同步完成：成功 ${summary.synced} 条，剩余 ${summary.deferred} 条',
+                                );
+                          },
+                          child: const Text('立即同步'),
+                        ),
+                      ),
+                      Divider(color: palette.divider, height: 1),
+                      ListTile(
+                        leading: const Icon(Icons.cleaning_services_outlined),
+                        title: const Text('清除列表与帖子快照缓存'),
+                        subtitle: const Text('仅清理离线列表缓存，不影响登录态与主题'),
+                        trailing: TextButton(
+                          onPressed: () async {
+                            clearFailedImageUrlCache();
+                            await ref.read(localStoreProvider).clearCaches();
+                            ref
+                                .read(hepanDirectClientProvider)
+                                .clearLiveCache();
+                            ref.read(xToastProvider.notifier).show(
+                                  '已清除本地列表缓存',
+                                  kind: XToastKind.success,
+                                );
+                          },
+                          child: const Text('清除'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+                Divider(color: palette.divider, height: 1),
+                const SizedBox(height: 20),
+
+                // Section 5: Content Filters (7-bit hide_mask) & Guardrails (5-bit guard_mask)
+                _SectionHeader(
+                  title: '内容过滤与护栏',
+                  subtitle: _prefsLoading
+                      ? '正在从云端同步账号过滤偏好…'
+                      : '多标签隐藏（7 项）与内容安全护栏（5 项），全端实时同步',
+                ),
+                const SizedBox(height: 10),
+                _buildTagAndGuardSection(palette),
+
+                const SizedBox(height: 24),
+                Divider(color: palette.divider, height: 1),
+                const SizedBox(height: 20),
+
+                // Section 6: Topics / Styles / Ranking Algorithm / Implicit Profile
+                const _SectionHeader(
+                  title: '话题、画风与推荐算法偏好',
+                  subtitle: '自定义关注/屏蔽话题、10 维内容画风与「为我推荐」排序参数',
+                ),
+                const SizedBox(height: 10),
+                _buildInterestsAndRankingSection(context, palette),
+
+                const SizedBox(height: 24),
+                Divider(color: palette.divider, height: 1),
+                const SizedBox(height: 20),
+
+                // Section 7: Forum & Author Mute / Follow Management
+                const _SectionHeader(
+                  title: '版面与作者屏蔽 / 关注管理',
+                  subtitle: '集中查看并一键解除已屏蔽的版面与作者',
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  decoration: BoxDecoration(
+                    color: palette.surfaceElevated,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: palette.divider),
+                  ),
+                  child: ListTile(
+                    leading: Icon(
+                      Icons.shield_outlined,
+                      color: palette.accent,
+                    ),
+                    title: const Text('管理屏蔽与关注清单'),
+                    subtitle: Text(
+                      '已屏蔽版面 ${_forumPrefs.muted.length} · '
+                      '收藏版面 ${_forumPrefs.favorites.length} · '
+                      '关注作者 ${_authorPrefs.followed.length} · '
+                      '屏蔽作者 ${_authorPrefs.muted.length}',
+                      style: const TextStyle(
+                        fontFeatures: XTheme.tabularFigures,
+                      ),
+                    ),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      if (!session.isAuthenticated) {
+                        ref.read(xToastProvider.notifier).show(
+                              '请先登录正式账号以管理版面与作者偏好',
+                              kind: XToastKind.warning,
+                            );
+                        return;
+                      }
+                      unawaited(
+                        showForumAuthorModerationSheet(
+                          context,
+                          ref: ref,
+                          initialForumPrefs: _forumPrefs,
+                          initialAuthorPrefs: _authorPrefs,
+                          forumNamesById: forumNamesById,
+                          onChanged: () => unawaited(_loadRemotePreferences()),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+                Divider(color: palette.divider, height: 1),
+                const SizedBox(height: 20),
+
+                // Section 8: Split Proxy Router (Archive vs Direct Hepan)
                 const _SectionHeader(
                   title: '双通道独立代理路由',
-                  subtitle: '互不干扰：可让 FuckUESTC 走代理、同时让河畔直连走校园网/本机直连',
+                  subtitle: '互不干扰：可让归档服务走代理、同时让河畔直连走校园网/本机直连',
                 ),
                 const SizedBox(height: 12),
                 _ProxyEndpointCard(
-                  title: 'Client 1 · FuckUESTC 归档与检索',
+                  title: 'Client 1 · 清水河畔归档与检索',
                   hostHint: config.bbsOrigin,
                   config: proxy.fuckuestc,
                   urlController: _c1ProxyUrlController,
@@ -238,73 +574,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                 const SizedBox(height: 24),
                 Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 4: Cache & Offline Sync Queue
-                const _SectionHeader(
-                  title: '缓存与离线同步',
-                  subtitle: '清理本地时间线/帖子缓存或手动冲刷离线赞踩记账队列',
-                ),
-                const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: palette.surfaceElevated,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.divider),
-                  ),
-                  child: Column(
-                    children: <Widget>[
-                      ListTile(
-                        leading: const Icon(Icons.sync_outlined),
-                        title: const Text('待同步赞踩记账'),
-                        subtitle: Text(
-                          '当前队列：$_pendingSyncCount 条',
-                          style: const TextStyle(
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                        ),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            final summary = await ref
-                                .read(reactionSyncWorkerProvider)
-                                .drainOnce();
-                            await _refreshPendingCount();
-                            ref.read(xToastProvider.notifier).show(
-                                  '同步完成：成功 ${summary.synced} 条，剩余 ${summary.deferred} 条',
-                                );
-                          },
-                          child: const Text('立即同步'),
-                        ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.cleaning_services_outlined),
-                        title: const Text('清除本地缓存'),
-                        subtitle: const Text('不会清除登录态与主题偏好'),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            await ref.read(localStoreProvider).clearCaches();
-                            ref.read(hepanDirectClientProvider).clearLiveCache();
-                            ref.read(xToastProvider.notifier).show(
-                                  '已清除本地缓存',
-                                  kind: XToastKind.success,
-                                );
-                          },
-                          child: const Text('清除'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
                 const SizedBox(height: 16),
 
-                // Section 5: About & In-App Auto Update
+                // Section 9: About, Changelog & In-App Auto Update
                 const _SectionHeader(
                   title: '版本与更新',
-                  subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与安装升级',
+                  subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与更新日志',
                 ),
                 const SizedBox(height: 10),
                 Container(
@@ -407,6 +682,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                       Divider(color: palette.divider, height: 1),
                       ListTile(
+                        key: const Key('settings_changelog_tile'),
+                        leading: const Icon(Icons.history_edu_outlined),
+                        title: const Text('更新日志'),
+                        subtitle: const Text('查看全站与客户端功能更新记录'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => context.push('/changelog'),
+                      ),
+                      Divider(color: palette.divider, height: 1),
+                      ListTile(
                         leading: const Icon(Icons.open_in_new_rounded),
                         title: const Text('发布记录与离线安装包'),
                         subtitle: Text(config.githubRepo),
@@ -437,6 +721,626 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildTagAndGuardSection(XPalette palette) {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(
+                '标签过滤（勾选即隐藏）',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: palette.inkPrimary,
+                ),
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () =>
+                    unawaited(_updateTagMask(_userPrefs.defaultHideMask)),
+                child: const Text('默认净流'),
+              ),
+              TextButton(
+                onPressed: () => unawaited(_updateTagMask(0)),
+                child: const Text('全部显示'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final spec in kTagFilterSpecs)
+                FilterChip(
+                  label: Text(spec.label),
+                  selected: (_userPrefs.hideMask & spec.bit) != 0,
+                  visualDensity: VisualDensity.compact,
+                  onSelected: (hidden) {
+                    final next = hidden
+                        ? (_userPrefs.hideMask | spec.bit)
+                        : (_userPrefs.hideMask & ~spec.bit);
+                    unawaited(_updateTagMask(next));
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Divider(color: palette.divider, height: 1),
+          const SizedBox(height: 12),
+          Row(
+            children: <Widget>[
+              Text(
+                '内容护栏（5 项）',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                  color: palette.inkPrimary,
+                ),
+              ),
+              const Spacer(),
+              if (_userPrefs.styleGuardMask != 0)
+                TextButton(
+                  onPressed: () => unawaited(_updateGuardMask(0)),
+                  child: const Text('关闭全部'),
+                ),
+            ],
+          ),
+          for (final guard in kStyleGuardSpecs)
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: Text(
+                guard.label,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              subtitle: Text(
+                guard.description,
+                style: TextStyle(fontSize: 12, color: palette.inkSecondary),
+              ),
+              value: (_userPrefs.styleGuardMask & guard.bit) != 0,
+              onChanged: (enabled) {
+                final next = enabled
+                    ? (_userPrefs.styleGuardMask | guard.bit)
+                    : (_userPrefs.styleGuardMask & ~guard.bit);
+                unawaited(_updateGuardMask(next));
+              },
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInterestsAndRankingSection(
+    BuildContext context,
+    XPalette palette,
+  ) {
+    final profile = _userPrefs.implicitProfile;
+    final betaWeight = _userPrefs.rankingDouble('beta_weight', 0.5);
+    final styleWeight = _userPrefs.rankingDouble('style_weight', 1.0);
+    final exploreRatio = _userPrefs.rankingDouble('explore_ratio', 0.15);
+    final qualityBoost = _userPrefs.rankingDouble('quality_boost_weight', 0.0);
+    final enableImplicit = _userPrefs.rankingBool(
+      'enable_implicit_learning',
+    );
+    final hideRead = _userPrefs.rankingBool(
+      'hide_read_in_recommended',
+    );
+    final skipDemotion = _userPrefs.rankingBool(
+      'enable_skip_demotion',
+    );
+    final autoExpand = _userPrefs.rankingBool(
+      'auto_expand_exhausted',
+    );
+
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: palette.surfaceElevated,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: palette.divider),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          // Topic & Style quick launchers
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    if (!ref.read(authSessionProvider).isAuthenticated) {
+                      ref.read(xToastProvider.notifier).show(
+                            '请先登录正式账号以设置话题偏好',
+                            kind: XToastKind.warning,
+                          );
+                      return;
+                    }
+                    unawaited(
+                      showTopicsPreferencesSheet(
+                        context,
+                        initialTopics: _userPrefs.topics,
+                        onUpdate: (topic, state) async {
+                          try {
+                            final updated = await ref
+                                .read(fuckUestcClientProvider)
+                                .updateTopicPreference(
+                                  topic: topic,
+                                  state: state,
+                                );
+                            if (mounted) {
+                              setState(
+                                () => _userPrefs =
+                                    _userPrefs.copyWith(topics: updated),
+                              );
+                            }
+                            return updated;
+                          } catch (_) {
+                            ref.read(xToastProvider.notifier).show(
+                                  '保存话题偏好失败',
+                                  kind: XToastKind.error,
+                                );
+                            return null;
+                          }
+                        },
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.tag_rounded, size: 16),
+                  label: Text('话题偏好 (${_userPrefs.topics.length})'),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: OutlinedButton.icon(
+                  onPressed: () {
+                    if (!ref.read(authSessionProvider).isAuthenticated) {
+                      ref.read(xToastProvider.notifier).show(
+                            '请先登录正式账号以设置画风偏好',
+                            kind: XToastKind.warning,
+                          );
+                      return;
+                    }
+                    unawaited(
+                      showStylesPreferencesSheet(
+                        context,
+                        initialStyles: _userPrefs.styles,
+                        onUpdate: (style, state) async {
+                          try {
+                            final updated = await ref
+                                .read(fuckUestcClientProvider)
+                                .updateStylePreference(
+                                  style: style,
+                                  state: state,
+                                );
+                            if (mounted) {
+                              setState(
+                                () => _userPrefs =
+                                    _userPrefs.copyWith(styles: updated),
+                              );
+                            }
+                            return updated;
+                          } catch (_) {
+                            ref.read(xToastProvider.notifier).show(
+                                  '保存画风偏好失败',
+                                  kind: XToastKind.error,
+                                );
+                            return null;
+                          }
+                        },
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.auto_awesome_outlined, size: 16),
+                  label: Text('10 维画风 (${_userPrefs.styles.length})'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Divider(color: palette.divider, height: 1),
+          const SizedBox(height: 12),
+
+          // Feed basics
+          Text(
+            '信息流基础开关',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: palette.inkPrimary,
+            ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('推荐与精选默认隐藏已读'),
+            value: hideRead,
+            onChanged: _prefsBusy
+                ? null
+                : (v) => unawaited(
+                      _applyRankingUpdate(
+                        overrides: <String, dynamic>{
+                          'hide_read_in_recommended': v,
+                        },
+                        scope: 'feed',
+                      ),
+                    ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('视口划过自动降权'),
+            value: skipDemotion,
+            onChanged: _prefsBusy
+                ? null
+                : (v) => unawaited(
+                      _applyRankingUpdate(
+                        overrides: <String, dynamic>{
+                          'enable_skip_demotion': v,
+                        },
+                        scope: 'feed',
+                      ),
+                    ),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('刷完近期未读后自动扩窗'),
+            value: autoExpand,
+            onChanged: _prefsBusy
+                ? null
+                : (v) => unawaited(
+                      _applyRankingUpdate(
+                        overrides: <String, dynamic>{
+                          'auto_expand_exhausted': v,
+                        },
+                        scope: 'feed',
+                      ),
+                    ),
+          ),
+
+          const SizedBox(height: 8),
+          Divider(color: palette.divider, height: 1),
+          const SizedBox(height: 12),
+
+          // Ranking Presets
+          Text(
+            '推荐算法模式预设',
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w700,
+              color: palette.inkPrimary,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final preset in _userPrefs.rankingPresets)
+                ActionChip(
+                  label: Text(preset.label),
+                  tooltip: preset.summary,
+                  onPressed: _prefsBusy
+                      ? null
+                      : () => unawaited(
+                            _applyRankingUpdate(
+                              preset: preset.slug,
+                              toastMessage: '已切换推荐模式：${preset.label}',
+                            ),
+                          ),
+                ),
+            ],
+          ),
+
+          // Expandable Core Knobs
+          const SizedBox(height: 8),
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => setState(
+              () => _showCoreRankingKnobs = !_showCoreRankingKnobs,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    '核心排序参数调优',
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: palette.accent,
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(
+                    _showCoreRankingKnobs
+                        ? Icons.expand_less_rounded
+                        : Icons.expand_more_rounded,
+                    color: palette.accent,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (_showCoreRankingKnobs) ...<Widget>[
+            _RankingSliderRow(
+              label: '话题兴趣权重',
+              value: betaWeight,
+              min: 0.0,
+              max: 2.0,
+              divisions: 20,
+              valueLabel: betaWeight.toStringAsFixed(1),
+              onChangeEnd: (v) => unawaited(
+                _applyRankingUpdate(
+                  overrides: <String, dynamic>{
+                    'beta_weight': double.parse(v.toStringAsFixed(2)),
+                  },
+                  scope: 'ranking',
+                ),
+              ),
+            ),
+            _RankingSliderRow(
+              label: '内容调性权重',
+              value: styleWeight,
+              min: 0.0,
+              max: 2.5,
+              divisions: 25,
+              valueLabel: styleWeight.toStringAsFixed(1),
+              onChangeEnd: (v) => unawaited(
+                _applyRankingUpdate(
+                  overrides: <String, dynamic>{
+                    'style_weight': double.parse(v.toStringAsFixed(2)),
+                  },
+                  scope: 'ranking',
+                ),
+              ),
+            ),
+            _RankingSliderRow(
+              label: '破茧探索比例',
+              value: exploreRatio,
+              min: 0.0,
+              max: 0.50,
+              divisions: 10,
+              valueLabel: '${(exploreRatio * 100).round()}%',
+              onChangeEnd: (v) => unawaited(
+                _applyRankingUpdate(
+                  overrides: <String, dynamic>{
+                    'explore_ratio': double.parse(v.toStringAsFixed(2)),
+                  },
+                  scope: 'ranking',
+                ),
+              ),
+            ),
+            _RankingSliderRow(
+              label: '干货质量偏好',
+              value: qualityBoost,
+              min: -0.5,
+              max: 1.0,
+              divisions: 15,
+              valueLabel: qualityBoost.toStringAsFixed(1),
+              onChangeEnd: (v) => unawaited(
+                _applyRankingUpdate(
+                  overrides: <String, dynamic>{
+                    'quality_boost_weight': double.parse(v.toStringAsFixed(2)),
+                  },
+                  scope: 'ranking',
+                ),
+              ),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              title: const Text('根据阅读历史自动学习'),
+              value: enableImplicit,
+              onChanged: _prefsBusy
+                  ? null
+                  : (v) => unawaited(
+                        _applyRankingUpdate(
+                          overrides: <String, dynamic>{
+                            'enable_implicit_learning': v,
+                          },
+                          scope: 'ranking',
+                        ),
+                      ),
+            ),
+          ],
+
+          // Implicit Interest Profile Summary
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: palette.surface,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: palette.divider),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '当前隐式兴趣画像概要',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w700,
+                    color: palette.inkPrimary,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  profile.enabled
+                      ? '累计有效兴趣权重：${profile.totalClicks.toStringAsFixed(1)}'
+                      : '已关闭自动隐式学习（仅使用显式偏好）',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: palette.inkSecondary,
+                    fontFeatures: XTheme.tabularFigures,
+                  ),
+                ),
+                if (profile.topTopics.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final e in profile.topTopics.entries.take(5))
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${topicLabelForKey(e.key)} ${e.value.toStringAsFixed(2)}×',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: palette.accent,
+                              fontFeatures: XTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+                if (profile.topStyles.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: 6),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: <Widget>[
+                      for (final e in profile.topStyles.entries.take(4))
+                        Text(
+                          '${styleLabelForSlug(e.key)} ${e.value >= 0 ? '+' : ''}${e.value.toStringAsFixed(2)}',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              OutlinedButton(
+                onPressed: _prefsBusy
+                    ? null
+                    : () => unawaited(
+                          _applyRankingUpdate(
+                            resetImplicitOnly: true,
+                            toastMessage: '已重置隐式阅读画像',
+                          ),
+                        ),
+                child: const Text('重置隐式画像'),
+              ),
+              OutlinedButton(
+                onPressed: _prefsBusy
+                    ? null
+                    : () => unawaited(
+                          _applyRankingUpdate(
+                            reset: true,
+                            scope: 'ranking',
+                            toastMessage: '已恢复默认推荐参数',
+                          ),
+                        ),
+                child: const Text('恢复默认参数'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RankingSliderRow extends StatefulWidget {
+  const _RankingSliderRow({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.divisions,
+    required this.valueLabel,
+    required this.onChangeEnd,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int divisions;
+  final String valueLabel;
+  final ValueChanged<double> onChangeEnd;
+
+  @override
+  State<_RankingSliderRow> createState() => _RankingSliderRowState();
+}
+
+class _RankingSliderRowState extends State<_RankingSliderRow> {
+  double? _dragging;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final shown = (_dragging ?? widget.value).clamp(widget.min, widget.max);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Text(
+              widget.label,
+              style: TextStyle(fontSize: 13, color: palette.inkPrimary),
+            ),
+            const Spacer(),
+            Text(
+              _dragging != null ? shown.toStringAsFixed(2) : widget.valueLabel,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: palette.accent,
+                fontFeatures: XTheme.tabularFigures,
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: shown,
+          min: widget.min,
+          max: widget.max,
+          divisions: widget.divisions,
+          onChanged: (v) => setState(() => _dragging = v),
+          onChangeEnd: (v) {
+            setState(() => _dragging = null);
+            widget.onChangeEnd(v);
+          },
+        ),
+      ],
     );
   }
 }

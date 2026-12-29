@@ -125,9 +125,18 @@ abstract final class XTheme {
       canvasColor: palette.surface,
       cardColor: palette.surfaceElevated,
       dividerColor: palette.divider,
-      splashFactory: InkSparkle.splashFactory,
+      splashFactory: InkRipple.splashFactory,
       highlightColor: palette.surfaceHover.withValues(alpha: 0.55),
       hoverColor: palette.surfaceHover,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: <TargetPlatform, PageTransitionsBuilder>{
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.linux: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.windows: FadeUpwardsPageTransitionsBuilder(),
+          TargetPlatform.macOS: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       textTheme: textTheme,
       iconTheme: IconThemeData(
         color: palette.inkSecondary,
@@ -228,6 +237,19 @@ abstract final class XTheme {
         unselectedLabelColor: palette.inkSecondary,
         indicatorColor: palette.accent,
         indicatorSize: TabBarIndicatorSize.label,
+        indicator: UnderlineTabIndicator(
+          borderRadius: const BorderRadius.all(Radius.circular(2)),
+          borderSide: BorderSide(color: palette.accent, width: 3),
+        ),
+        overlayColor: WidgetStateProperty.resolveWith<Color?>((states) {
+          if (states.contains(WidgetState.pressed)) {
+            return palette.accent.withValues(alpha: 0.10);
+          }
+          if (states.contains(WidgetState.hovered)) {
+            return palette.surfaceHover;
+          }
+          return null;
+        }),
         dividerColor: palette.divider,
         labelStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
         unselectedLabelStyle:

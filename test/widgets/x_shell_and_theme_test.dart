@@ -5,6 +5,7 @@ import 'package:fuckuestc_app/app.dart';
 import 'package:fuckuestc_app/core/core.dart';
 import 'package:fuckuestc_app/shared/state/app_state.dart';
 import 'package:fuckuestc_app/shared/widgets/x_adaptive_shell.dart';
+import 'package:fuckuestc_app/shared/widgets/x_brand_icon.dart';
 
 ProviderScope _buildTestScope({
   required Widget child,
@@ -49,8 +50,9 @@ void main() {
       container.read(authSessionProvider.notifier).enterDemoMode();
       await tester.pumpAndSettle();
 
-      // Left 260px nav items
-      expect(find.text('FuckUESTC'), findsOneWidget);
+      // Left nav items & official brand icon
+      expect(find.byType(XBrandIcon), findsOneWidget);
+      expect(find.text('清水河畔'), findsOneWidget);
       expect(find.text('首页'), findsOneWidget);
       expect(find.text('探索'), findsOneWidget);
       expect(find.text('版面'), findsOneWidget);
@@ -65,11 +67,43 @@ void main() {
       expect(find.text('最新'), findsOneWidget);
       expect(find.text('精华'), findsOneWidget);
 
-      // Right 350px sidebar cards
+      // Right desktop sidebar cards
       expect(find.text('河畔直连状态'), findsOneWidget);
       expect(find.text('今日热榜'), findsOneWidget);
 
+      // Rapidly switch feed tabs (must NEVER freeze mid-transition!)
+      for (final tab in const <String>['精华', '关注', '最新', '为你推荐']) {
+        await tester.tap(find.text(tab));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+      await tester.pumpAndSettle();
+
       // Zero RenderFlex overflow errors
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'OAuth custom-scheme callback URI never hits Page Not Found in GoRouter',
+        (tester) async {
+      Uri? capturedUri;
+      final router = buildAppRouter(
+        initialLocation:
+            'com.fuckuestc.app://oauth/callback?code=mcp_code_demo&state=st_123',
+        onOAuthCallbackUri: (uri) => capturedUri = uri,
+      );
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        _buildTestScope(
+          child: FuckUestcApp(routerOverride: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Page Not Found'), findsNothing);
+      expect(find.text('登录清水河畔'), findsOneWidget);
+      expect(capturedUri?.queryParameters['code'], 'mcp_code_demo');
+      expect(capturedUri?.queryParameters['state'], 'st_123');
       expect(tester.takeException(), isNull);
     });
 

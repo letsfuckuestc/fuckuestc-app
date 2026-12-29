@@ -1,5 +1,5 @@
 name: fuckuestc_app
-description: "FuckUESTC native cross-platform client (Android / Linux / Windows)"
+description: "清水河畔原生跨平台客户端（Android / Linux / Windows）"
 publish_to: 'none'
 version: 0.1.0+1
 
@@ -17,6 +17,8 @@ dependencies:
   crypto: ^3.0.6
   flutter_secure_storage: ^9.2.2
   cached_network_image: ^3.4.1
+  flutter_cache_manager: ^3.4.1
+  file: ^7.0.1
   url_launcher: ^6.3.1
   webview_flutter: ^4.10.0
   path_provider: ^2.1.5
@@ -31,3 +33,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/brand_icon.png

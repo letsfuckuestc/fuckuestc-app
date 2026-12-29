@@ -1,11 +1,11 @@
 [Desktop Entry]
-Name=FuckUESTC
-GenericName=Qingshuihepan Client
-Comment=X-style native cross-platform client for bbs.fuckuestc.com and Qingshuihepan
+Name=清水河畔
+GenericName=清水河畔客户端
+Comment=清水河畔原生跨平台客户端（支持直连原站与归档检索）
 Exec=fuckuestc_app %u
 Icon=fuckuestc-app
 Terminal=false
 Type=Application
 Categories=Network;Chat;
-Keywords=UESTC;Qingshuihepan;BBS;Forum;FuckUESTC;
+Keywords=UESTC;Qingshuihepan;BBS;Forum;清水河畔;
 StartupWMClass=com.fuckuestc.app

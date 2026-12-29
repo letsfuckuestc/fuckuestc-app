@@ -36,7 +36,7 @@ class OAuthException implements Exception {
 /// is required.
 class OAuthRefreshExpiredException extends OAuthException {
   const OAuthRefreshExpiredException([
-    String message = '登录会话已过期，请重新登录 FuckUESTC 账号。',
+    String message = '登录会话已过期，请重新登录清水河畔账号。',
   ]) : super('OAUTH_REFRESH_EXPIRED', message);
 }
 
@@ -281,8 +281,8 @@ class OAuthService {
         req.response.headers.set('Cache-Control', 'no-store');
         req.response.write(
           hasError
-              ? '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>授权未完成</h2><p>请返回 FuckUESTC 客户端查看详情。</p></body></html>'
-              : '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>登录授权成功</h2><p>已登录 FuckUESTC 客户端，现在可以关闭此浏览器标签页。</p></body></html>',
+              ? '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>授权未完成</h2><p>请返回清水河畔客户端查看详情。</p></body></html>'
+              : '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>登录授权成功</h2><p>已登录清水河畔客户端，现在可以关闭此浏览器标签页。</p></body></html>',
         );
         await req.response.close();
         if (!callbackCompleter.isCompleted) {

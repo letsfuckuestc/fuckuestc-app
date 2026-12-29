@@ -1,6 +1,8 @@
 import 'package:meta/meta.dart';
 
-/// Parsed BBCode + Markdown AST document ready for native Flutter `RichText`
+import '../utils/thread_jump_parser.dart';
+
+/// Parsed BBCode + Markdown AST document ready for native Flutter `Text.rich`
 /// rendering without WebView overhead.
 @immutable
 class BbDocument {
@@ -37,6 +39,12 @@ sealed class BbInlineNode {
   String toPlainText();
 }
 
+/// Column text alignment for [BbTableNode].
+enum BbTableAlign { left, center, right }
+
+/// Media block category for [BbMediaNode].
+enum BbMediaKind { audio, video, media }
+
 @immutable
 class BbParagraphNode extends BbBlockNode {
   const BbParagraphNode(this.children);
@@ -58,9 +66,26 @@ class BbHeadingNode extends BbBlockNode {
 
 @immutable
 class BbQuoteNode extends BbBlockNode {
-  const BbQuoteNode({required this.children, this.header});
+  const BbQuoteNode({
+    required this.children,
+    this.header,
+    this.author,
+    this.targetFloor,
+    this.targetPid,
+    this.targetThreadId,
+  });
+
   final List<BbBlockNode> children;
   final String? header;
+  final String? author;
+  final int? targetFloor;
+  final String? targetPid;
+  final int? targetThreadId;
+
+  bool get hasJumpTarget =>
+      (targetPid != null && targetPid!.isNotEmpty) ||
+      (targetFloor != null && targetFloor! > 0) ||
+      (targetThreadId != null && targetThreadId! > 0);
 
   @override
   String toPlainText() {
@@ -96,6 +121,97 @@ class BbListNode extends BbBlockNode {
       out.add('$prefix${items[i].map((e) => e.toPlainText()).join()}');
     }
     return out.join('\n');
+  }
+}
+
+/// BBCode `[table][tr][td]` or GFM Markdown pipe table.
+@immutable
+class BbTableNode extends BbBlockNode {
+  const BbTableNode({
+    this.headers = const <List<BbInlineNode>>[],
+    required this.rows,
+    this.alignments = const <BbTableAlign>[],
+  });
+
+  final List<List<BbInlineNode>> headers;
+  final List<List<List<BbInlineNode>>> rows;
+  final List<BbTableAlign> alignments;
+
+  int get columnCount {
+    var maxCols = headers.length;
+    for (final row in rows) {
+      if (row.length > maxCols) maxCols = row.length;
+    }
+    return maxCols;
+  }
+
+  @override
+  String toPlainText() {
+    final lines = <String>[];
+    if (headers.isNotEmpty) {
+      lines.add(
+        headers.map((c) => c.map((n) => n.toPlainText()).join().trim()).join(' | '),
+      );
+    }
+    for (final row in rows) {
+      lines.add(
+        row.map((c) => c.map((n) => n.toPlainText()).join().trim()).join(' | '),
+      );
+    }
+    return lines.join('\n');
+  }
+}
+
+/// Collapsible `[spoiler]` / `[collapse]` / `[hide]` card.
+@immutable
+class BbSpoilerNode extends BbBlockNode {
+  const BbSpoilerNode({
+    required this.children,
+    this.title,
+    this.kind = 'spoiler',
+  });
+
+  final List<BbBlockNode> children;
+  final String? title;
+  final String kind;
+
+  @override
+  String toPlainText() {
+    final heading = (title != null && title!.trim().isNotEmpty)
+        ? title!.trim()
+        : (kind == 'hide' ? '隐藏内容' : '折叠内容');
+    final body = children
+        .map((c) => c.toPlainText())
+        .where((s) => s.trim().isNotEmpty)
+        .join('\n');
+    return body.isEmpty ? '[$heading]' : '[$heading]\n$body';
+  }
+}
+
+/// Embedded `[audio]` / `[video]` / `[media]` card.
+@immutable
+class BbMediaNode extends BbBlockNode {
+  const BbMediaNode({
+    required this.kind,
+    required this.url,
+    this.title,
+  });
+
+  final BbMediaKind kind;
+  final String url;
+  final String? title;
+
+  @override
+  String toPlainText() {
+    final prefix = switch (kind) {
+      BbMediaKind.audio => '音频',
+      BbMediaKind.video => '视频',
+      BbMediaKind.media => '媒体',
+    };
+    if (title != null && title!.trim().isNotEmpty) {
+      return '[$prefix: ${title!.trim()}] $url';
+    }
+    return '[$prefix] $url';
   }
 }
 
@@ -219,8 +335,132 @@ class BbExternalImageNode extends BbInlineNode {
   String toPlainText() => '[图片: $url]';
 }
 
+/// Resolved internal App route for a Qingshuihepan / FuckUESTC URL so internal
+/// links NEVER escape back to `bbs.uestc.edu.cn` in an external browser.
+@immutable
+class InternalAppRouteMatch {
+  const InternalAppRouteMatch({
+    required this.route,
+    this.threadJump,
+    this.authorUid,
+    this.authorName,
+    this.forumId,
+  });
+
+  final String route;
+  final ThreadJumpTarget? threadJump;
+  final int? authorUid;
+  final String? authorName;
+  final int? forumId;
+}
+
+/// Intercepts Qingshuihepan (`bbs.uestc.edu.cn`) and archive
+/// (`bbs.fuckuestc.com`) thread, author, and forum URLs into in-app routes.
+InternalAppRouteMatch? parseInternalHepanRoute(String rawUrl) {
+  final trimmed = rawUrl.trim();
+  if (trimmed.isEmpty) return null;
+
+  final threadJump = parseThreadJumpTarget(trimmed);
+  if (threadJump != null) {
+    return InternalAppRouteMatch(
+      route: threadJump.toAppRoute(),
+      threadJump: threadJump,
+    );
+  }
+
+  final normalized =
+      trimmed.startsWith('/') ? 'https://bbs.fuckuestc.com$trimmed' : trimmed;
+  final uri = Uri.tryParse(normalized);
+  if (uri == null) return null;
+  final scheme = uri.scheme.toLowerCase();
+  if (scheme != 'http' && scheme != 'https') return null;
+  final host = uri.host.toLowerCase();
+  if (host != 'bbs.uestc.edu.cn' && host != 'bbs.fuckuestc.com') {
+    return null;
+  }
+
+  final path = uri.path;
+  final lowerPath = path.toLowerCase();
+  final query = uri.queryParameters;
+
+  // Author profile: /author/<uid>, /user/<uid>, /space-uid-<uid>.html,
+  // /home.php?mod=space&uid=<uid>
+  final authorPathMatch =
+      RegExp(r'^/(?:new/)?(?:author|user)/([1-9]\d*)(?:/|$)', caseSensitive: false)
+          .firstMatch(path);
+  if (authorPathMatch != null) {
+    final uid = int.tryParse(authorPathMatch.group(1) ?? '');
+    if (uid != null && uid > 0) {
+      return InternalAppRouteMatch(route: '/author/$uid', authorUid: uid);
+    }
+  }
+  final spaceSeoMatch =
+      RegExp(r'^/space-uid-([1-9]\d*)\.html$', caseSensitive: false)
+          .firstMatch(path);
+  if (spaceSeoMatch != null) {
+    final uid = int.tryParse(spaceSeoMatch.group(1) ?? '');
+    if (uid != null && uid > 0) {
+      return InternalAppRouteMatch(route: '/author/$uid', authorUid: uid);
+    }
+  }
+  if (lowerPath == '/home.php' || lowerPath.endsWith('/home.php')) {
+    final uid = int.tryParse((query['uid'] ?? '').trim());
+    if (uid != null && uid > 0) {
+      return InternalAppRouteMatch(route: '/author/$uid', authorUid: uid);
+    }
+    final uname = (query['username'] ?? '').trim();
+    if (uname.isNotEmpty) {
+      final route = Uri(
+        path: '/explore',
+        queryParameters: <String, String>{'q': '@$uname'},
+      ).toString();
+      return InternalAppRouteMatch(route: route, authorName: uname);
+    }
+  }
+  final authorNamePath =
+      RegExp(r'^/author/([^/?#]+)$', caseSensitive: false).firstMatch(path);
+  if (authorNamePath != null) {
+    final uname = Uri.decodeComponent(authorNamePath.group(1) ?? '').trim();
+    if (uname.isNotEmpty) {
+      final route = Uri(
+        path: '/explore',
+        queryParameters: <String, String>{'q': '@$uname'},
+      ).toString();
+      return InternalAppRouteMatch(route: route, authorName: uname);
+    }
+  }
+
+  // Forum: /forum/<fid>, /forum-<fid>-1.html, /forum.php?mod=forumdisplay&fid=<fid>
+  final forumPathMatch =
+      RegExp(r'^/(?:new/)?forum/([1-9]\d*)(?:/|$)', caseSensitive: false)
+          .firstMatch(path);
+  if (forumPathMatch != null) {
+    final fid = int.tryParse(forumPathMatch.group(1) ?? '');
+    if (fid != null && fid > 0) {
+      return InternalAppRouteMatch(route: '/forums?fid=$fid', forumId: fid);
+    }
+  }
+  final forumSeoMatch =
+      RegExp(r'^/forum-([1-9]\d*)-\d+\.html$', caseSensitive: false)
+          .firstMatch(path);
+  if (forumSeoMatch != null) {
+    final fid = int.tryParse(forumSeoMatch.group(1) ?? '');
+    if (fid != null && fid > 0) {
+      return InternalAppRouteMatch(route: '/forums?fid=$fid', forumId: fid);
+    }
+  }
+  if (lowerPath == '/forum.php' || lowerPath.endsWith('/forum.php')) {
+    final fid = int.tryParse((query['fid'] ?? '').trim());
+    if (fid != null && fid > 0) {
+      return InternalAppRouteMatch(route: '/forums?fid=$fid', forumId: fid);
+    }
+  }
+
+  return null;
+}
+
 /// Pure-Dart AST parser for Discuz BBCode, NewBBS Markdown/emojis/mentions,
-/// and attachments. Ported from `cli/go/internal/bbcode/bbcode.go`.
+/// tables, spoilers, media tags, bare URLs, and attachments.
 abstract final class BbCodeParser {
   static final RegExp _postbgRe = RegExp(
     r'\[postbg\][\s\S]*?\[/postbg\]',
@@ -244,6 +484,27 @@ abstract final class BbCodeParser {
   static final RegExp _orderedListLineRe = RegExp(r'^\d+\.\s+(.+)$');
   static final RegExp _mdQuoteLineRe = RegExp(r'^>\s?(.*)$');
   static final RegExp _mdDividerLineRe = RegExp(r'^(?:---+|\*\*\*+|___+)$');
+  static final RegExp _gfmTableSepRe = RegExp(
+    r'^\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)+\|?$',
+  );
+  static final RegExp _bbTrRe = RegExp(
+    r'\[tr(?:=[^\]]*)?\]([\s\S]*?)\[/tr\]',
+    caseSensitive: false,
+  );
+  static final RegExp _bbCellRe = RegExp(
+    r'\[(t[dh])(?:=[^\]]*)?\]([\s\S]*?)\[/\1\]',
+    caseSensitive: false,
+  );
+  static final RegExp _quoteFindPostUrlRe = RegExp(
+    r'\[url=([^\]]*(?:findpost|viewthread|/thread/)[^\]]*)\]([\s\S]*?)\[/url\]',
+    caseSensitive: false,
+  );
+  static final RegExp _quoteFloorHintRe = RegExp(
+    r'(?:#|第\s*)([1-9]\d*)\s*楼',
+  );
+  static final RegExp _quotePostedByRe = RegExp(
+    r'^([^\s\n@]{1,40})\s+发表于\s+',
+  );
 
   static final RegExp _attachBbRe = RegExp(
     r'^\[attach\]\s*(\d+)\s*\[/attach\]',
@@ -267,6 +528,13 @@ abstract final class BbCodeParser {
     r'^\[([^\]]+)\]\((https?://[^)\s]+)\)',
     caseSensitive: false,
   );
+  static final RegExp _bareUrlRe = RegExp(
+    r'^https?://[^\s<>"\x27\[\u3000-\u303f\uff00-\uffef]+',
+    caseSensitive: false,
+  );
+  static final RegExp _bareMentionRe = RegExp(
+    r'^@([A-Za-z0-9_\-\u4e00-\u9fff]{2,24})(?![A-Za-z0-9_.\-])',
+  );
   static final RegExp _mdBoldRe = RegExp(r'^\*\*([^*\n]+?)\*\*');
   static final RegExp _mdStrikeRe = RegExp(r'^~~([^~\n]+?)~~');
   static final RegExp _mdItalicRe = RegExp(r'^\*([^*\n]+?)\*');
@@ -276,7 +544,7 @@ abstract final class BbCodeParser {
     caseSensitive: false,
   );
   static final RegExp _stripUnknownBbRe = RegExp(
-    r'\[/?(?:align|p|indent|font|backcolor|free|hide|fly|page|float|tr|td|table|sup|sub|media|audio|flash|qq)(?:=[^\]]*)?\]',
+    r'\[/?(?:align|p|indent|font|backcolor|free|fly|page|float|sup|sub|flash|qq)(?:=[^\]]*)?\]',
     caseSensitive: false,
   );
 
@@ -315,8 +583,6 @@ abstract final class BbCodeParser {
   }) {
     if (depth > 8 || input.trim().isEmpty) return const <BbBlockNode>[];
 
-    // 1) Extract top-level fenced code blocks, [code], [quote], [list], [i=s], [hr]
-    // into placeholder tokens so inner lines don't interfere with paragraph splitting.
     final placeholders = <String, BbBlockNode>{};
     var working = input;
 
@@ -326,7 +592,7 @@ abstract final class BbCodeParser {
       return '\n\n$token\n\n';
     }
 
-    // Fenced ```lang\n...\n```
+    // 1) Fenced ```lang\n...\n```
     working = working.replaceAllMapped(_fencedCodeRe, (m) {
       final lang = (m.group(1) ?? '').trim();
       final code = _trimOuterNewlines(m.group(2) ?? '');
@@ -338,7 +604,7 @@ abstract final class BbCodeParser {
       );
     });
 
-    // [code(=lang)]...[/code]
+    // 2) [code(=lang)]...[/code]
     working = working.replaceAllMapped(_bbCodeBlockRe, (m) {
       final lang = (m.group(1) ?? '').trim();
       final code = _trimOuterNewlines(m.group(2) ?? '');
@@ -350,41 +616,106 @@ abstract final class BbCodeParser {
       );
     });
 
-    // [i=s]本帖最后由 ... 编辑[/i]
+    // 3) [i=s]本帖最后由 ... 编辑[/i]
     working = working.replaceAllMapped(_editNoteRe, (m) {
       final note = _unescapeHtml((m.group(1) ?? '').trim());
       if (note.isEmpty) return '';
       return putBlock(BbEditNoteNode(note));
     });
 
-    // [quote]...[/quote] (balanced outermost extraction for proper nesting)
+    // 4) [spoiler] / [collapse] / [hide] collapsible blocks
+    for (final tag in const <String>['spoiler', 'collapse', 'hide']) {
+      working = _replaceBalancedTag(
+        working,
+        tag,
+        (attr, inner) {
+          final children = _parseBlocks(
+            inner.trim(),
+            recordAttachment,
+            depth: depth + 1,
+          );
+          if (children.isEmpty) return '';
+          final cleanTitle = _unescapeHtml(attr.trim());
+          return putBlock(
+            BbSpoilerNode(
+              children: children,
+              title: cleanTitle.isEmpty ? null : cleanTitle,
+              kind: tag,
+            ),
+          );
+        },
+      );
+    }
+
+    // 5) [audio] / [video] / [media] cards
+    for (final pair in const <(String, BbMediaKind)>[
+      ('audio', BbMediaKind.audio),
+      ('video', BbMediaKind.video),
+      ('media', BbMediaKind.media),
+    ]) {
+      final tag = pair.$1;
+      final kind = pair.$2;
+      working = _replaceBalancedTag(
+        working,
+        tag,
+        (attr, inner) {
+          final candidate = _safeMediaUrl(inner.trim());
+          if (candidate == null) return inner;
+          final rawAttr = _unescapeHtml(attr.trim());
+          // Ignore Discuz dimension attributes like "x,500,375" as titles.
+          final isDimensionAttr =
+              RegExp(r'^[a-z0-9,.\s%]+$', caseSensitive: false)
+                  .hasMatch(rawAttr) &&
+              rawAttr.contains(',');
+          return putBlock(
+            BbMediaNode(
+              kind: kind,
+              url: candidate,
+              title: (rawAttr.isEmpty || isDimensionAttr) ? null : rawAttr,
+            ),
+          );
+        },
+      );
+    }
+
+    // 6) [table][tr][td/th]...[/table]
+    working = _replaceBalancedTag(
+      working,
+      'table',
+      (attr, inner) {
+        final table = _parseBbTable(inner, recordAttachment);
+        if (table == null) return inner;
+        return putBlock(table);
+      },
+    );
+
+    // 7) [quote]...[/quote] with Discuz jump target extraction
     working = _replaceBalancedTag(
       working,
       'quote',
       (attr, inner) {
-        final children = _parseBlocks(
-          inner.trim(),
-          recordAttachment,
-          depth: depth + 1,
+        final quoteNode = _buildQuoteNode(
+          attr: attr,
+          inner: inner,
+          recordAttachment: recordAttachment,
+          depth: depth,
         );
-        if (children.isEmpty) return '';
-        return putBlock(
-          BbQuoteNode(
-            children: children,
-            header: attr.trim().isEmpty ? null : _unescapeHtml(attr.trim()),
-          ),
-        );
+        if (quoteNode == null) return '';
+        return putBlock(quoteNode);
       },
     );
 
-    // [list(=1)]...[/list]
+    // 8) [list(=1)]...[/list]
     working = _replaceBalancedTag(
       working,
       'list',
       (attr, inner) {
         final style = attr.trim();
-        final ordered =
-            style == '1' || style == 'a' || style == 'A' || style == 'i' || style == 'I';
+        final ordered = style == '1' ||
+            style == 'a' ||
+            style == 'A' ||
+            style == 'i' ||
+            style == 'I';
         final rawItems = <String>[];
         if (inner.contains('[*]')) {
           final parts = inner.split('[*]');
@@ -407,15 +738,21 @@ abstract final class BbCodeParser {
       },
     );
 
-    // [hr]
+    // 9) [hr]
     working = working.replaceAllMapped(_hrTagRe, (_) {
       return putBlock(const BbDividerNode());
     });
 
-    // Strip layout-only container tags while preserving content.
+    // Strip remaining layout-only container tags while preserving content.
     working = working.replaceAll(_stripUnknownBbRe, '');
+    // Clean orphaned table/cell tags outside valid [table] blocks.
+    working = working.replaceAll(
+      RegExp(r'\[/?(?:table|tr|td|th)(?:=[^\]]*)?\]', caseSensitive: false),
+      '',
+    );
 
-    // 2) Line-oriented Markdown block parsing (headings, blockquotes, lists, dividers, paragraphs).
+    // 10) Line-oriented Markdown block parsing (headings, GFM tables,
+    // blockquotes, lists, dividers, paragraphs).
     final lines = working.split('\n');
     final blocks = <BbBlockNode>[];
     final paraBuffer = <String>[];
@@ -454,6 +791,54 @@ abstract final class BbCodeParser {
         blocks.add(const BbDividerNode());
         i++;
         continue;
+      }
+
+      // GFM Markdown pipe table: header row + separator row + 0..N body rows.
+      if (trimmed.contains('|') &&
+          i + 1 < lines.length &&
+          _gfmTableSepRe.hasMatch(lines[i + 1].trim())) {
+        final headerCells = _splitMarkdownTableRow(trimmed);
+        final sepCells = _splitMarkdownTableRow(lines[i + 1].trim());
+        if (headerCells.isNotEmpty && sepCells.isNotEmpty) {
+          flushParagraph();
+          final alignments = sepCells.map((cell) {
+            final t = cell.trim();
+            final left = t.startsWith(':');
+            final right = t.endsWith(':');
+            if (left && right) return BbTableAlign.center;
+            if (right) return BbTableAlign.right;
+            return BbTableAlign.left;
+          }).toList(growable: false);
+          final parsedHeaders = headerCells
+              .map((c) => _parseInline(c, recordAttachment))
+              .toList(growable: false);
+          final bodyRows = <List<List<BbInlineNode>>>[];
+          i += 2;
+          while (i < lines.length) {
+            final rowTrimmed = lines[i].trim();
+            if (rowTrimmed.isEmpty ||
+                !rowTrimmed.contains('|') ||
+                placeholders.containsKey(rowTrimmed)) {
+              break;
+            }
+            final cells = _splitMarkdownTableRow(rowTrimmed);
+            if (cells.isEmpty) break;
+            bodyRows.add(
+              cells
+                  .map((c) => _parseInline(c, recordAttachment))
+                  .toList(growable: false),
+            );
+            i++;
+          }
+          blocks.add(
+            BbTableNode(
+              headers: parsedHeaders,
+              rows: bodyRows,
+              alignments: alignments,
+            ),
+          );
+          continue;
+        }
       }
 
       final heading = _headingLineRe.firstMatch(trimmed);
@@ -525,6 +910,149 @@ abstract final class BbCodeParser {
 
     flushParagraph();
     return List<BbBlockNode>.unmodifiable(blocks);
+  }
+
+  static BbQuoteNode? _buildQuoteNode({
+    required String attr,
+    required String inner,
+    required void Function(int aid) recordAttachment,
+    required int depth,
+  }) {
+    var workingInner = inner.trim();
+    String? header = attr.trim().isEmpty ? null : _unescapeHtml(attr.trim());
+    String? author;
+    String? targetPid;
+    int? targetThreadId;
+    int? targetFloor;
+
+    // Parse `[quote=author,pid]` shorthand if present.
+    if (header != null && header.contains(',')) {
+      final parts = header.split(',');
+      if (parts.length == 2 && RegExp(r'^\d+$').hasMatch(parts[1].trim())) {
+        author = parts[0].trim();
+        targetPid = parts[1].trim();
+        header = author;
+      }
+    }
+
+    // Detect Discuz quote link `[size=2][url=forum.php?mod=redirect&goto=findpost&pid=...&ptid=...]author 发表于 ...[/url][/size]`
+    final urlMatch = _quoteFindPostUrlRe.firstMatch(workingInner);
+    if (urlMatch != null) {
+      final rawHref = _unescapeHtml(urlMatch.group(1) ?? '').trim();
+      final syntheticHref = rawHref.startsWith('http://') ||
+              rawHref.startsWith('https://')
+          ? rawHref
+          : 'https://bbs.uestc.edu.cn/${rawHref.replaceFirst(RegExp(r'^/+'), '')}';
+      final jump = parseThreadJumpTarget(syntheticHref);
+      if (jump != null) {
+        targetThreadId ??= jump.threadId;
+        targetPid ??= jump.pid;
+        targetFloor ??= jump.floor;
+      }
+      final labelPlain = _unescapeHtml(
+        (urlMatch.group(2) ?? '').replaceAll(RegExp(r'\[[^\]]+\]'), ''),
+      ).trim();
+      if (labelPlain.isNotEmpty) {
+        header ??= labelPlain;
+        final byM = _quotePostedByRe.firstMatch(labelPlain);
+        if (byM != null) {
+          author ??= byM.group(1)?.trim();
+        }
+      }
+      // Strip the extracted header line cleanly if it sits at the start of the quote.
+      final before = workingInner.substring(0, urlMatch.start);
+      final after = workingInner.substring(urlMatch.end);
+      final cleanedBefore = before.replaceAll(
+        RegExp(r'\[(?:size|color|b|i)(?:=[^\]]*)?\]\s*$', caseSensitive: false),
+        '',
+      );
+      final cleanedAfter = after.replaceFirst(
+        RegExp(r'^\s*(?:\[/(?:size|color|b|i)\]\s*)+', caseSensitive: false),
+        '',
+      );
+      if (cleanedBefore.trim().isEmpty) {
+        workingInner = cleanedAfter.trim();
+      }
+    }
+
+    if (targetFloor == null) {
+      final floorMatch = _quoteFloorHintRe.firstMatch(header ?? '');
+      if (floorMatch != null) {
+        targetFloor = int.tryParse(floorMatch.group(1) ?? '');
+      }
+    }
+
+    final children = _parseBlocks(
+      workingInner,
+      recordAttachment,
+      depth: depth + 1,
+    );
+    if (children.isEmpty && (header == null || header.trim().isEmpty)) {
+      return null;
+    }
+    return BbQuoteNode(
+      children: children,
+      header: header,
+      author: author,
+      targetFloor: targetFloor,
+      targetPid: targetPid,
+      targetThreadId: targetThreadId,
+    );
+  }
+
+  static BbTableNode? _parseBbTable(
+    String inner,
+    void Function(int aid) recordAttachment,
+  ) {
+    final headers = <List<BbInlineNode>>[];
+    final rows = <List<List<BbInlineNode>>>[];
+    var isFirstRow = true;
+
+    for (final trMatch in _bbTrRe.allMatches(inner)) {
+      final trBody = trMatch.group(1) ?? '';
+      final rowCells = <List<BbInlineNode>>[];
+      var allTh = true;
+      var hasCells = false;
+      for (final cellMatch in _bbCellRe.allMatches(trBody)) {
+        hasCells = true;
+        final cellTag = (cellMatch.group(1) ?? 'td').toLowerCase();
+        if (cellTag != 'th') allTh = false;
+        final cellText = (cellMatch.group(2) ?? '').trim();
+        rowCells.add(_parseInline(cellText, recordAttachment));
+      }
+      if (!hasCells) continue;
+      if (isFirstRow && allTh) {
+        headers.addAll(rowCells);
+      } else {
+        rows.add(rowCells);
+      }
+      isFirstRow = false;
+    }
+
+    if (headers.isEmpty && rows.isEmpty) return null;
+    return BbTableNode(headers: headers, rows: rows);
+  }
+
+  static List<String> _splitMarkdownTableRow(String line) {
+    var s = line.trim();
+    if (s.startsWith('|')) s = s.substring(1);
+    if (s.endsWith('|')) s = s.substring(0, s.length - 1);
+    if (s.trim().isEmpty) return const <String>[];
+    final out = <String>[];
+    final buf = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (s[i] == r'\' && i + 1 < s.length && s[i + 1] == '|') {
+        buf.write('|');
+        i++;
+      } else if (s[i] == '|') {
+        out.add(buf.toString().trim());
+        buf.clear();
+      } else {
+        buf.write(s[i]);
+      }
+    }
+    out.add(buf.toString().trim());
+    return out;
   }
 
   static List<BbInlineNode> _parseInline(
@@ -718,6 +1246,37 @@ abstract final class BbCodeParser {
             continue;
           }
         }
+      } else if ((ch == 'h' || ch == 'H') &&
+          (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1)))) {
+        // Bare https:// or http:// auto-linkification
+        final bareM = _bareUrlRe.firstMatch(slice);
+        if (bareM != null) {
+          final trimmedUrl = _trimBalancedUrlPunctuation(bareM.group(0)!);
+          final safeUrl = _safeHttpUrl(trimmedUrl);
+          if (safeUrl != null) {
+            flushText();
+            nodes.add(
+              BbLinkNode(
+                url: safeUrl,
+                children: <BbInlineNode>[BbTextNode(safeUrl)],
+              ),
+            );
+            i += trimmedUrl.length;
+            continue;
+          }
+        }
+      } else if (ch == '@' &&
+          (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1)))) {
+        final bareMentionM = _bareMentionRe.firstMatch(slice);
+        if (bareMentionM != null) {
+          final uname = bareMentionM.group(1)!.trim();
+          if (uname.isNotEmpty) {
+            flushText();
+            nodes.add(BbMentionNode(username: uname, uid: 0));
+            i += bareMentionM.end;
+            continue;
+          }
+        }
       } else if (ch == '`') {
         final codeM = _mdInlineCodeRe.firstMatch(slice);
         if (codeM != null) {
@@ -786,6 +1345,44 @@ abstract final class BbCodeParser {
     return List<BbInlineNode>.unmodifiable(nodes);
   }
 
+  static bool _isAsciiAlnum(int unit) {
+    return (unit >= 48 && unit <= 57) ||
+        (unit >= 65 && unit <= 90) ||
+        (unit >= 97 && unit <= 122);
+  }
+
+  /// Trims trailing sentence punctuation from auto-linked URLs while preserving
+  /// balanced parentheses like `https://en.wikipedia.org/wiki/Foo_(bar)`.
+  static String _trimBalancedUrlPunctuation(String raw) {
+    var end = raw.length;
+    while (end > 0) {
+      final last = raw[end - 1];
+      if (last == '.' ||
+          last == ',' ||
+          last == ';' ||
+          last == ':' ||
+          last == '!' ||
+          last == '?' ||
+          last == '>' ||
+          last == '}' ||
+          last == ']') {
+        end--;
+        continue;
+      }
+      if (last == ')') {
+        final slice = raw.substring(0, end);
+        final opens = '('.allMatches(slice).length;
+        final closes = ')'.allMatches(slice).length;
+        if (closes > opens) {
+          end--;
+          continue;
+        }
+      }
+      break;
+    }
+    return raw.substring(0, end);
+  }
+
   static String _replaceBalancedTag(
     String input,
     String tagName,
@@ -850,7 +1447,8 @@ abstract final class BbCodeParser {
   }
 
   static String? _safeHttpUrl(String raw) {
-    final clean = _unescapeHtml(raw).trim().replaceAll('"', '').replaceAll("'", '');
+    final clean =
+        _unescapeHtml(raw).trim().replaceAll('"', '').replaceAll("'", '');
     final uri = Uri.tryParse(clean);
     if (uri == null) return null;
     final scheme = uri.scheme.toLowerCase();
@@ -858,6 +1456,16 @@ abstract final class BbCodeParser {
       return clean;
     }
     return null;
+  }
+
+  static String? _safeMediaUrl(String raw) {
+    final clean =
+        _unescapeHtml(raw).trim().replaceAll('"', '').replaceAll("'", '');
+    if (clean.startsWith('/attachment/') ||
+        clean.startsWith('/attachment-preview/')) {
+      return clean;
+    }
+    return _safeHttpUrl(clean);
   }
 
   static double? _parseFontSize(String raw) {

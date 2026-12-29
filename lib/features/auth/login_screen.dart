@@ -10,11 +10,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/core.dart';
 import '../../shared/state/app_state.dart';
+import '../../shared/widgets/x_brand_icon.dart';
 import '../../shared/widgets/x_toast.dart';
 
 /// Clean X-styled OAuth 2.0 login screen:
 /// - Desktop (Linux / Windows / macOS): RFC 8252 Loopback + PKCE (S256)
 /// - Android: Chrome Custom Tabs + PKCE (`com.fuckuestc.app://oauth/callback`)
+///   with [SecureVault]-persisted verifier/state and global callback completion
 /// - Universal fallback: Device Code 8-char user code card + polling
 /// - Demo / offline preview guard (explicitly read-only fixtures)
 class LoginScreen extends ConsumerStatefulWidget {
@@ -25,88 +27,22 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
-  static const MethodChannel _oauthLinksChannel =
-      MethodChannel('com.fuckuestc.app/oauth_links');
-
   bool _busyPkce = false;
   bool _busyDevice = false;
   bool _deviceCancelled = false;
   String? _error;
   DeviceAuthorizationResponse? _deviceAuth;
 
-  PkcePair? _pendingAndroidPkce;
-  String? _pendingAndroidState;
-
-  @override
-  void initState() {
-    super.initState();
-    _oauthLinksChannel.setMethodCallHandler(_handleAndroidOAuthCall);
-  }
-
   @override
   void dispose() {
     _deviceCancelled = true;
-    _oauthLinksChannel.setMethodCallHandler(null);
     super.dispose();
   }
 
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;
 
-  Future<dynamic> _handleAndroidOAuthCall(MethodCall call) async {
-    if (call.method == 'onCallbackUri' && call.arguments is String) {
-      final raw = call.arguments as String;
-      await _completeAndroidCallback(raw);
-    }
-  }
-
-  Future<void> _completeAndroidCallback(String rawUri) async {
-    final pkce = _pendingAndroidPkce;
-    final expectedState = _pendingAndroidState;
-    if (pkce == null || expectedState == null) return;
-    final uri = Uri.tryParse(rawUri);
-    if (uri == null) return;
-
-    setState(() {
-      _busyPkce = true;
-      _error = null;
-    });
-    try {
-      final oauth = ref.read(oauthServiceProvider);
-      final parsed = oauth.parseAuthorizationCallback(
-        uri,
-        expectedState: expectedState,
-      );
-      await oauth.exchangeAuthorizationCode(
-        code: parsed.code,
-        redirectUri: ref.read(appConfigProvider).oauthRedirectUri,
-        codeVerifier: pkce.codeVerifier,
-      );
-      await ref.read(authSessionProvider.notifier).onOAuthCompleted();
-      if (mounted) {
-        ref.read(xToastProvider.notifier).show(
-              '登录 FuckUESTC 成功',
-              kind: XToastKind.success,
-            );
-        context.go('/');
-      }
-    } on OAuthException catch (err) {
-      if (mounted) {
-        setState(() {
-          _busyPkce = false;
-          _error = err.message;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() {
-          _busyPkce = false;
-          _error = '处理 OAuth 回调失败，请重试或改用设备码登录。';
-        });
-      }
-    }
-  }
-
   Future<void> _startPkceLogin() async {
+    ref.read(authSessionProvider.notifier).clearOAuthCallbackError();
     setState(() {
       _busyPkce = true;
       _error = null;
@@ -118,10 +54,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       try {
         final pkce = generatePkcePair();
         final state = generateOAuthState();
-        _pendingAndroidPkce = pkce;
-        _pendingAndroidState = state;
+        final redirectUri = ref.read(appConfigProvider).oauthRedirectUri;
+        // Persist PKCE handshake state in OS secure vault BEFORE opening
+        // Custom Tabs so Activity recreation / deep-link resume never loses it.
+        await ref.read(secureVaultProvider).writePendingOAuthPkce(
+              PendingOAuthPkce(
+                codeVerifier: pkce.codeVerifier,
+                state: state,
+                redirectUri: redirectUri,
+                createdAt: DateTime.now().toUtc(),
+              ),
+            );
         final uri = oauth.buildAuthorizeUri(
-          redirectUri: ref.read(appConfigProvider).oauthRedirectUri,
+          redirectUri: redirectUri,
           pkce: pkce,
           state: state,
         );
@@ -130,6 +75,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           mode: LaunchMode.inAppBrowserView,
         );
         if (!launched && mounted) {
+          await ref.read(secureVaultProvider).clearPendingOAuthPkce();
           setState(() {
             _busyPkce = false;
             _error = '未能呼起浏览器，请尝试下方的设备登录码方式。';
@@ -165,7 +111,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       await ref.read(authSessionProvider.notifier).onOAuthCompleted();
       if (mounted) {
         ref.read(xToastProvider.notifier).show(
-              '登录 FuckUESTC 成功',
+              '登录清水河畔成功',
               kind: XToastKind.success,
             );
         context.go('/');
@@ -239,7 +185,25 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = context.xPalette;
+    final authState = ref.watch(authSessionProvider);
     final deviceAuth = _deviceAuth;
+
+    ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
+      if (prev?.isAuthenticated != true && next.isAuthenticated && mounted) {
+        context.go('/');
+      }
+      if (next.oauthCallbackError != null &&
+          next.oauthCallbackError != prev?.oauthCallbackError &&
+          mounted) {
+        setState(() {
+          _busyPkce = false;
+          _error = next.oauthCallbackError;
+        });
+      }
+    });
+
+    final effectiveBusyPkce = _busyPkce || authState.oauthCallbackBusy;
+    final effectiveError = _error ?? authState.oauthCallbackError;
 
     return Scaffold(
       backgroundColor: palette.surface,
@@ -252,29 +216,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: <Widget>[
-                  Align(
+                  const Align(
                     alignment: Alignment.centerLeft,
-                    child: Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        color: palette.accent,
-                        borderRadius: BorderRadius.circular(14),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        '畔',
-                        style: TextStyle(
-                          color: palette.onAccent,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w900,
-                        ),
-                      ),
-                    ),
+                    child: XBrandIcon(size: 52, withSurfaceBadge: true),
                   ),
                   const SizedBox(height: 18),
                   Text(
-                    '登录 FuckUESTC',
+                    '登录清水河畔',
                     style: TextStyle(
                       fontSize: 28,
                       fontWeight: FontWeight.w800,
@@ -283,7 +231,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    '归档检索走 bbs.fuckuestc.com；点赞、点踩与回复全部由你的设备 IP 直连清水河畔原站。',
+                    '归档检索走 bbs.fuckuestc.com；点赞、点踩与回复优先由你的设备 IP 直连清水河畔原站。',
                     style: TextStyle(
                       fontSize: 14.5,
                       height: 1.5,
@@ -291,7 +239,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                   ),
 
-                  if (_error != null) ...<Widget>[
+                  if (effectiveError != null) ...<Widget>[
                     const SizedBox(height: 16),
                     Container(
                       padding: const EdgeInsets.all(12),
@@ -303,7 +251,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         ),
                       ),
                       child: Text(
-                        _error!,
+                        effectiveError,
                         style: TextStyle(
                           fontSize: 13.5,
                           color: palette.statusError,
@@ -318,8 +266,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   SizedBox(
                     height: 48,
                     child: FilledButton.icon(
-                      onPressed: _busyPkce ? null : _startPkceLogin,
-                      icon: _busyPkce
+                      onPressed: effectiveBusyPkce ? null : _startPkceLogin,
+                      icon: effectiveBusyPkce
                           ? SizedBox(
                               width: 18,
                               height: 18,
@@ -330,9 +278,11 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                             )
                           : const Icon(Icons.open_in_browser_rounded, size: 20),
                       label: Text(
-                        _isAndroid
-                            ? '使用浏览器安全登录（Custom Tabs PKCE）'
-                            : '使用系统浏览器登录（OAuth 2.0 PKCE）',
+                        authState.oauthCallbackBusy
+                            ? '正在完成安全授权…'
+                            : (_isAndroid
+                                ? '使用浏览器安全登录（Custom Tabs PKCE）'
+                                : '使用系统浏览器登录（OAuth 2.0 PKCE）'),
                       ),
                     ),
                   ),

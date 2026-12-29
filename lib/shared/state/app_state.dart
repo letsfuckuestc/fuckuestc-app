@@ -1,16 +1,23 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import '../../core/core.dart';
 import '../utils/sample_data.dart';
 
-/// Direct Qingshuihepan connection health status used for status dots
-/// (green = matched/healthy, amber = mismatch or unbound, red = disconnected).
+/// Direct Qingshuihepan connection health status used for status dots:
+/// - [connectedMatched]: green (device-local direct IP, matched UID)
+/// - [cloudRelayReady]: accent blue (server has bound account & valid/saved credentials)
+/// - [connectedWarning]: amber (UID mismatch or unbound direct session)
+/// - [disconnected]: red (neither local direct nor server binding ready)
 enum HepanHealthStatus {
   connectedMatched,
+  cloudRelayReady,
   connectedWarning,
   disconnected,
 }
@@ -26,6 +33,8 @@ class AuthSessionState {
     this.bootstrap,
     this.hepanSession,
     this.errorMessage,
+    this.oauthCallbackBusy = false,
+    this.oauthCallbackError,
   });
 
   final bool initialized;
@@ -35,11 +44,16 @@ class AuthSessionState {
   final AppBootstrap? bootstrap;
   final HepanDirectSession? hepanSession;
   final String? errorMessage;
+  final bool oauthCallbackBusy;
+  final String? oauthCallbackError;
 
   bool get canBrowse => isAuthenticated || isDemoMode;
 
+  BbsBindingInfo? get bbsBinding => bootstrap?.bbsBinding;
   int? get boundBbsUid => bootstrap?.bbsBinding?.bbsUid;
   String get boundBbsUsername => bootstrap?.bbsBinding?.bbsUsername ?? '';
+  bool get hasServerHepanFallback =>
+      isAuthenticated && (bootstrap?.bbsBinding?.hasServerSession ?? false);
 
   AccountMatchResult? get accountMatch {
     final direct = hepanSession;
@@ -55,6 +69,9 @@ class AuthSessionState {
   HepanHealthStatus get hepanHealth {
     final direct = hepanSession;
     if (direct == null || !direct.isValid) {
+      if (hasServerHepanFallback) {
+        return HepanHealthStatus.cloudRelayReady;
+      }
       return HepanHealthStatus.disconnected;
     }
     final match = accountMatch;
@@ -78,6 +95,9 @@ class AuthSessionState {
     bool clearHepanSession = false,
     String? errorMessage,
     bool clearError = false,
+    bool? oauthCallbackBusy,
+    String? oauthCallbackError,
+    bool clearOAuthCallbackError = false,
   }) {
     return AuthSessionState(
       initialized: initialized ?? this.initialized,
@@ -88,6 +108,10 @@ class AuthSessionState {
       hepanSession:
           clearHepanSession ? null : (hepanSession ?? this.hepanSession),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      oauthCallbackBusy: oauthCallbackBusy ?? this.oauthCallbackBusy,
+      oauthCallbackError: clearOAuthCallbackError
+          ? null
+          : (oauthCallbackError ?? this.oauthCallbackError),
     );
   }
 }
@@ -98,6 +122,88 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   final Ref _ref;
+  String? _lastHandledOAuthCallback;
+
+  /// Exchanges an Android Custom Tabs OAuth deep-link callback URI
+  /// (`com.fuckuestc.app://oauth/callback?code=...&state=...`) using the
+  /// PKCE verifier persisted in [SecureVault] before launching the browser.
+  ///
+  /// Idempotent against duplicate intents and safe even when Android recreates
+  /// the Activity while Custom Tabs is in the foreground.
+  Future<bool> completeOAuthCallbackUri(Uri uri) async {
+    final raw = uri.toString();
+    if (_lastHandledOAuthCallback == raw || state.oauthCallbackBusy) {
+      return false;
+    }
+    final hasParams = uri.queryParameters.containsKey('code') ||
+        uri.queryParameters.containsKey('error');
+    if (!hasParams) return false;
+
+    final vault = _ref.read(secureVaultProvider);
+    final pending = await vault.readPendingOAuthPkce();
+    if (pending == null) {
+      if (!mounted) return false;
+      state = state.copyWith(
+        oauthCallbackBusy: false,
+        oauthCallbackError: '登录授权已过期，请重新点击「使用浏览器安全登录」。',
+      );
+      return false;
+    }
+
+    _lastHandledOAuthCallback = raw;
+    if (mounted) {
+      state = state.copyWith(
+        oauthCallbackBusy: true,
+        clearOAuthCallbackError: true,
+      );
+    }
+
+    try {
+      final oauth = _ref.read(oauthServiceProvider);
+      final parsed = oauth.parseAuthorizationCallback(
+        uri,
+        expectedState: pending.state,
+      );
+      await oauth.exchangeAuthorizationCode(
+        code: parsed.code,
+        redirectUri: pending.redirectUri.isNotEmpty
+            ? pending.redirectUri
+            : _ref.read(appConfigProvider).oauthRedirectUri,
+        codeVerifier: pending.codeVerifier,
+      );
+      await vault.clearPendingOAuthPkce();
+      if (!mounted) return true;
+      state = state.copyWith(
+        oauthCallbackBusy: false,
+        clearOAuthCallbackError: true,
+      );
+      await onOAuthCompleted();
+      return true;
+    } on OAuthException catch (err) {
+      await vault.clearPendingOAuthPkce();
+      if (mounted) {
+        state = state.copyWith(
+          oauthCallbackBusy: false,
+          oauthCallbackError: err.message,
+        );
+      }
+      return false;
+    } catch (_) {
+      if (mounted) {
+        state = state.copyWith(
+          oauthCallbackBusy: false,
+          oauthCallbackError: '处理 OAuth 回调失败，请重试或改用设备码登录。',
+        );
+      }
+      return false;
+    }
+  }
+
+  void clearOAuthCallbackError() {
+    if (state.oauthCallbackError != null) {
+      state = state.copyWith(clearOAuthCallbackError: true);
+    }
+  }
 
   Future<void> hydrate() async {
     state = state.copyWith(isLoading: true, clearError: true);
@@ -212,6 +318,27 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
     );
   }
 
+  /// Optimistically updates the server-side cloud Hepan binding inside the
+  /// cached [AppBootstrap] before/alongside [refreshBootstrap].
+  void updateBootstrapBinding(BbsBindingInfo? binding) {
+    final boot = state.bootstrap;
+    if (boot == null) return;
+    state = state.copyWith(
+      bootstrap: boot.copyWith(
+        bbsBinding: binding,
+        clearBbsBinding: binding == null,
+      ),
+    );
+  }
+
+  /// Optimistically updates the signed-in [AppUser] (username / avatarUrl)
+  /// inside the cached [AppBootstrap] before/alongside [refreshBootstrap].
+  void updateBootstrapUser(AppUser user) {
+    final boot = state.bootstrap;
+    if (boot == null) return;
+    state = state.copyWith(bootstrap: boot.copyWith(user: user));
+  }
+
   Future<void> refreshHepanSession() async {
     final session = await _ref.read(secureVaultProvider).readHepanSession();
     if (!mounted) return;
@@ -231,6 +358,11 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
     await store.clearPendingReactionSyncs();
     await store.clearCaches();
     _ref.read(hepanDirectClientProvider).clearLiveCache();
+    try {
+      await _ref.read(avatarNegativeCacheProvider).clearAll();
+    } catch (_) {
+      // Safe fallback in isolated test containers.
+    }
     if (!mounted) return;
     state = state.copyWith(
       isAuthenticated: false,
@@ -244,6 +376,153 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
 final authSessionProvider =
     StateNotifierProvider<AuthSessionNotifier, AuthSessionState>((ref) {
   return AuthSessionNotifier(ref);
+});
+
+/// Convenience selector for the signed-in user summary inside [authSessionProvider].
+final currentUserProvider = Provider<AppUser?>((ref) {
+  return ref.watch(authSessionProvider.select((s) => s.bootstrap?.user));
+});
+
+/// Lightweight storage interface for local [ReadingPreferences].
+abstract interface class ReadingPreferencesStore {
+  Future<ReadingPreferences> read();
+  Future<void> write(ReadingPreferences prefs);
+}
+
+/// Pure in-memory store for headless tests and web fallback.
+class MemoryReadingPreferencesStore implements ReadingPreferencesStore {
+  ReadingPreferences _prefs = const ReadingPreferences();
+
+  @override
+  Future<ReadingPreferences> read() async => _prefs;
+
+  @override
+  Future<void> write(ReadingPreferences prefs) async {
+    _prefs = prefs;
+  }
+}
+
+/// Atomic JSON file-backed store for [ReadingPreferences] inside
+/// `getApplicationSupportDirectory()/reading_prefs_v1.json`.
+class FileReadingPreferencesStore implements ReadingPreferencesStore {
+  FileReadingPreferencesStore({File? file}) : _fileOverride = file;
+
+  final File? _fileOverride;
+  Future<void> _writeChain = Future<void>.value();
+
+  Future<File> _resolveFile() async {
+    if (_fileOverride != null) return _fileOverride;
+    final dir = await getApplicationSupportDirectory();
+    await dir.create(recursive: true);
+    return File(p.join(dir.path, 'reading_prefs_v1.json'));
+  }
+
+  @override
+  Future<ReadingPreferences> read() async {
+    try {
+      final file = await _resolveFile();
+      if (!await file.exists()) return const ReadingPreferences();
+      final raw = await file.readAsString();
+      if (raw.trim().isEmpty) return const ReadingPreferences();
+      final decoded = jsonDecode(raw);
+      if (decoded is Map<String, dynamic>) {
+        return ReadingPreferences.fromJson(decoded);
+      }
+      if (decoded is Map) {
+        return ReadingPreferences.fromJson(
+          decoded.map((k, v) => MapEntry(k.toString(), v)),
+        );
+      }
+    } catch (_) {
+      // Fail-safe recovery on missing/corrupt local preferences file.
+    }
+    return const ReadingPreferences();
+  }
+
+  @override
+  Future<void> write(ReadingPreferences prefs) {
+    final encoded = jsonEncode(prefs.toJson());
+    _writeChain = _writeChain.then((_) async {
+      try {
+        final file = await _resolveFile();
+        await file.parent.create(recursive: true);
+        final tmp = File('${file.path}.tmp');
+        await tmp.writeAsString(encoded, flush: true);
+        await tmp.rename(file.path);
+      } catch (_) {
+        // Non-fatal local persistence error.
+      }
+    });
+    return _writeChain;
+  }
+}
+
+final readingPreferencesStoreProvider = Provider<ReadingPreferencesStore>((ref) {
+  if (kIsWeb || Platform.environment['FLUTTER_TEST'] == 'true') {
+    return MemoryReadingPreferencesStore();
+  }
+  return FileReadingPreferencesStore();
+});
+
+class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
+  ReadingPreferencesNotifier(this._store) : super(const ReadingPreferences()) {
+    _hydrateFuture = _hydrate();
+    unawaited(_hydrateFuture);
+  }
+
+  final ReadingPreferencesStore _store;
+  late final Future<ReadingPreferences> _hydrateFuture;
+  bool _hasLocalUpdate = false;
+
+  /// Resolves once persisted preferences have been loaded (or immediately if
+  /// updated in this session).
+  Future<ReadingPreferences> ensureLoaded() async {
+    if (_hasLocalUpdate) return state;
+    await _hydrateFuture;
+    return state;
+  }
+
+  Future<ReadingPreferences> _hydrate() async {
+    final loaded = await _store.read();
+    if (mounted && !_hasLocalUpdate) {
+      state = loaded;
+    }
+    return state;
+  }
+
+  Future<void> setFontScale(double scale) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(fontScale: scale);
+    state = next;
+    await _store.write(next);
+  }
+
+  Future<void> setCardDensity(CardDensity density) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(cardDensity: density);
+    state = next;
+    await _store.write(next);
+  }
+
+  Future<void> setPostsPerPage(int postsPerPage) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(postsPerPage: postsPerPage);
+    state = next;
+    await _store.write(next);
+  }
+
+  Future<void> resetDefaults() async {
+    _hasLocalUpdate = true;
+    const next = ReadingPreferences();
+    state = next;
+    await _store.write(next);
+  }
+}
+
+/// Persisted local reading ergonomics (font scale, card density, posts/page).
+final readingPreferencesProvider =
+    StateNotifierProvider<ReadingPreferencesNotifier, ReadingPreferences>((ref) {
+  return ReadingPreferencesNotifier(ref.watch(readingPreferencesStoreProvider));
 });
 
 /// Controls whether network images attempt remote fetches (automatically

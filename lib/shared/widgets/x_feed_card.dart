@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/core.dart';
+import '../state/app_state.dart';
 import '../utils/time_format.dart';
 import 'x_avatar.dart';
 import 'x_lightbox.dart';
@@ -50,7 +51,15 @@ class XFeedCard extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.xPalette;
     final config = ref.watch(appConfigProvider);
-    final isAnon = item.author == '匿名' && (item.authorId == null || item.authorId == 0);
+    final density = ref.watch(
+      readingPreferencesProvider.select((p) => p.cardDensity),
+    );
+    final (topPad, bottomPad) = switch (density) {
+      CardDensity.compact => (8.0, 4.0),
+      CardDensity.standard => (12.0, 8.0),
+      CardDensity.comfortable => (16.0, 12.0),
+    };
+    final isAnon = isAnonymousAuthor(name: item.author, authorId: item.authorId);
     final timeStr = formatRelativeTime(item.latestPostAt ?? item.createdAt);
 
     final mediaItems = item.images
@@ -77,7 +86,12 @@ class XFeedCard extends ConsumerWidget {
                 : BorderSide.none,
           ),
         ),
-        padding: EdgeInsets.fromLTRB(highlighted ? 13 : 16, 12, 16, 8),
+        padding: EdgeInsets.fromLTRB(
+          highlighted ? 13 : 16,
+          topPad,
+          16,
+          bottomPad,
+        ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
@@ -128,35 +142,151 @@ class XFeedCard extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      // Header: Author + Forum pill + Relative time + More menu
+                      // Header: Author + Forum/Topic pills + Relative time + flush-right More menu
                       Row(
                         children: <Widget>[
-                          Flexible(
-                            child: GestureDetector(
-                              onTap: !isAnon && (item.authorId ?? 0) > 0
-                                  ? (onAuthorTap ??
-                                      () => context
-                                          .push('/author/${item.authorId}'))
-                                  : null,
-                              child: Text(
-                                item.author.isEmpty ? '匿名用户' : item.author,
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: palette.inkPrimary,
+                          Expanded(
+                            child: Row(
+                              children: <Widget>[
+                                Flexible(
+                                  child: GestureDetector(
+                                    onTap: !isAnon && (item.authorId ?? 0) > 0
+                                        ? (onAuthorTap ??
+                                            () => context.push(
+                                                  '/author/${item.authorId}',
+                                                ))
+                                        : null,
+                                    child: Text(
+                                      item.author.isEmpty
+                                          ? '匿名用户'
+                                          : item.author,
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: palette.inkPrimary,
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
                                 ),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                              ),
+                                if (item.forumName.isNotEmpty) ...<Widget>[
+                                  const SizedBox(width: 6),
+                                  Flexible(
+                                    flex: 0,
+                                    child: GestureDetector(
+                                      onTap: onForumTap ??
+                                          () => context.go(
+                                                '/forums?fid=${item.forumId}',
+                                              ),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 7,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: palette.surfaceElevated,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                          border: Border.all(
+                                            color: palette.divider,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          item.forumName,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: palette.inkSecondary,
+                                          ),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (timeStr.isNotEmpty) ...<Widget>[
+                                  Text(
+                                    ' · $timeStr',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: palette.inkSecondary,
+                                      fontFeatures: XTheme.tabularFigures,
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                           ),
-                          if (item.forumName.isNotEmpty) ...<Widget>[
-                            const SizedBox(width: 6),
-                            GestureDetector(
-                              onTap: onForumTap ??
-                                  () => context
-                                      .go('/forums?fid=${item.forumId}'),
-                              child: Container(
+                          const SizedBox(width: 4),
+                          Transform.translate(
+                            offset: const Offset(6, 0),
+                            child: _FeedMoreMenu(
+                              item: item,
+                              hepanUrl: config.hepanThreadUrl(item.threadId),
+                              onNotInterested: onNotInterested,
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 3),
+
+                      // Selectable Subject title (15.5px SemiBold) + Excerpt (2–3 lines)
+                      SelectionArea(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: <Widget>[
+                            Text(
+                              item.subject,
+                              style: TextStyle(
+                                fontSize: 15.5,
+                                fontWeight: FontWeight.w600,
+                                height: 1.36,
+                                color: palette.inkPrimary,
+                              ),
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            if (item.excerpt.trim().isNotEmpty) ...<Widget>[
+                              const SizedBox(height: 4),
+                              Text(
+                                item.excerpt.trim(),
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  height: 1.44,
+                                  color: palette.inkSecondary,
+                                ),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+
+                      // Media Grid (1/2/3/4 rounded 16px)
+                      if (mediaItems.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 10),
+                        XMediaGrid(items: mediaItems),
+                      ],
+
+                      // Topic badge + Reading progress watermark pills (wrapped safely for narrow viewports)
+                      if ((item.topicLabel != null &&
+                              item.topicLabel!.isNotEmpty &&
+                              item.topicLabel != item.forumName) ||
+                          (item.readProgress != null &&
+                              item.readProgress!.unreadReplies > 0)) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: <Widget>[
+                            if (item.topicLabel != null &&
+                                item.topicLabel!.isNotEmpty &&
+                                item.topicLabel != item.forumName)
+                              Container(
                                 padding: const EdgeInsets.symmetric(
                                   horizontal: 7,
                                   vertical: 2,
@@ -167,94 +297,37 @@ class XFeedCard extends ConsumerWidget {
                                   border: Border.all(color: palette.divider),
                                 ),
                                 child: Text(
-                                  item.forumName,
+                                  '# ${item.topicLabel!}',
                                   style: TextStyle(
-                                    fontSize: 11.5,
+                                    fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                     color: palette.inkSecondary,
                                   ),
                                 ),
                               ),
-                            ),
-                          ],
-                          if (timeStr.isNotEmpty) ...<Widget>[
-                            Text(
-                              ' · $timeStr',
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: palette.inkSecondary,
-                                fontFeatures: XTheme.tabularFigures,
+                            if (item.readProgress != null &&
+                                item.readProgress!.unreadReplies > 0)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 3,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: palette.accentSoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '读到 #${item.readProgress!.lastFloor} · '
+                                  '${item.readProgress!.unreadReplies} 条新回复',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accent,
+                                    fontFeatures: XTheme.tabularFigures,
+                                  ),
+                                ),
                               ),
-                            ),
                           ],
-                          const Spacer(),
-                          _FeedMoreMenu(
-                            item: item,
-                            hepanUrl: config.hepanThreadUrl(item.threadId),
-                            onNotInterested: onNotInterested,
-                          ),
-                        ],
-                      ),
-
-                      const SizedBox(height: 4),
-
-                      // Subject title (15.5px SemiBold)
-                      Text(
-                        item.subject,
-                        style: TextStyle(
-                          fontSize: 15.5,
-                          fontWeight: FontWeight.w600,
-                          height: 1.36,
-                          color: palette.inkPrimary,
-                        ),
-                        maxLines: 3,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-
-                      // Excerpt (2–3 lines)
-                      if (item.excerpt.trim().isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 4),
-                        Text(
-                          item.excerpt.trim(),
-                          style: TextStyle(
-                            fontSize: 14,
-                            height: 1.44,
-                            color: palette.inkSecondary,
-                          ),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ],
-
-                      // Media Grid (1/2/3/4 rounded 16px)
-                      if (mediaItems.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 10),
-                        XMediaGrid(items: mediaItems),
-                      ],
-
-                      // Reading progress watermark pill
-                      if (item.readProgress != null &&
-                          item.readProgress!.unreadReplies > 0) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.accentSoft,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '读到 #${item.readProgress!.lastFloor} · '
-                            '${item.readProgress!.unreadReplies} 条新回复',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: palette.accent,
-                              fontFeatures: XTheme.tabularFigures,
-                            ),
-                          ),
                         ),
                       ],
 

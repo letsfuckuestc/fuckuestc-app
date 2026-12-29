@@ -196,7 +196,7 @@ class PlatformUpdateInstaller implements UpdateInstaller {
       if (status == 'NEEDS_PERMISSION') {
         return const InstallOutcome(
           kind: InstallOutcomeKind.needsAndroidInstallPermission,
-          message: '请先在系统设置中允许 FuckUESTC 安装未知来源应用，授权后再次点击「立即安装」。',
+          message: '请先在系统设置中允许「清水河畔」安装未知来源应用，授权后再次点击「立即安装」。',
         );
       }
       return const InstallOutcome(

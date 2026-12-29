@@ -7,6 +7,7 @@ import 'package:meta/meta.dart';
 import '../auth/oauth_service.dart';
 import '../config/app_config.dart';
 import '../network/proxy_router.dart';
+import 'avatar_negative_cache.dart';
 import 'dio_media_file_service.dart';
 import 'persistent_cache_storage.dart';
 
@@ -233,6 +234,7 @@ class AvatarCacheManager extends ManagedMediaCacheManager {
     Dio? client1Dio,
     Dio? client2Dio,
     DateTime Function()? clock,
+    AvatarNegativeCache? negativeCache,
   }) {
     final fs = PersistentCacheFileSystem(
       cacheKeyName,
@@ -251,6 +253,7 @@ class AvatarCacheManager extends ManagedMediaCacheManager {
       client1Dio: client1Dio,
       client2Dio: client2Dio,
       clock: clock,
+      negativeCache: negativeCache,
     );
     return AvatarCacheManager._(
       config: Config(
@@ -299,6 +302,7 @@ class MediaCacheManager extends ManagedMediaCacheManager {
     Dio? client1Dio,
     Dio? client2Dio,
     DateTime Function()? clock,
+    AvatarNegativeCache? negativeCache,
   }) {
     final fs = PersistentCacheFileSystem(
       cacheKeyName,
@@ -317,6 +321,7 @@ class MediaCacheManager extends ManagedMediaCacheManager {
       client1Dio: client1Dio,
       client2Dio: client2Dio,
       clock: clock,
+      negativeCache: negativeCache,
     );
     return MediaCacheManager._(
       config: Config(

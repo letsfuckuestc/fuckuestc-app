@@ -107,7 +107,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('Mobile 390x844 renders bottom 5-tab bar, FAB, and X Drawer',
+    testWidgets('Mobile 390x844 renders icon-only 5-slot bar (center quick jump), no FAB, and X Drawer',
         (tester) async {
       tester.view.physicalSize = const Size(390, 844);
       tester.view.devicePixelRatio = 1.0;
@@ -130,24 +130,28 @@ void main() {
       container.read(authSessionProvider.notifier).enterDemoMode();
       await tester.pumpAndSettle();
 
-      // Mobile bottom 5-tab bar
-      expect(find.text('首页'), findsOneWidget);
-      expect(find.text('探索'), findsOneWidget);
-      expect(find.text('版面'), findsOneWidget);
-      expect(find.text('收藏'), findsOneWidget);
-      expect(find.text('我的'), findsOneWidget);
+      // Mobile icon-only 5-slot bottom bar (zero text labels, center quick jump replacing Forums)
+      expect(find.byKey(const Key('mobile_nav_0')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_nav_1')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_quick_jump_nav_btn')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_nav_3')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_nav_4')), findsOneWidget);
+      expect(find.text('首页'), findsNothing);
+      expect(find.text('探索'), findsNothing);
+      expect(find.text('版面'), findsNothing);
 
-      // Blue FAB present
-      expect(find.byType(FloatingActionButton), findsOneWidget);
+      // Floating FAB removed (moved to center bottom bar slot)
+      expect(find.byType(FloatingActionButton), findsNothing);
 
       // Right desktop sidebar hidden on mobile
       expect(find.text('河畔直连状态'), findsNothing);
 
-      // Open left X Drawer via ScaffoldState
+      // Open left X Drawer via ScaffoldState (Forums remains reachable here)
       final scaffoldState =
           tester.state<ScaffoldState>(find.byType(Scaffold).first);
       scaffoldState.openDrawer();
       await tester.pumpAndSettle();
+      expect(find.text('版面目录'), findsOneWidget);
       expect(find.text('河畔直连管理'), findsOneWidget);
       expect(find.text('外观显示（三态主题）'), findsOneWidget);
 

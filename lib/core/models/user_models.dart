@@ -1837,6 +1837,8 @@ class ReadingPreferences {
     this.fontScale = 1.0,
     this.cardDensity = CardDensity.standard,
     this.postsPerPage = 20,
+    this.siteIconStyle = 'google',
+    this.showRecommendationReason = false,
   });
 
   static const List<double> fontScaleChoices = <double>[
@@ -1851,6 +1853,8 @@ class ReadingPreferences {
   final double fontScale;
   final CardDensity cardDensity;
   final int postsPerPage;
+  final String siteIconStyle;
+  final bool showRecommendationReason;
 
   factory ReadingPreferences.fromJson(Map<String, dynamic> json) {
     final scale = (jsonDouble(json['font_scale']) ?? 1.0).clamp(0.85, 1.35);
@@ -1858,10 +1862,14 @@ class ReadingPreferences {
     final perPage = postsPerPageChoices.contains(rawPerPage)
         ? rawPerPage
         : rawPerPage.clamp(10, 50);
+    final rawIcon = (jsonString(json['site_icon_style']) ?? '').trim();
     return ReadingPreferences(
       fontScale: scale,
       cardDensity: CardDensity.fromStorageKey(jsonString(json['card_density'])),
       postsPerPage: perPage,
+      siteIconStyle: rawIcon.isEmpty ? 'google' : rawIcon,
+      showRecommendationReason:
+          jsonBool(json['show_recommendation_reason']),
     );
   }
 
@@ -1869,17 +1877,24 @@ class ReadingPreferences {
         'font_scale': fontScale,
         'card_density': cardDensity.storageKey,
         'posts_per_page': postsPerPage,
+        'site_icon_style': siteIconStyle,
+        'show_recommendation_reason': showRecommendationReason,
       };
 
   ReadingPreferences copyWith({
     double? fontScale,
     CardDensity? cardDensity,
     int? postsPerPage,
+    String? siteIconStyle,
+    bool? showRecommendationReason,
   }) {
     return ReadingPreferences(
       fontScale: (fontScale ?? this.fontScale).clamp(0.85, 1.35),
       cardDensity: cardDensity ?? this.cardDensity,
       postsPerPage: (postsPerPage ?? this.postsPerPage).clamp(10, 50),
+      siteIconStyle: siteIconStyle ?? this.siteIconStyle,
+      showRecommendationReason:
+          showRecommendationReason ?? this.showRecommendationReason,
     );
   }
 
@@ -1889,8 +1904,16 @@ class ReadingPreferences {
       (other is ReadingPreferences &&
           other.fontScale == fontScale &&
           other.cardDensity == cardDensity &&
-          other.postsPerPage == postsPerPage);
+          other.postsPerPage == postsPerPage &&
+          other.siteIconStyle == siteIconStyle &&
+          other.showRecommendationReason == showRecommendationReason);
 
   @override
-  int get hashCode => Object.hash(fontScale, cardDensity, postsPerPage);
+  int get hashCode => Object.hash(
+        fontScale,
+        cardDensity,
+        postsPerPage,
+        siteIconStyle,
+        showRecommendationReason,
+      );
 }

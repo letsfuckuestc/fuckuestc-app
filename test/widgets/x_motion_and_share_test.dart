@@ -284,16 +284,17 @@ void main() {
     );
 
     testWidgets(
-      'XFeedSkeletonList and XThreadSkeleton disable shimmer ShaderMask under kReducedMotionGate',
+      'XFeedSkeletonList and XThreadSkeleton use zero-ShaderMask pulse and disable under kReducedMotionGate',
       (tester) async {
-        // Normal motion -> ShaderMask shimmer active.
+        // Normal motion -> lightweight FadeTransition pulse active, ZERO ShaderMask!
         await tester.pumpWidget(
           _wrapTestApp(const XFeedSkeletonList(itemCount: 3)),
         );
         await tester.pump(const Duration(milliseconds: 100));
-        expect(find.byType(ShaderMask), findsOneWidget);
+        expect(find.byType(ShaderMask), findsNothing);
+        expect(find.byKey(const Key('x_shimmer_pulse')), findsOneWidget);
 
-        // Reduced motion -> static bones, zero ShaderMask sweep.
+        // Reduced motion -> static bones, zero pulse animation.
         await tester.pumpWidget(
           _wrapTestApp(
             const XThreadSkeleton(replyCount: 2),
@@ -302,6 +303,7 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(find.byType(ShaderMask), findsNothing);
+        expect(find.byKey(const Key('x_shimmer_pulse')), findsNothing);
       },
     );
   });
@@ -470,7 +472,7 @@ void main() {
 
   group('XAvatar negative cache routing & NativeShareService PNG contract', () {
     testWidgets(
-      'XAvatar bypasses network tiers for source404 UID and uses kEaseOut + memCache clamping',
+      'XAvatar bypasses network tiers for source404 UID and renders bundled new Hepan mascot offline',
       (tester) async {
         final negCache = AvatarNegativeCache();
         try {
@@ -492,15 +494,13 @@ void main() {
           );
           await tester.pump();
 
-          final img = tester.widget<CachedNetworkImage>(
-            find.byType(CachedNetworkImage),
+          // Zero network image requests for source404 UID — renders bundled
+          // official new Qingshuihepan mascot asset instantaneously offline!
+          expect(find.byType(CachedNetworkImage), findsNothing);
+          expect(
+            find.byKey(const Key('x_avatar_default_asset')),
+            findsOneWidget,
           );
-          expect(img.imageUrl, endsWith('/avatar/default'));
-          expect(img.cacheKey, 'av:default');
-          expect(img.fadeInCurve, kEaseOut);
-          expect(img.fadeOutCurve, kEaseOut);
-          expect(img.memCacheWidth, inInclusiveRange(48, 256));
-          expect(img.memCacheHeight, inInclusiveRange(48, 256));
         } finally {
           negCache.dispose();
         }

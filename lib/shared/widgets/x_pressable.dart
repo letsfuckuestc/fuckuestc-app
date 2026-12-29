@@ -13,11 +13,13 @@ import '../utils/time_format.dart';
 bool _isTouchMobilePlatform() =>
     !kIsWeb && (Platform.isAndroid || Platform.isIOS);
 
-/// Pointer-gated hover + tactile mobile press surface:
-/// - Desktop mouse pointers (`PointerDeviceKind.mouse`) trigger subtle hover
-///   surface tint (`kHoverDuration`), eliminating phantom touch hover flashes.
-/// - Mobile touch taps trigger an immediate `pointerdown` micro-press tint
-///   (`100ms kEaseOut`) that clears cleanly on finger lift/cancel.
+/// Pointer-gated hover + tactile mobile press surface optimized for 60/120fps
+/// desktop scrolling:
+/// - Tracks hover/press state inside a [ValueNotifier] so hovering a card
+///   updates ONLY the lightweight background [DecoratedBox] and NEVER rebuilds
+///   [child] (avatars, media grids, or action bars).
+/// - Uses zero-jank instant tint on desktop mouse hover (matching X web) and
+///   immediate `pointerdown` feedback on mobile touch.
 class XHoverSurface extends StatefulWidget {
   const XHoverSurface({
     super.key,
@@ -41,50 +43,72 @@ class XHoverSurface extends StatefulWidget {
 }
 
 class _XHoverSurfaceState extends State<XHoverSurface> {
-  static const Duration _kTouchPressDuration = Duration(milliseconds: 100);
-
+  // 0 = normal, 1 = mouse hovered, 2 = touch pressed
+  final ValueNotifier<int> _visualState = ValueNotifier<int>(0);
   bool _hovered = false;
   bool _touchPressed = false;
 
+  void _syncVisualState() {
+    final next = _touchPressed ? 2 : (_hovered ? 1 : 0);
+    if (_visualState.value != next) {
+      _visualState.value = next;
+    }
+  }
+
   void _onEnter(PointerEnterEvent event) {
     if (event.kind != PointerDeviceKind.mouse) return;
-    if (!_hovered) setState(() => _hovered = true);
+    _hovered = true;
+    _syncVisualState();
   }
 
   void _onExit(PointerExitEvent event) {
-    if (_hovered) setState(() => _hovered = false);
+    if (_hovered) {
+      _hovered = false;
+      _syncVisualState();
+    }
   }
 
   void _setTouchPressed(bool value) {
     if (_touchPressed != value) {
-      setState(() => _touchPressed = value);
+      _touchPressed = value;
+      _syncVisualState();
     }
+  }
+
+  @override
+  void dispose() {
+    _visualState.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     final hoverTint = widget.hoverColor ?? palette.surfaceHover;
-    final Color bg;
-    if (_touchPressed) {
-      bg = hoverTint.withValues(alpha: 0.78);
-    } else if (_hovered) {
-      bg = hoverTint;
-    } else {
-      bg = widget.normalColor;
-    }
+    final pressTint = hoverTint.withValues(alpha: 0.78);
+    final normalColor = widget.normalColor;
+    final borderRadius = widget.borderRadius;
 
-    final animated = AnimatedContainer(
-      duration: xMotionDuration(
-        context,
-        _touchPressed ? _kTouchPressDuration : kHoverDuration,
-      ),
-      curve: _touchPressed ? kEaseOut : Curves.ease,
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: widget.borderRadius,
-      ),
+    final surface = ValueListenableBuilder<int>(
+      valueListenable: _visualState,
       child: widget.child,
+      builder: (context, mode, child) {
+        final bg = switch (mode) {
+          2 => pressTint,
+          1 => hoverTint,
+          _ => normalColor,
+        };
+        if (borderRadius == null) {
+          return ColoredBox(color: bg, child: child);
+        }
+        return DecoratedBox(
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: borderRadius,
+          ),
+          child: child,
+        );
+      },
     );
 
     final hasInteraction = widget.onTap != null || widget.onLongPress != null;
@@ -108,22 +132,22 @@ class _XHoverSurfaceState extends State<XHoverSurface> {
               onTap: widget.onTap,
               onLongPress: widget.onLongPress,
               behavior: HitTestBehavior.opaque,
-              child: animated,
+              child: surface,
             )
-          : animated,
+          : surface,
     );
   }
 }
 
 /// X 5-slot action button with:
 /// - `>= 44×44` touch-compliant invisible hit target (`/gestures` touch rule)
-/// - `120ms kEaseOut` press scale (`0.94 -> 1.0`, gated by `kReducedMotionGate`)
+/// - **Zero idle tickers**: spring pop & halo controllers are lazily allocated
+///   only when activated and kept idle otherwise (no 200+ live controllers in a
+///   scrolling timeline!).
 /// - Interruptible [SpringSimulation] heart/action pop + expanding halo ring
-///   when [active] flips `false -> true` (never resets to zero on rapid taps!)
-/// - Mobile haptic confirmation (`HapticFeedback.lightImpact` on activation,
-///   `selectionClick` on deactivation/ordinary taps)
-/// - Rolling vertical tabular-figure counter animation (`160ms kEaseOut`)
-/// - Desktop mouse-only hover halo tint (`kHoverDuration`)
+///   when [active] flips `false -> true`.
+/// - Mobile haptic confirmation (`HapticFeedback.lightImpact` / `selectionClick`).
+/// - Crisp mouse-only hover halo via [ValueNotifier] (zero full-widget rebuilds).
 class XActionIconButton extends StatefulWidget {
   const XActionIconButton({
     super.key,
@@ -162,22 +186,20 @@ class _XActionIconButtonState extends State<XActionIconButton>
     damping: 18.0,
   );
 
-  bool _hovered = false;
-  bool _pressed = false;
-  int _lastCount = 0;
-  int _countDirection = 1;
-  late final AnimationController _popScaleController;
-  late final AnimationController _ringController;
+  // Bit 0: hovered, Bit 1: pressed
+  final ValueNotifier<int> _pointerState = ValueNotifier<int>(0);
+  AnimationController? _popScaleController;
+  AnimationController? _ringController;
 
-  @override
-  void initState() {
-    super.initState();
-    _lastCount = widget.count ?? 0;
-    _popScaleController = AnimationController.unbounded(
+  AnimationController _ensurePopController() {
+    return _popScaleController ??= AnimationController.unbounded(
       vsync: this,
       value: 1.0,
     );
-    _ringController = AnimationController(
+  }
+
+  AnimationController _ensureRingController() {
+    return _ringController ??= AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
     );
@@ -189,52 +211,56 @@ class _XActionIconButtonState extends State<XActionIconButton>
     final reduced = kReducedMotionGate(context);
     if (!oldWidget.active && widget.active) {
       if (reduced) {
-        _popScaleController.value = 1.0;
+        _popScaleController?.value = 1.0;
       } else {
-        // Interruptible spring pop: launches from current scale with outward
-        // velocity so rapid double-taps blend smoothly instead of jumping.
-        final startScale = _popScaleController.value.clamp(0.75, 1.15);
+        final popCtrl = _ensurePopController();
+        final ringCtrl = _ensureRingController();
+        final startScale = popCtrl.value.clamp(0.75, 1.15);
         final sim = SpringSimulation(
           _kActionPopSpring,
           startScale,
           1.0,
           5.2,
         );
-        unawaited(_popScaleController.animateWith(sim));
-        unawaited(_ringController.forward(from: 0.0));
+        unawaited(popCtrl.animateWith(sim));
+        unawaited(ringCtrl.forward(from: 0.0));
       }
     } else if (oldWidget.active && !widget.active) {
-      if (reduced) {
-        _popScaleController.value = 1.0;
-      } else {
-        final sim = SpringSimulation(
-          kCriticalSpring,
-          _popScaleController.value,
-          1.0,
-          0.0,
-        );
-        unawaited(_popScaleController.animateWith(sim));
+      final popCtrl = _popScaleController;
+      if (popCtrl != null) {
+        if (reduced) {
+          popCtrl.value = 1.0;
+        } else {
+          final sim = SpringSimulation(
+            kCriticalSpring,
+            popCtrl.value,
+            1.0,
+            0.0,
+          );
+          unawaited(popCtrl.animateWith(sim));
+        }
       }
-    }
-
-    final nextCount = widget.count ?? 0;
-    if (nextCount != _lastCount) {
-      _countDirection = nextCount >= _lastCount ? 1 : -1;
-      _lastCount = nextCount;
     }
   }
 
   @override
   void dispose() {
-    _popScaleController.dispose();
-    _ringController.dispose();
+    _pointerState.dispose();
+    _popScaleController?.dispose();
+    _ringController?.dispose();
     super.dispose();
   }
 
+  void _setHovered(bool value) {
+    final next =
+        value ? (_pointerState.value | 1) : (_pointerState.value & ~1);
+    if (_pointerState.value != next) _pointerState.value = next;
+  }
+
   void _setPressed(bool value) {
-    if (_pressed != value) {
-      setState(() => _pressed = value);
-    }
+    final next =
+        value ? (_pointerState.value | 2) : (_pointerState.value & ~2);
+    if (_pointerState.value != next) _pointerState.value = next;
   }
 
   void _handleTap() {
@@ -250,25 +276,31 @@ class _XActionIconButtonState extends State<XActionIconButton>
     cb();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    final reduced = kReducedMotionGate(context);
-    final isHighlighted = widget.active || _hovered;
-    final fgColor = isHighlighted ? widget.activeColor : palette.inkSecondary;
-    final label = widget.countLabel ??
-        (widget.count != null ? formatCompactCount(widget.count!) : '');
+  Widget _buildAnimatedGlyph(Color fgColor, bool reduced) {
+    final iconWidget = Icon(
+      widget.active ? (widget.activeIcon ?? widget.icon) : widget.icon,
+      size: widget.iconSize,
+      color: fgColor,
+    );
+    final popCtrl = _popScaleController;
+    final ringCtrl = _ringController;
+    if (reduced || (popCtrl == null && ringCtrl == null)) {
+      return iconWidget;
+    }
 
-    final iconGlyph = AnimatedBuilder(
-      animation: Listenable.merge(<Listenable>[
-        _popScaleController,
-        _ringController,
-      ]),
+    final listenables = <Listenable>[
+      if (popCtrl != null) popCtrl,
+      if (ringCtrl != null) ringCtrl,
+    ];
+
+    return AnimatedBuilder(
+      animation: Listenable.merge(listenables),
+      child: iconWidget,
       builder: (context, child) {
-        final ringT = kEaseOut.transform(_ringController.value);
-        final showRing = !reduced && _ringController.isAnimating;
+        final showRing = ringCtrl != null && ringCtrl.isAnimating;
+        final ringT = showRing ? kEaseOut.transform(ringCtrl.value) : 0.0;
         final popScale =
-            reduced ? 1.0 : _popScaleController.value.clamp(0.7, 1.38);
+            popCtrl != null ? popCtrl.value.clamp(0.7, 1.38) : 1.0;
         return Stack(
           alignment: Alignment.center,
           clipBehavior: Clip.none,
@@ -298,57 +330,46 @@ class _XActionIconButtonState extends State<XActionIconButton>
           ],
         );
       },
-      child: Icon(
-        widget.active ? (widget.activeIcon ?? widget.icon) : widget.icon,
-        size: widget.iconSize,
-        color: fgColor,
-      ),
     );
+  }
 
-    final content = AnimatedScale(
-      scale: (_pressed && !reduced) ? kPressScale : 1.0,
-      duration: reduced ? Duration.zero : kPressDuration,
-      curve: kEaseOut,
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          AnimatedContainer(
-            duration: xMotionDuration(context, kHoverDuration),
-            curve: Curves.ease,
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: _hovered
-                  ? widget.activeColor.withValues(alpha: 0.11)
-                  : Colors.transparent,
-              shape: BoxShape.circle,
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final reduced = kReducedMotionGate(context);
+    final label = widget.countLabel ??
+        (widget.count != null ? formatCompactCount(widget.count!) : '');
+
+    final body = ValueListenableBuilder<int>(
+      valueListenable: _pointerState,
+      builder: (context, bits, _) {
+        final hovered = (bits & 1) != 0;
+        final pressed = (bits & 2) != 0;
+        final isHighlighted = widget.active || hovered;
+        final fgColor =
+            isHighlighted ? widget.activeColor : palette.inkSecondary;
+
+        Widget row = Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: hovered
+                    ? widget.activeColor.withValues(alpha: 0.11)
+                    : Colors.transparent,
+                shape: BoxShape.circle,
+              ),
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Center(child: _buildAnimatedGlyph(fgColor, reduced)),
+              ),
             ),
-            alignment: Alignment.center,
-            child: iconGlyph,
-          ),
-          if (label.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(left: 1, right: 4),
-              child: AnimatedSwitcher(
-                duration: reduced ? Duration.zero : kFastDuration,
-                switchInCurve: kEaseOut,
-                switchOutCurve: kEaseOut,
-                transitionBuilder: (child, animation) {
-                  if (reduced) return child;
-                  final slide = Tween<Offset>(
-                    begin: Offset(0, 0.35 * _countDirection),
-                    end: Offset.zero,
-                  ).animate(animation);
-                  return ClipRect(
-                    child: SlideTransition(
-                      position: slide,
-                      child: FadeTransition(opacity: animation, child: child),
-                    ),
-                  );
-                },
+            if (label.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 1, right: 4),
                 child: Text(
                   label,
-                  key: ValueKey<String>(label),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight:
@@ -358,9 +379,14 @@ class _XActionIconButtonState extends State<XActionIconButton>
                   ),
                 ),
               ),
-            ),
-        ],
-      ),
+          ],
+        );
+
+        if (pressed && !reduced) {
+          row = Transform.scale(scale: kPressScale, child: row);
+        }
+        return row;
+      },
     );
 
     final interactive = Semantics(
@@ -372,13 +398,9 @@ class _XActionIconButtonState extends State<XActionIconButton>
             ? SystemMouseCursors.click
             : MouseCursor.defer,
         onEnter: (event) {
-          if (event.kind == PointerDeviceKind.mouse && !_hovered) {
-            setState(() => _hovered = true);
-          }
+          if (event.kind == PointerDeviceKind.mouse) _setHovered(true);
         },
-        onExit: (_) {
-          if (_hovered) setState(() => _hovered = false);
-        },
+        onExit: (_) => _setHovered(false),
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: widget.onTap != null ? (_) => _setPressed(true) : null,
@@ -390,7 +412,7 @@ class _XActionIconButtonState extends State<XActionIconButton>
             child: Align(
               alignment: Alignment.centerLeft,
               widthFactor: 1,
-              child: content,
+              child: body,
             ),
           ),
         ),

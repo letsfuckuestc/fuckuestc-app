@@ -61,6 +61,38 @@ enum XAccentColor {
   }
 }
 
+/// All 9 official Qingshuihepan site icon styles matching `bbs.fuckuestc.com`.
+enum XSiteIcon {
+  google('google', '彩虹波浪'),
+  waveBlue('wave-blue', '河畔蓝波'),
+  obsidian('obsidian', '黑曜波浪'),
+  ink('ink', '水墨波浪'),
+  boatGoogle('boat-google', '彩虹纸船'),
+  boatBlue('boat-blue', '河畔蓝船'),
+  boatObsidian('boat-obsidian', '黑曜纸船'),
+  boatInk('boat-ink', '水墨纸船'),
+  portrait('portrait', '线稿人像');
+
+  const XSiteIcon(this.slug, this.label);
+
+  final String slug;
+  final String label;
+
+  String get assetPath => 'assets/site_icons/$slug.png';
+
+  /// Dark-background icon variants that already draw their own opaque backdrop.
+  bool get hasDarkBackdrop =>
+      this == XSiteIcon.obsidian || this == XSiteIcon.boatObsidian;
+
+  static XSiteIcon fromSlug(String? raw) {
+    final norm = (raw ?? '').trim().toLowerCase().replaceAll('_', '-');
+    for (final item in XSiteIcon.values) {
+      if (item.slug == norm) return item;
+    }
+    return XSiteIcon.google;
+  }
+}
+
 /// Full semantic palette exposed as a Flutter [ThemeExtension].
 @immutable
 class XPalette extends ThemeExtension<XPalette> {

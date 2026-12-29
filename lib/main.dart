@@ -32,6 +32,13 @@ Future<void> main() async {
     // Degrades cleanly to in-memory negative cache if support dir is unavailable.
   }
 
+  // Load bundled offline Qingshuihepan emoji catalog once at startup.
+  try {
+    await BundledEmojiRegistry.instance.ensureLoaded();
+  } catch (_) {
+    // Best-effort offline bundle init.
+  }
+
   runApp(
     ProviderScope(
       overrides: <Override>[

@@ -222,6 +222,7 @@ final avatarCacheManagerProvider = Provider<AvatarCacheManager>((ref) {
     config: ref.watch(appConfigProvider),
     oauthService: ref.watch(oauthServiceProvider),
     readProxyConfig: () => ref.read(dualProxyConfigProvider),
+    negativeCache: ref.watch(avatarNegativeCacheProvider),
   );
   ref.listen<DualProxyConfig>(
     dualProxyConfigProvider,

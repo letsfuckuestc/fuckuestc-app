@@ -432,52 +432,60 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                 ],
               ),
 
-              // Action buttons row aligned to right of overlapping avatar
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
-                child: Wrap(
-                  alignment: WrapAlignment.end,
-                  spacing: 8,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  children: <Widget>[
-                    if (user != null)
-                      OutlinedButton.icon(
-                        key: const Key('profile_edit_btn'),
-                        onPressed: _openEditProfileDialog,
-                        icon: const Icon(Icons.edit_outlined, size: 16),
-                        label: const Text('编辑资料'),
-                      ),
-                    OutlinedButton.icon(
-                      onPressed: () => context.push('/hepan-connect'),
-                      icon: Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(
-                          color: statusColor,
-                          shape: BoxShape.circle,
+              // Action buttons row flush-right, strictly clearing the 88px avatar
+              // (left 16 + width 88 + 12px gap = 116px left inset) so buttons
+              // NEVER overlap the overlapping circular avatar at any width.
+              SizedBox(
+                width: double.infinity,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 52),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(116, 10, 16, 0),
+                    child: Wrap(
+                      alignment: WrapAlignment.end,
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        if (user != null)
+                          OutlinedButton.icon(
+                            key: const Key('profile_edit_btn'),
+                            onPressed: _openEditProfileDialog,
+                            icon: const Icon(Icons.edit_outlined, size: 16),
+                            label: const Text('编辑资料'),
+                          ),
+                        OutlinedButton.icon(
+                          onPressed: () => context.push('/hepan-connect'),
+                          icon: Container(
+                            width: 8,
+                            height: 8,
+                            decoration: BoxDecoration(
+                              color: statusColor,
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          label: Text(
+                            hepan != null
+                                ? '河畔已直连'
+                                : (binding?.savedPasswordEnabled == true
+                                    ? '云端密码就绪'
+                                    : (session.hasServerHepanFallback
+                                        ? '云端已绑定'
+                                        : '连接河畔')),
+                          ),
                         ),
-                      ),
-                      label: Text(
-                        hepan != null
-                            ? '河畔已直连'
-                            : (binding?.savedPasswordEnabled == true
-                                ? '云端密码就绪'
-                                : (session.hasServerHepanFallback
-                                    ? '云端已绑定'
-                                    : '连接河畔')),
-                      ),
+                        IconButton.outlined(
+                          tooltip: '设置',
+                          onPressed: () => context.go('/settings'),
+                          icon: Icon(
+                            Icons.settings_outlined,
+                            size: 20,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ],
                     ),
-                    IconButton.outlined(
-                      tooltip: '设置',
-                      onPressed: () => context.go('/settings'),
-                      icon: Icon(
-                        Icons.settings_outlined,
-                        size: 20,
-                        color: palette.inkPrimary,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
 

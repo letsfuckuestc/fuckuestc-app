@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../auth/oauth_service.dart';
 import '../config/app_config.dart';
 import '../network/proxy_router.dart';
+import 'avatar_negative_cache.dart';
 
 /// Raised when an endpoint returns an HTML/non-media document (e.g. a login
 /// wall with HTTP 200) so it is NEVER written to the image cache.
@@ -55,6 +56,7 @@ class DioMediaFileService extends FileService {
     Dio? client1Dio,
     Dio? client2Dio,
     DateTime Function()? clock,
+    this.negativeCache,
   })  : _ownsClient1Dio = client1Dio == null,
         _ownsClient2Dio = client2Dio == null,
         _client1Dio = client1Dio ?? _createDefaultDio(config),
@@ -99,6 +101,28 @@ class DioMediaFileService extends FileService {
   final DateTime Function() _clock;
   final Uri _bbsOriginUri;
   final Uri _hepanOriginUri;
+  final AvatarNegativeCache? negativeCache;
+
+  static final RegExp _bbsAvatarUidRe = RegExp(r'^/avatar/(\d+)$');
+  static final RegExp _ucAvatarUidRe = RegExp(
+    r'/uc_server/data/avatar/(\d{3})/(\d{2})/(\d{2})/(\d{2})_avatar_',
+  );
+
+  int? _extractAvatarUid(Uri uri, {required bool onBbs, required bool onHepan}) {
+    if (onBbs) {
+      final m = _bbsAvatarUidRe.firstMatch(uri.path);
+      return m != null ? int.tryParse(m.group(1)!) : null;
+    }
+    if (onHepan) {
+      final m = _ucAvatarUidRe.firstMatch(uri.path);
+      if (m != null) {
+        return int.tryParse(
+          '${m.group(1)}${m.group(2)}${m.group(3)}${m.group(4)}',
+        );
+      }
+    }
+    return null;
+  }
 
   // Cross-request singleflight dedupe for staggered concurrent 401 responses.
   String? _lastRefreshedFromToken;
@@ -153,6 +177,30 @@ class DioMediaFileService extends FileService {
         'Unsupported or unsafe media URL: $url',
         uri: initialUri,
       );
+    }
+
+    final initialOnBbs = isBbsOriginUri(initialUri);
+    final initialOnHepan = isHepanOriginUri(initialUri);
+    final neg = negativeCache;
+    if (neg != null) {
+      final initialUid = _extractAvatarUid(
+        initialUri,
+        onBbs: initialOnBbs,
+        onHepan: initialOnHepan,
+      );
+      if (initialUid != null && initialUid > 0) {
+        if ((initialOnBbs && neg.shouldSkipBbs(initialUid)) ||
+            (initialOnHepan && neg.shouldSkipSource(initialUid))) {
+          return _DioMediaFileResponse(
+            statusCode: HttpStatus.notFound,
+            content: const Stream<List<int>>.empty(),
+            contentLength: 0,
+            validTill: _clock(),
+            eTag: null,
+            fileExtension: '',
+          );
+        }
+      }
     }
 
     final ifNoneMatch = _findHeaderCaseInsensitive(
@@ -250,6 +298,10 @@ class DioMediaFileService extends FileService {
           );
         }
         if (onHepan && isNoAvatarUri(nextUri)) {
+          final uid = _extractAvatarUid(currentUri, onBbs: false, onHepan: true);
+          if (uid != null && uid > 0) {
+            negativeCache?.recordSource404(uid);
+          }
           return _DioMediaFileResponse(
             statusCode: HttpStatus.notFound,
             content: const Stream<List<int>>.empty(),
@@ -315,6 +367,20 @@ class DioMediaFileService extends FileService {
 
       // 5) Any other status (404/403/429/5xx): drain body so sockets don't leak.
       await _drainQuietly(response.data);
+      if (status == HttpStatus.notFound && negativeCache != null) {
+        final uid = _extractAvatarUid(
+          currentUri,
+          onBbs: onBbs,
+          onHepan: onHepan,
+        );
+        if (uid != null && uid > 0) {
+          if (onBbs) {
+            negativeCache!.recordBbs404(uid);
+          } else if (onHepan) {
+            negativeCache!.recordSource404(uid);
+          }
+        }
+      }
       return _DioMediaFileResponse(
         statusCode: status,
         content: const Stream<List<int>>.empty(),

@@ -7,7 +7,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/core.dart';
 import '../state/app_state.dart';
-import '../utils/time_format.dart';
 
 /// Resolves an image URL safely, rejecting protocol-relative (`//evil.com`)
 /// and non-HTTP(S) schemes (`javascript:`, `data:`, `file:`, etc.).
@@ -259,14 +258,19 @@ bool isAnonymousAuthor({required String name, int? authorId}) {
   return trimmed.isEmpty || trimmed == '匿名' || trimmed == '匿名用户';
 }
 
+/// Official bundled new Qingshuihepan default & anonymous avatar assets.
+const String kDefaultHepanAvatarAsset = 'assets/avatars/default_avatar.png';
+const String kAnonymousHepanAvatarAsset = 'assets/avatars/anonymous_avatar.png';
+
 /// X-style circular avatar backed by [AvatarCacheManager] + persistent
 /// [AvatarNegativeCache] with 3-tier resolution:
 /// 1. Explicit [avatarUrl] (e.g. `/account/avatar/<id>?v=1`) or archived
 ///    `https://bbs.fuckuestc.com/avatar/<uid>` (skipped for 12h after `bbs404`)
 /// 2. Live UCenter source avatar `https://bbs.uestc.edu.cn/uc_server/data/avatar/...`
 ///    (Client 2 direct proxy, zero credentials; skipped for 24h after `source404`)
-/// 3. Cached default River silhouette `/avatar/default` (`av:default`) ->
-///    vector silhouette fallback (zero network requests on `source404`!).
+/// 3. Bundled official new Qingshuihepan mascot avatar (`default_avatar.png` /
+///    `anonymous_avatar.png`) rendered instantaneously offline with ZERO network
+///    requests on anonymous posts or `source404` hits!
 class XAvatar extends ConsumerWidget {
   const XAvatar({
     super.key,
@@ -306,45 +310,67 @@ class XAvatar extends ConsumerWidget {
       }
     }
 
-    if (effectiveAnon) {
-      addCandidate(config.avatarUrl(0));
-    } else {
+    if (!effectiveAnon) {
+      final missStage =
+          (authorId != null && authorId! > 0) ? negCache.stageFor(authorId!) : null;
       if (avatarUrl != null && avatarUrl!.trim().isNotEmpty) {
-        addCandidate(config.resolveBbsUrl(avatarUrl));
+        final resolvedExplicit =
+            resolveSafeImageUrl(config.resolveBbsUrl(avatarUrl), config);
+        // Standard `/avatar/<uid>` URLs returned by feed/thread payloads MUST
+        // respect AvatarNegativeCache; only distinct custom URLs such as
+        // `/account/avatar/<uid>?v=...` bypass `/avatar/<uid>` negative state.
+        final isStandardUidUrl = authorId != null &&
+            authorId! > 0 &&
+            resolvedExplicit == config.avatarUrl(authorId!);
+        if (!isStandardUidUrl || missStage == null) {
+          addCandidate(resolvedExplicit);
+        }
       }
       if (authorId != null && authorId! > 0) {
-        final missStage = negCache.stageFor(authorId!);
         if (missStage == null) {
           addCandidate(config.avatarUrl(authorId!));
           addCandidate(config.hepanAvatarUrl(authorId!));
         } else if (missStage == AvatarMissStage.bbs404) {
           addCandidate(config.hepanAvatarUrl(authorId!));
         }
-        // When missStage == AvatarMissStage.source404, skip both remote tiers
-        // and resolve directly from the cached `/avatar/default` (`av:default`).
+        // When missStage == AvatarMissStage.source404, leave candidateUrls
+        // empty so the bundled official new Hepan mascot renders offline with
+        // ZERO network traffic!
       }
-      addCandidate(config.avatarUrl(0));
     }
 
-    final bgColor = effectiveAnon
-        ? palette.surfaceElevated
-        : deterministicAvatarColor('${authorId ?? 0}:$name');
-
-    final fallback = Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        color: bgColor,
-        shape: BoxShape.circle,
-        border: effectiveAnon ? Border.all(color: palette.divider) : null,
-      ),
-      alignment: Alignment.center,
-      child: Icon(
-        Icons.person_rounded,
-        size: (size * 0.56).clamp(14.0, 42.0),
-        color: effectiveAnon
-            ? palette.inkSecondary
-            : Colors.white.withValues(alpha: 0.92),
+    final assetPath =
+        effectiveAnon ? kAnonymousHepanAvatarAsset : kDefaultHepanAvatarAsset;
+    final fallback = ClipOval(
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          color: palette.surfaceElevated,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: palette.divider.withValues(alpha: 0.6),
+            width: 0.5,
+          ),
+        ),
+        child: Image.asset(
+          assetPath,
+          key: Key(
+            effectiveAnon
+                ? 'x_avatar_anonymous_asset'
+                : 'x_avatar_default_asset',
+          ),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Center(
+            child: Icon(
+              Icons.person_rounded,
+              size: (size * 0.56).clamp(14.0, 42.0),
+              color: palette.inkSecondary,
+            ),
+          ),
+        ),
       ),
     );
 

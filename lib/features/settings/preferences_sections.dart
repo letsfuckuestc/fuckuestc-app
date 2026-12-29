@@ -21,16 +21,18 @@ class ReadingPreferencesCard extends ConsumerWidget {
     final prefs = ref.watch(readingPreferencesProvider);
     final notifier = ref.read(readingPreferencesProvider.notifier);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
+    return Material(
+      color: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.divider),
+        side: BorderSide(color: palette.divider),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
           Row(
             children: <Widget>[
               Text(
@@ -118,7 +120,34 @@ class ReadingPreferencesCard extends ConsumerWidget {
                 ),
             ],
           ),
+          const SizedBox(height: 14),
+          Divider(color: palette.divider, height: 1),
+          const SizedBox(height: 4),
+          SwitchListTile(
+            key: const Key('settings_show_rec_reason_switch'),
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: Text(
+              '显示推荐来源',
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+                color: palette.inkPrimary,
+              ),
+            ),
+            subtitle: Text(
+              '在信息流卡片顶部显示「常看版块」「综合热门」等推荐理由',
+              style: TextStyle(
+                fontSize: 12,
+                color: palette.inkSecondary,
+              ),
+            ),
+            value: prefs.showRecommendationReason,
+            onChanged: (v) =>
+                unawaited(notifier.setShowRecommendationReason(v)),
+          ),
         ],
+      ),
       ),
     );
   }
@@ -167,16 +196,18 @@ class _MediaCacheStatsCardState extends ConsumerState<MediaCacheStatsCard> {
     final palette = context.xPalette;
     final statsAsync = ref.watch(mediaCacheStatsProvider);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
+    return Material(
+      color: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.divider),
+        side: BorderSide(color: palette.divider),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
           Row(
             children: <Widget>[
               Icon(Icons.storage_rounded, size: 18, color: palette.accent),
@@ -279,6 +310,7 @@ class _MediaCacheStatsCardState extends ConsumerState<MediaCacheStatsCard> {
             ),
           ),
         ],
+      ),
       ),
     );
   }

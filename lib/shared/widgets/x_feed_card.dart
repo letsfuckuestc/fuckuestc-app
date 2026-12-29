@@ -54,10 +54,13 @@ class XFeedCard extends ConsumerWidget {
     final density = ref.watch(
       readingPreferencesProvider.select((p) => p.cardDensity),
     );
+    final showRecommendationReason = ref.watch(
+      showRecommendationReasonProvider,
+    );
     final (topPad, bottomPad) = switch (density) {
       CardDensity.compact => (8.0, 4.0),
-      CardDensity.standard => (12.0, 8.0),
-      CardDensity.comfortable => (16.0, 12.0),
+      CardDensity.standard => (11.0, 6.0),
+      CardDensity.comfortable => (14.0, 9.0),
     };
     final isAnon = isAnonymousAuthor(name: item.author, authorId: item.authorId);
     final timeStr = formatRelativeTime(item.latestPostAt ?? item.createdAt);
@@ -71,133 +74,117 @@ class XFeedCard extends ConsumerWidget {
         )
         .toList(growable: false);
 
-    return XHoverSurface(
-      normalColor: highlighted
-          ? palette.accentSoft.withValues(alpha: 0.45)
-          : palette.surface,
-      hoverColor: palette.surfaceHover,
-      onTap: onTap ?? () => context.push('/thread/${item.threadId}'),
-      child: Container(
-        decoration: BoxDecoration(
-          border: Border(
-            bottom: BorderSide(color: palette.divider),
-            left: highlighted
-                ? BorderSide(color: palette.accent, width: 3)
-                : BorderSide.none,
+    return RepaintBoundary(
+      child: XHoverSurface(
+        normalColor: highlighted
+            ? palette.accentSoft.withValues(alpha: 0.45)
+            : palette.surface,
+        hoverColor: palette.surfaceHover,
+        onTap: onTap ?? () => context.push('/thread/${item.threadId}'),
+        child: Container(
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(color: palette.divider),
+              left: highlighted
+                  ? BorderSide(color: palette.accent, width: 3)
+                  : BorderSide.none,
+            ),
           ),
-        ),
-        padding: EdgeInsets.fromLTRB(
-          highlighted ? 13 : 16,
-          topPad,
-          16,
-          bottomPad,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            if (item.whyShown != null && item.whyShown!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(left: 34, bottom: 6),
-                child: Row(
-                  children: <Widget>[
-                    Icon(
-                      Icons.auto_awesome_rounded,
-                      size: 13,
-                      color: palette.inkSecondary,
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        item.whyShown!,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: palette.inkSecondary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
+          padding: EdgeInsets.fromLTRB(
+            highlighted ? 9 : 12,
+            topPad,
+            14,
+            bottomPad,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              // Optional recommendation source line (default OFF; aligned on
+              // exact X avatar-column + text-column optical axes when enabled).
+              if (showRecommendationReason &&
+                  item.whyShown != null &&
+                  item.whyShown!.isNotEmpty)
                 Padding(
-                  padding: const EdgeInsets.only(top: 2),
-                  child: XAvatar(
+                  padding: const EdgeInsets.only(bottom: 5),
+                  child: Row(
+                    children: <Widget>[
+                      SizedBox(
+                        width: 40,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 13,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          item.whyShown!,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.inkSecondary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+              // Authentic X 2-column geometry: 12px edge + 40px circular avatar
+              // + 10px gutter, zero pill clutter so vertical weight matches X.
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  XAvatar(
                     name: item.author,
                     authorId: item.authorId,
                     avatarUrl: item.avatarUrl,
+                    size: 40,
                     isAnonymous: isAnon,
                     onTap: !isAnon && (item.authorId ?? 0) > 0
                         ? (onAuthorTap ??
                             () => context.push('/author/${item.authorId}'))
                         : null,
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      // Header: Author + Forum/Topic pills + Relative time + flush-right More menu
-                      Row(
-                        children: <Widget>[
-                          Expanded(
-                            child: Row(
-                              children: <Widget>[
-                                Flexible(
-                                  child: GestureDetector(
-                                    onTap: !isAnon && (item.authorId ?? 0) > 0
-                                        ? (onAuthorTap ??
-                                            () => context.push(
-                                                  '/author/${item.authorId}',
-                                                ))
-                                        : null,
-                                    child: Text(
-                                      item.author.isEmpty
-                                          ? '匿名用户'
-                                          : item.author,
-                                      style: TextStyle(
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: palette.inkPrimary,
-                                      ),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ),
-                                if (item.forumName.isNotEmpty) ...<Widget>[
-                                  const SizedBox(width: 6),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        // Single-line compact X header: Bold Name + muted Forum · Time + flush-right ···
+                        Row(
+                          children: <Widget>[
+                            Expanded(
+                              child: Row(
+                                children: <Widget>[
                                   Flexible(
-                                    flex: 0,
-                                    child: GestureDetector(
-                                      onTap: onForumTap ??
-                                          () => context.go(
-                                                '/forums?fid=${item.forumId}',
-                                              ),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: palette.surfaceElevated,
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                          border: Border.all(
-                                            color: palette.divider,
-                                          ),
-                                        ),
+                                    flex: 3,
+                                    child: MouseRegion(
+                                      cursor: !isAnon && (item.authorId ?? 0) > 0
+                                          ? SystemMouseCursors.click
+                                          : MouseCursor.defer,
+                                      child: GestureDetector(
+                                        onTap: !isAnon && (item.authorId ?? 0) > 0
+                                            ? (onAuthorTap ??
+                                                () => context.push(
+                                                      '/author/${item.authorId}',
+                                                    ))
+                                            : null,
                                         child: Text(
-                                          item.forumName,
+                                          item.author.isEmpty
+                                              ? '匿名用户'
+                                              : item.author,
                                           style: TextStyle(
-                                            fontSize: 11.5,
-                                            fontWeight: FontWeight.w600,
-                                            color: palette.inkSecondary,
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w700,
+                                            height: 1.25,
+                                            color: palette.inkPrimary,
                                           ),
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
@@ -205,208 +192,195 @@ class XFeedCard extends ConsumerWidget {
                                       ),
                                     ),
                                   ),
-                                ],
-                                if (timeStr.isNotEmpty) ...<Widget>[
-                                  Text(
-                                    ' · $timeStr',
-                                    style: TextStyle(
-                                      fontSize: 13,
-                                      color: palette.inkSecondary,
-                                      fontFeatures: XTheme.tabularFigures,
+                                  if (item.forumName.isNotEmpty) ...<Widget>[
+                                    Text(
+                                      ' · ',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        height: 1.25,
+                                        color: palette.inkSecondary,
+                                      ),
                                     ),
-                                  ),
+                                    Flexible(
+                                      flex: 2,
+                                      child: MouseRegion(
+                                        cursor: SystemMouseCursors.click,
+                                        child: GestureDetector(
+                                          onTap: onForumTap ??
+                                              () => context.go(
+                                                    '/forums?fid=${item.forumId}',
+                                                  ),
+                                          child: Text(
+                                            item.forumName,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w400,
+                                              height: 1.25,
+                                              color: palette.inkSecondary,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                  if (timeStr.isNotEmpty) ...<Widget>[
+                                    Flexible(
+                                      flex: 2,
+                                      child: Text(
+                                        ' · $timeStr',
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          height: 1.25,
+                                          color: palette.inkSecondary,
+                                          fontFeatures: XTheme.tabularFigures,
+                                        ),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
+                            Transform.translate(
+                              offset: const Offset(6, 0),
+                              child: _FeedMoreMenu(
+                                item: item,
+                                hepanUrl:
+                                    config.hepanThreadUrl(item.threadId),
+                                onNotInterested: onNotInterested,
+                              ),
+                            ),
+                          ],
+                        ),
+
+                        const SizedBox(height: 2),
+
+                        // Crisp title + tight 2-line excerpt (no double-pill bloat)
+                        Text(
+                          item.subject,
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                            height: 1.35,
+                            color: palette.inkPrimary,
                           ),
-                          const SizedBox(width: 4),
-                          Transform.translate(
-                            offset: const Offset(6, 0),
-                            child: _FeedMoreMenu(
-                              item: item,
-                              hepanUrl: config.hepanThreadUrl(item.threadId),
-                              onNotInterested: onNotInterested,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (item.excerpt.trim().isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 3),
+                          Text(
+                            item.excerpt.trim(),
+                            style: TextStyle(
+                              fontSize: 14.2,
+                              height: 1.38,
+                              color: palette.inkSecondary,
+                            ),
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+
+                        // Media Grid (1/2/3/4 rounded 16px)
+                        if (mediaItems.isNotEmpty) ...<Widget>[
+                          const SizedBox(height: 8),
+                          XMediaGrid(items: mediaItems),
+                        ],
+
+                        // Unread progress indicator (minimal inline accent text)
+                        if (item.readProgress != null &&
+                            item.readProgress!.unreadReplies > 0) ...<Widget>[
+                          const SizedBox(height: 5),
+                          Text(
+                            '读到 #${item.readProgress!.lastFloor} · '
+                            '${item.readProgress!.unreadReplies} 条新回复',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: palette.accent,
+                              fontFeatures: XTheme.tabularFigures,
                             ),
                           ),
                         ],
-                      ),
 
-                      const SizedBox(height: 3),
+                        const SizedBox(height: 2),
 
-                      // Selectable Subject title (15.5px SemiBold) + Excerpt (2–3 lines)
-                      SelectionArea(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Text(
-                              item.subject,
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w600,
-                                height: 1.36,
-                                color: palette.inkPrimary,
+                        // Bottom 5-slot X action row aligned flush with text column
+                        Transform.translate(
+                          offset: const Offset(-7, 0),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: <Widget>[
+                              XActionIconButton(
+                                icon: Icons.chat_bubble_outline_rounded,
+                                activeColor: palette.actionReply,
+                                count: item.replyCount,
+                                tooltip: '回复',
+                                semanticLabel: '回复 ${item.replyCount}',
+                                onTap: onReplyTap ??
+                                    onTap ??
+                                    () => context
+                                        .push('/thread/${item.threadId}'),
                               ),
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            if (item.excerpt.trim().isNotEmpty) ...<Widget>[
-                              const SizedBox(height: 4),
-                              Text(
-                                item.excerpt.trim(),
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  height: 1.44,
-                                  color: palette.inkSecondary,
-                                ),
-                                maxLines: 3,
-                                overflow: TextOverflow.ellipsis,
+                              XActionIconButton(
+                                icon: Icons.share_outlined,
+                                activeColor: palette.actionShare,
+                                tooltip: '复制河畔链接',
+                                semanticLabel: '分享',
+                                onTap: () async {
+                                  final url =
+                                      config.hepanThreadUrl(item.threadId);
+                                  await Clipboard.setData(
+                                    ClipboardData(text: url),
+                                  );
+                                  ref.read(xToastProvider.notifier).show(
+                                        '已复制河畔原帖链接',
+                                        kind: XToastKind.success,
+                                      );
+                                },
+                              ),
+                              XActionIconButton(
+                                icon: Icons.favorite_border_rounded,
+                                activeIcon: Icons.favorite_rounded,
+                                activeColor: palette.actionLike,
+                                count: item.supportCount,
+                                active: item.userReaction == 'support',
+                                tooltip: '赞',
+                                semanticLabel: '赞 ${item.supportCount}',
+                                onTap: onLikeTap,
+                              ),
+                              XActionIconButton(
+                                icon: Icons.thumb_down_outlined,
+                                activeIcon: Icons.thumb_down_rounded,
+                                activeColor: palette.actionDislike,
+                                count: item.opposeCount,
+                                active: item.userReaction == 'against',
+                                tooltip: '踩',
+                                semanticLabel: '踩 ${item.opposeCount}',
+                                onTap: onDislikeTap,
+                              ),
+                              XActionIconButton(
+                                icon: Icons.bookmark_border_rounded,
+                                activeIcon: Icons.bookmark_rounded,
+                                activeColor: palette.actionBookmark,
+                                active: item.bookmarked,
+                                tooltip: item.bookmarked ? '取消收藏' : '收藏',
+                                semanticLabel: item.bookmarked ? '已收藏' : '收藏',
+                                onTap: onBookmarkTap,
                               ),
                             ],
-                          ],
-                        ),
-                      ),
-
-                      // Media Grid (1/2/3/4 rounded 16px)
-                      if (mediaItems.isNotEmpty) ...<Widget>[
-                        const SizedBox(height: 10),
-                        XMediaGrid(items: mediaItems),
-                      ],
-
-                      // Topic badge + Reading progress watermark pills (wrapped safely for narrow viewports)
-                      if ((item.topicLabel != null &&
-                              item.topicLabel!.isNotEmpty &&
-                              item.topicLabel != item.forumName) ||
-                          (item.readProgress != null &&
-                              item.readProgress!.unreadReplies > 0)) ...<Widget>[
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 6,
-                          runSpacing: 4,
-                          children: <Widget>[
-                            if (item.topicLabel != null &&
-                                item.topicLabel!.isNotEmpty &&
-                                item.topicLabel != item.forumName)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 7,
-                                  vertical: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: palette.surfaceElevated,
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(color: palette.divider),
-                                ),
-                                child: Text(
-                                  '# ${item.topicLabel!}',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w600,
-                                    color: palette.inkSecondary,
-                                  ),
-                                ),
-                              ),
-                            if (item.readProgress != null &&
-                                item.readProgress!.unreadReplies > 0)
-                              Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 8,
-                                  vertical: 3,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: palette.accentSoft,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  '读到 #${item.readProgress!.lastFloor} · '
-                                  '${item.readProgress!.unreadReplies} 条新回复',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: palette.accent,
-                                    fontFeatures: XTheme.tabularFigures,
-                                  ),
-                                ),
-                              ),
-                          ],
+                          ),
                         ),
                       ],
-
-                      const SizedBox(height: 4),
-
-                      // Bottom 5-slot X action row: 回复 / 分享 / 赞(心形) / 踩 / 收藏
-                      // Optical -7px left offset aligns the first icon glyph flush
-                      // with author name & body text above it (per X spec).
-                      Transform.translate(
-                        offset: const Offset(-7, 0),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: <Widget>[
-                            XActionIconButton(
-                              icon: Icons.chat_bubble_outline_rounded,
-                              activeColor: palette.actionReply,
-                              count: item.replyCount,
-                              tooltip: '回复',
-                              semanticLabel: '回复 ${item.replyCount}',
-                              onTap: onReplyTap ??
-                                  onTap ??
-                                  () =>
-                                      context.push('/thread/${item.threadId}'),
-                            ),
-                            XActionIconButton(
-                              icon: Icons.share_outlined,
-                              activeColor: palette.actionShare,
-                              tooltip: '复制河畔链接',
-                              semanticLabel: '分享',
-                              onTap: () async {
-                                final url =
-                                    config.hepanThreadUrl(item.threadId);
-                                await Clipboard.setData(
-                                  ClipboardData(text: url),
-                                );
-                                ref.read(xToastProvider.notifier).show(
-                                      '已复制河畔原帖链接',
-                                      kind: XToastKind.success,
-                                    );
-                              },
-                            ),
-                            XActionIconButton(
-                              icon: Icons.favorite_border_rounded,
-                              activeIcon: Icons.favorite_rounded,
-                              activeColor: palette.actionLike,
-                              count: item.supportCount,
-                              active: item.userReaction == 'support',
-                              tooltip: '赞',
-                              semanticLabel: '赞 ${item.supportCount}',
-                              onTap: onLikeTap,
-                            ),
-                            XActionIconButton(
-                              icon: Icons.thumb_down_outlined,
-                              activeIcon: Icons.thumb_down_rounded,
-                              activeColor: palette.actionDislike,
-                              count: item.opposeCount,
-                              active: item.userReaction == 'against',
-                              tooltip: '踩',
-                              semanticLabel: '踩 ${item.opposeCount}',
-                              onTap: onDislikeTap,
-                            ),
-                            XActionIconButton(
-                              icon: Icons.bookmark_border_rounded,
-                              activeIcon: Icons.bookmark_rounded,
-                              activeColor: palette.actionBookmark,
-                              active: item.bookmarked,
-                              tooltip: item.bookmarked ? '取消收藏' : '收藏',
-                              semanticLabel: item.bookmarked ? '已收藏' : '收藏',
-                              onTap: onBookmarkTap,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

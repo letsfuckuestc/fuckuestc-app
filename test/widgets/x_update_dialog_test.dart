@@ -107,8 +107,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('关于与更新'));
+    await tester.pumpAndSettle();
+
     final checkBtn = find.byKey(const Key('settings_check_update_btn'));
-    await tester.scrollUntilVisible(checkBtn, 300);
+    await tester.ensureVisible(checkBtn);
     await tester.pumpAndSettle();
     await tester.tap(checkBtn);
     await tester.pumpAndSettle();

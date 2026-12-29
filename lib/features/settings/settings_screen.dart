@@ -10,6 +10,7 @@ import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_display_dialog.dart';
+import '../../shared/widgets/x_motion_widgets.dart';
 import '../../shared/widgets/x_toast.dart';
 import '../../shared/widgets/x_update_dialog.dart';
 import 'preferences_sections.dart';
@@ -31,7 +32,17 @@ class SettingsScreen extends ConsumerStatefulWidget {
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends ConsumerState<SettingsScreen> {
+class _SettingsScreenState extends ConsumerState<SettingsScreen>
+    with SingleTickerProviderStateMixin {
+  static const List<String> _kTabLabels = <String>[
+    '外观与阅读',
+    '账号与河畔',
+    '内容与推荐',
+    '网络与缓存',
+    '关于与更新',
+  ];
+
+  late final TabController _tabController;
   final TextEditingController _c1ProxyUrlController = TextEditingController();
   final TextEditingController _c2ProxyUrlController = TextEditingController();
   bool _syncedControllers = false;
@@ -49,12 +60,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void initState() {
     super.initState();
+    _tabController = TabController(length: _kTabLabels.length, vsync: this);
     unawaited(_refreshPendingCount());
     unawaited(_loadRemotePreferences());
   }
 
   @override
   void dispose() {
+    _tabController.dispose();
     _c1ProxyUrlController.dispose();
     _c2ProxyUrlController.dispose();
     super.dispose();
@@ -257,468 +270,529 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     return Scaffold(
       backgroundColor: palette.surface,
-      body: CustomScrollView(
-        slivers: <Widget>[
-          const SliverAppBar(
-            pinned: true,
-            title: Text('设置'),
-          ),
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 40),
-            sliver: SliverList.list(
+      body: Column(
+        children: <Widget>[
+          SafeArea(
+            bottom: false,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                // Section 1: X Display (Light / Dim / Lights Out + 6 Accents)
-                const _SectionHeader(
-                  title: '外观显示（X Display）',
-                  subtitle: '纯白 Light · 暗蓝 Dim (#15202B) · 纯黑 Lights Out (#000000)',
-                ),
-                const SizedBox(height: 10),
-                const XDisplayPicker(),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 2: Local Reading Preferences
-                const _SectionHeader(
-                  title: '阅读偏好',
-                  subtitle: '字体大小倍率、列表卡片密度与帖子每页楼层数（本机持久保存）',
-                ),
-                const SizedBox(height: 10),
-                const ReadingPreferencesCard(),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 3: Accounts & Cloud Hepan Binding
-                const _SectionHeader(
-                  title: '账号与河畔云端绑定',
-                  subtitle: '归档账号、云端河畔密码绑定与本机直连会话分离管理',
-                ),
-                const SizedBox(height: 10),
-                Material(
-                  color: palette.surfaceElevated,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: palette.divider),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 6),
+                  child: Row(
                     children: <Widget>[
-                      ListTile(
+                      Text(
+                        '设置',
+                        style: TextStyle(
+                          fontSize: 20,
+                          fontWeight: FontWeight.w800,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        'v${config.appVersion}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: palette.inkTertiary,
+                          fontFeatures: XTheme.tabularFigures,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border(bottom: BorderSide(color: palette.divider)),
+                  ),
+                  child: TabBar(
+                    controller: _tabController,
+                    isScrollable: true,
+                    tabAlignment: TabAlignment.start,
+                    tabs: <Tab>[
+                      for (final label in _kTabLabels) Tab(text: label),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: XAnimatedTabView(
+              controller: _tabController,
+              children: <Widget>[
+                // Tab 0: 外观与阅读
+                ListView(
+                  key: const PageStorageKey<String>('settings_tab_appearance'),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                  children: <Widget>[
+                    const _SectionHeader(
+                      title: '外观显示（X Display）',
+                      subtitle: '纯白 Light · 暗蓝 Dim (#15202B) · 纯黑 Lights Out (#000000) · 9 款站点图标',
+                    ),
+                    const SizedBox(height: 10),
+                    const XDisplayPicker(),
+                    const SizedBox(height: 24),
+                    Divider(color: palette.divider, height: 1),
+                    const SizedBox(height: 20),
+                    const _SectionHeader(
+                      title: '阅读偏好',
+                      subtitle: '字体大小倍率、列表卡片密度与帖子每页楼层数（本机持久保存）',
+                    ),
+                    const SizedBox(height: 10),
+                    const ReadingPreferencesCard(),
+                  ],
+                ),
+
+                // Tab 1: 账号与河畔
+                ListView(
+                  key: const PageStorageKey<String>('settings_tab_account'),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                  children: <Widget>[
+                    const _SectionHeader(
+                      title: '账号与河畔云端绑定',
+                      subtitle: '归档账号、云端河畔密码绑定与本机直连会话分离管理',
+                    ),
+                    const SizedBox(height: 10),
+                    Material(
+                      color: palette.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: palette.divider),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: <Widget>[
+                          ListTile(
+                            leading: Icon(
+                              Icons.verified_user_outlined,
+                              color: palette.accent,
+                            ),
+                            title: Text(
+                              session.isAuthenticated
+                                  ? '归档账号：@${session.bootstrap?.user.username ?? '已登录'}'
+                                  : (session.isDemoMode
+                                      ? '归档账号：离线演示模式'
+                                      : '归档账号：未登录'),
+                            ),
+                            subtitle: const Text('OAuth 2.0 PKCE / Device Code'),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                if (session.isAuthenticated) {
+                                  clearFailedImageUrlCache();
+                                  await ref
+                                      .read(authSessionProvider.notifier)
+                                      .signOutFuckuestc();
+                                  if (context.mounted) context.go('/login');
+                                } else {
+                                  await context.push('/login');
+                                }
+                              },
+                              child:
+                                  Text(session.isAuthenticated ? '退出' : '登录'),
+                            ),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
+                            leading: Icon(
+                              Icons.cable_rounded,
+                              color: session.hepanSession != null ||
+                                      session.bbsBinding
+                                              ?.savedPasswordEnabled ==
+                                          true
+                                  ? palette.statusConnected
+                                  : (session.hasServerHepanFallback
+                                      ? palette.accent
+                                      : palette.inkSecondary),
+                            ),
+                            title: Text(
+                              session.bbsBinding != null
+                                  ? '云端河畔绑定：@${session.bbsBinding!.bbsUsername}'
+                                  : (session.hepanSession != null
+                                      ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
+                                      : '清水河畔：未绑定 / 未直连'),
+                            ),
+                            subtitle: Text(
+                              session.bbsBinding?.savedPasswordEnabled == true
+                                  ? '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登'
+                                  : (session.hepanSession != null
+                                      ? '本机 IP 直发赞 / 踩 / 回复'
+                                      : '前往管理云端河畔绑定或本机直连会话'),
+                            ),
+                            trailing: TextButton(
+                              onPressed: () => context.push('/hepan-connect'),
+                              child: const Text('管理'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+
+                // Tab 2: 内容与推荐
+                ListView(
+                  key: const PageStorageKey<String>('settings_tab_content'),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                  children: <Widget>[
+                    _SectionHeader(
+                      title: '内容过滤与护栏',
+                      subtitle: _prefsLoading
+                          ? '正在从云端同步账号过滤偏好…'
+                          : '多标签隐藏（7 项）与内容安全护栏（5 项），全端实时同步',
+                    ),
+                    const SizedBox(height: 10),
+                    _buildTagAndGuardSection(palette),
+                    const SizedBox(height: 24),
+                    Divider(color: palette.divider, height: 1),
+                    const SizedBox(height: 20),
+                    const _SectionHeader(
+                      title: '话题、画风与推荐算法偏好',
+                      subtitle: '自定义关注/屏蔽话题、10 维内容画风与「为我推荐」排序参数',
+                    ),
+                    const SizedBox(height: 10),
+                    _buildInterestsAndRankingSection(context, palette),
+                    const SizedBox(height: 24),
+                    Divider(color: palette.divider, height: 1),
+                    const SizedBox(height: 20),
+                    const _SectionHeader(
+                      title: '版面与作者屏蔽 / 关注管理',
+                      subtitle: '集中查看并一键解除已屏蔽的版面与作者',
+                    ),
+                    const SizedBox(height: 10),
+                    Material(
+                      color: palette.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: palette.divider),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListTile(
                         leading: Icon(
-                          Icons.verified_user_outlined,
+                          Icons.shield_outlined,
                           color: palette.accent,
                         ),
-                        title: Text(
-                          session.isAuthenticated
-                              ? '归档账号：@${session.bootstrap?.user.username ?? '已登录'}'
-                              : (session.isDemoMode
-                                  ? '归档账号：离线演示模式'
-                                  : '归档账号：未登录'),
-                        ),
-                        subtitle: const Text('OAuth 2.0 PKCE / Device Code'),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            if (session.isAuthenticated) {
-                              clearFailedImageUrlCache();
-                              await ref
-                                  .read(authSessionProvider.notifier)
-                                  .signOutFuckuestc();
-                              if (context.mounted) context.go('/login');
-                            } else {
-                              await context.push('/login');
-                            }
-                          },
-                          child: Text(session.isAuthenticated ? '退出' : '登录'),
-                        ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      ListTile(
-                        leading: Icon(
-                          Icons.cable_rounded,
-                          color: session.hepanSession != null ||
-                                  session.bbsBinding?.savedPasswordEnabled ==
-                                      true
-                              ? palette.statusConnected
-                              : (session.hasServerHepanFallback
-                                  ? palette.accent
-                                  : palette.inkSecondary),
-                        ),
-                        title: Text(
-                          session.bbsBinding != null
-                              ? '云端河畔绑定：@${session.bbsBinding!.bbsUsername}'
-                              : (session.hepanSession != null
-                                  ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
-                                  : '清水河畔：未绑定 / 未直连'),
-                        ),
+                        title: const Text('管理屏蔽与关注清单'),
                         subtitle: Text(
-                          session.bbsBinding?.savedPasswordEnabled == true
-                              ? '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登'
-                              : (session.hepanSession != null
-                                  ? '本机 IP 直发赞 / 踩 / 回复'
-                                  : '前往管理云端河畔绑定或本机直连会话'),
-                        ),
-                        trailing: TextButton(
-                          onPressed: () => context.push('/hepan-connect'),
-                          child: const Text('管理'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 4: Persistent Disk Media Cache & Offline Sync
-                const _SectionHeader(
-                  title: '缓存与离线同步',
-                  subtitle: '查看真实持久化磁盘缓存占用、一键清零图片/头像缓存与冲刷离线队列',
-                ),
-                const SizedBox(height: 10),
-                const MediaCacheStatsCard(),
-                const SizedBox(height: 10),
-                Material(
-                  color: palette.surfaceElevated,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: palette.divider),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: <Widget>[
-                      ListTile(
-                        leading: const Icon(Icons.sync_outlined),
-                        title: const Text('待同步赞踩记账'),
-                        subtitle: Text(
-                          '当前队列：$_pendingSyncCount 条',
+                          '已屏蔽版面 ${_forumPrefs.muted.length} · '
+                          '收藏版面 ${_forumPrefs.favorites.length} · '
+                          '关注作者 ${_authorPrefs.followed.length} · '
+                          '屏蔽作者 ${_authorPrefs.muted.length}',
                           style: const TextStyle(
                             fontFeatures: XTheme.tabularFigures,
                           ),
                         ),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            final summary = await ref
-                                .read(reactionSyncWorkerProvider)
-                                .drainOnce();
-                            await _refreshPendingCount();
-                            ref.read(xToastProvider.notifier).show(
-                                  '同步完成：成功 ${summary.synced} 条，剩余 ${summary.deferred} 条',
-                                );
-                          },
-                          child: const Text('立即同步'),
-                        ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.cleaning_services_outlined),
-                        title: const Text('清除列表与帖子快照缓存'),
-                        subtitle: const Text('仅清理离线列表缓存，不影响登录态与主题'),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            clearFailedImageUrlCache();
-                            await ref.read(localStoreProvider).clearCaches();
-                            ref
-                                .read(hepanDirectClientProvider)
-                                .clearLiveCache();
-                            ref.read(xToastProvider.notifier).show(
-                                  '已清除本地列表缓存',
-                                  kind: XToastKind.success,
-                                );
-                          },
-                          child: const Text('清除'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 5: Content Filters (7-bit hide_mask) & Guardrails (5-bit guard_mask)
-                _SectionHeader(
-                  title: '内容过滤与护栏',
-                  subtitle: _prefsLoading
-                      ? '正在从云端同步账号过滤偏好…'
-                      : '多标签隐藏（7 项）与内容安全护栏（5 项），全端实时同步',
-                ),
-                const SizedBox(height: 10),
-                _buildTagAndGuardSection(palette),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 6: Topics / Styles / Ranking Algorithm / Implicit Profile
-                const _SectionHeader(
-                  title: '话题、画风与推荐算法偏好',
-                  subtitle: '自定义关注/屏蔽话题、10 维内容画风与「为我推荐」排序参数',
-                ),
-                const SizedBox(height: 10),
-                _buildInterestsAndRankingSection(context, palette),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 7: Forum & Author Mute / Follow Management
-                const _SectionHeader(
-                  title: '版面与作者屏蔽 / 关注管理',
-                  subtitle: '集中查看并一键解除已屏蔽的版面与作者',
-                ),
-                const SizedBox(height: 10),
-                Material(
-                  color: palette.surfaceElevated,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: palette.divider),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: ListTile(
-                    leading: Icon(
-                      Icons.shield_outlined,
-                      color: palette.accent,
-                    ),
-                    title: const Text('管理屏蔽与关注清单'),
-                    subtitle: Text(
-                      '已屏蔽版面 ${_forumPrefs.muted.length} · '
-                      '收藏版面 ${_forumPrefs.favorites.length} · '
-                      '关注作者 ${_authorPrefs.followed.length} · '
-                      '屏蔽作者 ${_authorPrefs.muted.length}',
-                      style: const TextStyle(
-                        fontFeatures: XTheme.tabularFigures,
-                      ),
-                    ),
-                    trailing: const Icon(Icons.chevron_right_rounded),
-                    onTap: () {
-                      if (!session.isAuthenticated) {
-                        ref.read(xToastProvider.notifier).show(
-                              '请先登录正式账号以管理版面与作者偏好',
-                              kind: XToastKind.warning,
-                            );
-                        return;
-                      }
-                      unawaited(
-                        showForumAuthorModerationSheet(
-                          context,
-                          ref: ref,
-                          initialForumPrefs: _forumPrefs,
-                          initialAuthorPrefs: _authorPrefs,
-                          forumNamesById: forumNamesById,
-                          onChanged: () => unawaited(_loadRemotePreferences()),
-                        ),
-                      );
-                    },
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 20),
-
-                // Section 8: Split Proxy Router (Archive vs Direct Hepan)
-                const _SectionHeader(
-                  title: '双通道独立代理路由',
-                  subtitle: '互不干扰：可让归档服务走代理、同时让河畔直连走校园网/本机直连',
-                ),
-                const SizedBox(height: 12),
-                _ProxyEndpointCard(
-                  title: 'Client 1 · 清水河畔归档与检索',
-                  hostHint: config.bbsOrigin,
-                  config: proxy.fuckuestc,
-                  urlController: _c1ProxyUrlController,
-                  onModeChanged: (mode) {
-                    unawaited(
-                      ref.read(dualProxyConfigProvider.notifier).update(
-                            proxy.copyWith(
-                              fuckuestc: proxy.fuckuestc.copyWith(mode: mode),
-                            ),
-                          ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 12),
-                _ProxyEndpointCard(
-                  title: 'Client 2 · 清水河畔原生直连（默认直连）',
-                  hostHint: config.hepanOrigin,
-                  config: proxy.hepanDirect,
-                  urlController: _c2ProxyUrlController,
-                  onModeChanged: (mode) {
-                    unawaited(
-                      ref.read(dualProxyConfigProvider.notifier).update(
-                            proxy.copyWith(
-                              hepanDirect:
-                                  proxy.hepanDirect.copyWith(mode: mode),
-                            ),
-                          ),
-                    );
-                  },
-                ),
-                if (_proxyError != null) ...<Widget>[
-                  const SizedBox(height: 8),
-                  Text(
-                    _proxyError!,
-                    style: TextStyle(fontSize: 12.5, color: palette.statusError),
-                  ),
-                ],
-                const SizedBox(height: 12),
-                Align(
-                  alignment: Alignment.centerRight,
-                  child: FilledButton(
-                    onPressed: () => _saveProxyConfig(proxy),
-                    child: const Text('保存代理配置'),
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-                Divider(color: palette.divider, height: 1),
-                const SizedBox(height: 16),
-
-                // Section 9: About, Changelog & In-App Auto Update
-                const _SectionHeader(
-                  title: '版本与更新',
-                  subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与更新日志',
-                ),
-                const SizedBox(height: 10),
-                Material(
-                  color: palette.surfaceElevated,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(16),
-                    side: BorderSide(color: palette.divider),
-                  ),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    children: <Widget>[
-                      ListTile(
-                        leading: Stack(
-                          clipBehavior: Clip.none,
-                          children: <Widget>[
-                            Icon(
-                              Icons.system_update_alt_rounded,
-                              color: updateState.hasUpdate
-                                  ? palette.accent
-                                  : palette.inkSecondary,
-                            ),
-                            if (updateState.hasUpdate)
-                              Positioned(
-                                right: -2,
-                                top: -2,
-                                child: Container(
-                                  width: 8,
-                                  height: 8,
-                                  decoration: BoxDecoration(
-                                    color: palette.accent,
-                                    shape: BoxShape.circle,
-                                  ),
-                                ),
-                              ),
-                          ],
-                        ),
-                        title: Text(
-                          '当前版本 v${config.appVersion}',
-                          style: const TextStyle(
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                        ),
-                        subtitle: Text(
-                          switch (updateState.status) {
-                            AppUpdateStatus.checking => '正在检查最新版本…',
-                            AppUpdateStatus.available ||
-                            AppUpdateStatus.downloading ||
-                            AppUpdateStatus.verifying ||
-                            AppUpdateStatus.readyToInstall ||
-                            AppUpdateStatus.installing ||
-                            AppUpdateStatus.manualActionRequired =>
-                              '发现新版本 ${updateState.result?.manifest.tag ?? ''}，点击查看更新详情',
-                            AppUpdateStatus.upToDate => '当前已是最新版本',
-                            AppUpdateStatus.error =>
-                              updateState.errorMessage ?? '检查更新失败，可重试',
-                            AppUpdateStatus.idle =>
-                              '通过 Client 1 代理检查 GitHub Release 清单',
-                          },
-                        ),
-                        trailing: updateState.status == AppUpdateStatus.checking
-                            ? const SizedBox(
-                                width: 18,
-                                height: 18,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : TextButton(
-                                key: const Key('settings_check_update_btn'),
-                                onPressed: () async {
-                                  if (updateState.hasUpdate &&
-                                      updateState.result != null) {
-                                    await showXUpdateDialog(context);
-                                    return;
-                                  }
-                                  final hasNew = await ref
-                                      .read(appUpdateProvider.notifier)
-                                      .checkForUpdate();
-                                  if (!context.mounted) return;
-                                  final latest = ref.read(appUpdateProvider);
-                                  if (hasNew && latest.result != null) {
-                                    await showXUpdateDialog(context);
-                                  } else if (latest.status ==
-                                      AppUpdateStatus.upToDate) {
-                                    ref.read(xToastProvider.notifier).show(
-                                          '当前已是最新版本 v${config.appVersion}',
-                                          kind: XToastKind.success,
-                                        );
-                                  } else if (latest.status ==
-                                          AppUpdateStatus.error &&
-                                      latest.errorMessage != null) {
-                                    ref.read(xToastProvider.notifier).show(
-                                          latest.errorMessage!,
-                                          kind: XToastKind.warning,
-                                        );
-                                  }
-                                },
-                                child: Text(
-                                  updateState.hasUpdate ? '立即更新' : '检查更新',
-                                ),
-                              ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      ListTile(
-                        key: const Key('settings_changelog_tile'),
-                        leading: const Icon(Icons.history_edu_outlined),
-                        title: const Text('更新日志'),
-                        subtitle: const Text('查看全站与客户端功能更新记录'),
                         trailing: const Icon(Icons.chevron_right_rounded),
-                        onTap: () => context.push('/changelog'),
+                        onTap: () {
+                          if (!session.isAuthenticated) {
+                            ref.read(xToastProvider.notifier).show(
+                                  '请先登录正式账号以管理版面与作者偏好',
+                                  kind: XToastKind.warning,
+                                );
+                            return;
+                          }
+                          unawaited(
+                            showForumAuthorModerationSheet(
+                              context,
+                              ref: ref,
+                              initialForumPrefs: _forumPrefs,
+                              initialAuthorPrefs: _authorPrefs,
+                              forumNamesById: forumNamesById,
+                              onChanged: () =>
+                                  unawaited(_loadRemotePreferences()),
+                            ),
+                          );
+                        },
                       ),
-                      Divider(color: palette.divider, height: 1),
-                      ListTile(
-                        leading: const Icon(Icons.open_in_new_rounded),
-                        title: const Text('发布记录与离线安装包'),
-                        subtitle: Text(config.githubRepo),
-                        trailing: TextButton(
-                          onPressed: () async {
-                            final uri =
-                                Uri.tryParse(config.githubReleasesPageUrl);
-                            if (uri != null) {
-                              await launchUrl(
-                                uri,
-                                mode: LaunchMode.externalApplication,
-                              );
-                            }
-                          },
-                          child: const Text('打开'),
+                    ),
+                  ],
+                ),
+
+                // Tab 3: 网络与缓存
+                ListView(
+                  key: const PageStorageKey<String>('settings_tab_network'),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                  children: <Widget>[
+                    const _SectionHeader(
+                      title: '缓存与离线同步',
+                      subtitle: '查看真实持久化磁盘缓存占用、一键清零图片/头像缓存与冲刷离线队列（表情库已离线内置）',
+                    ),
+                    const SizedBox(height: 10),
+                    const MediaCacheStatsCard(),
+                    const SizedBox(height: 10),
+                    Material(
+                      color: palette.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: palette.divider),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: <Widget>[
+                          ListTile(
+                            leading: const Icon(Icons.sync_outlined),
+                            title: const Text('待同步赞踩记账'),
+                            subtitle: Text(
+                              '当前队列：$_pendingSyncCount 条',
+                              style: const TextStyle(
+                                fontFeatures: XTheme.tabularFigures,
+                              ),
+                            ),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                final summary = await ref
+                                    .read(reactionSyncWorkerProvider)
+                                    .drainOnce();
+                                await _refreshPendingCount();
+                                ref.read(xToastProvider.notifier).show(
+                                      '同步完成：成功 ${summary.synced} 条，剩余 ${summary.deferred} 条',
+                                    );
+                              },
+                              child: const Text('立即同步'),
+                            ),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
+                            leading:
+                                const Icon(Icons.cleaning_services_outlined),
+                            title: const Text('清除列表与帖子快照缓存'),
+                            subtitle: const Text('仅清理离线列表缓存，不影响登录态与主题'),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                clearFailedImageUrlCache();
+                                await ref
+                                    .read(localStoreProvider)
+                                    .clearCaches();
+                                ref
+                                    .read(hepanDirectClientProvider)
+                                    .clearLiveCache();
+                                ref.read(xToastProvider.notifier).show(
+                                      '已清除本地列表缓存',
+                                      kind: XToastKind.success,
+                                    );
+                              },
+                              child: const Text('清除'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 24),
+                    Divider(color: palette.divider, height: 1),
+                    const SizedBox(height: 20),
+                    const _SectionHeader(
+                      title: '双通道独立代理路由',
+                      subtitle: '互不干扰：可让归档服务走代理、同时让河畔直连走校园网/本机直连',
+                    ),
+                    const SizedBox(height: 12),
+                    _ProxyEndpointCard(
+                      title: 'Client 1 · 清水河畔归档与检索',
+                      hostHint: config.bbsOrigin,
+                      config: proxy.fuckuestc,
+                      urlController: _c1ProxyUrlController,
+                      onModeChanged: (mode) {
+                        unawaited(
+                          ref.read(dualProxyConfigProvider.notifier).update(
+                                proxy.copyWith(
+                                  fuckuestc:
+                                      proxy.fuckuestc.copyWith(mode: mode),
+                                ),
+                              ),
+                        );
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    _ProxyEndpointCard(
+                      title: 'Client 2 · 清水河畔原生直连（默认直连）',
+                      hostHint: config.hepanOrigin,
+                      config: proxy.hepanDirect,
+                      urlController: _c2ProxyUrlController,
+                      onModeChanged: (mode) {
+                        unawaited(
+                          ref.read(dualProxyConfigProvider.notifier).update(
+                                proxy.copyWith(
+                                  hepanDirect:
+                                      proxy.hepanDirect.copyWith(mode: mode),
+                                ),
+                              ),
+                        );
+                      },
+                    ),
+                    if (_proxyError != null) ...<Widget>[
+                      const SizedBox(height: 8),
+                      Text(
+                        _proxyError!,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: palette.statusError,
                         ),
                       ),
                     ],
-                  ),
+                    const SizedBox(height: 12),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: FilledButton(
+                        onPressed: () => _saveProxyConfig(proxy),
+                        child: const Text('保存代理配置'),
+                      ),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 14),
-                Text(
-                  '双客户端隔离架构 · Flutter · Android / Linux / Windows',
-                  style: TextStyle(fontSize: 12.5, color: palette.inkSecondary),
+
+                // Tab 4: 关于与更新
+                ListView(
+                  key: const PageStorageKey<String>('settings_tab_about'),
+                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 36),
+                  children: <Widget>[
+                    const _SectionHeader(
+                      title: '版本与更新',
+                      subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与更新日志',
+                    ),
+                    const SizedBox(height: 10),
+                    Material(
+                      color: palette.surfaceElevated,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(16),
+                        side: BorderSide(color: palette.divider),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: Column(
+                        children: <Widget>[
+                          ListTile(
+                            leading: Stack(
+                              clipBehavior: Clip.none,
+                              children: <Widget>[
+                                Icon(
+                                  Icons.system_update_alt_rounded,
+                                  color: updateState.hasUpdate
+                                      ? palette.accent
+                                      : palette.inkSecondary,
+                                ),
+                                if (updateState.hasUpdate)
+                                  Positioned(
+                                    right: -2,
+                                    top: -2,
+                                    child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                        color: palette.accent,
+                                        shape: BoxShape.circle,
+                                      ),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            title: Text(
+                              '当前版本 v${config.appVersion}',
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w700,
+                                fontFeatures: XTheme.tabularFigures,
+                              ),
+                            ),
+                            subtitle: Text(
+                              switch (updateState.status) {
+                                AppUpdateStatus.checking => '正在检查最新版本…',
+                                AppUpdateStatus.available ||
+                                AppUpdateStatus.downloading ||
+                                AppUpdateStatus.verifying ||
+                                AppUpdateStatus.readyToInstall ||
+                                AppUpdateStatus.installing ||
+                                AppUpdateStatus.manualActionRequired =>
+                                  '发现新版本 ${updateState.result?.manifest.tag ?? ''}，点击查看更新详情',
+                                AppUpdateStatus.upToDate => '当前已是最新版本',
+                                AppUpdateStatus.error =>
+                                  updateState.errorMessage ?? '检查更新失败，可重试',
+                                AppUpdateStatus.idle =>
+                                  '通过 Client 1 代理检查 GitHub Release 清单',
+                              },
+                            ),
+                            trailing: updateState.status ==
+                                    AppUpdateStatus.checking
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                : TextButton(
+                                    key: const Key('settings_check_update_btn'),
+                                    onPressed: () async {
+                                      if (updateState.hasUpdate &&
+                                          updateState.result != null) {
+                                        await showXUpdateDialog(context);
+                                        return;
+                                      }
+                                      final hasNew = await ref
+                                          .read(appUpdateProvider.notifier)
+                                          .checkForUpdate();
+                                      if (!context.mounted) return;
+                                      final latest =
+                                          ref.read(appUpdateProvider);
+                                      if (hasNew && latest.result != null) {
+                                        await showXUpdateDialog(context);
+                                      } else if (latest.status ==
+                                          AppUpdateStatus.upToDate) {
+                                        ref.read(xToastProvider.notifier).show(
+                                              '当前已是最新版本 v${config.appVersion}',
+                                              kind: XToastKind.success,
+                                            );
+                                      } else if (latest.status ==
+                                              AppUpdateStatus.error &&
+                                          latest.errorMessage != null) {
+                                        ref.read(xToastProvider.notifier).show(
+                                              latest.errorMessage!,
+                                              kind: XToastKind.warning,
+                                            );
+                                      }
+                                    },
+                                    child: Text(
+                                      updateState.hasUpdate ? '立即更新' : '检查更新',
+                                    ),
+                                  ),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
+                            key: const Key('settings_changelog_tile'),
+                            leading: const Icon(Icons.history_edu_outlined),
+                            title: const Text('更新日志'),
+                            subtitle: const Text('查看全站与客户端功能更新记录'),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => context.push('/changelog'),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
+                            leading: const Icon(Icons.open_in_new_rounded),
+                            title: const Text('发布记录与离线安装包'),
+                            subtitle: Text(config.githubRepo),
+                            trailing: TextButton(
+                              onPressed: () async {
+                                final uri = Uri.tryParse(
+                                  config.githubReleasesPageUrl,
+                                );
+                                if (uri != null) {
+                                  await launchUrl(
+                                    uri,
+                                    mode: LaunchMode.externalApplication,
+                                  );
+                                }
+                              },
+                              child: const Text('打开'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    Text(
+                      '双客户端隔离架构 · 内置离线河畔表情库 · Flutter · Android / Linux / Windows',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),

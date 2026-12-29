@@ -1320,27 +1320,54 @@ class ThreadReplyComposer extends ConsumerStatefulWidget {
 class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
   bool _showEmojiPanel = false;
   bool _loadingEmojis = false;
+  String _selectedEmojiCategory = 'all';
   List<EmojiItem> _emojis = kDefaultFallbackEmojis;
-  bool _fetchedRemoteEmojis = false;
+  List<(String, String)> _emojiCategories = const <(String, String)>[];
+  bool _loadedEmojis = false;
 
   void _toggleEmojiPanel() {
     setState(() => _showEmojiPanel = !_showEmojiPanel);
-    if (_showEmojiPanel && !_fetchedRemoteEmojis) {
-      unawaited(_loadRemoteEmojis());
+    if (_showEmojiPanel && !_loadedEmojis) {
+      unawaited(_loadEmojis());
     }
   }
 
-  Future<void> _loadRemoteEmojis() async {
+  Future<void> _loadEmojis() async {
+    _loadedEmojis = true;
+    // Always prefer the built-in offline emoji pack (zero network, zero cache).
+    await BundledEmojiRegistry.instance.ensureLoaded();
+    final bundled = BundledEmojiRegistry.instance.entries;
+    if (bundled.isNotEmpty) {
+      if (!mounted) return;
+      final items = <EmojiItem>[
+        ...kDefaultFallbackEmojis.where((e) => e.isUnicode),
+        for (final b in bundled)
+          EmojiItem(
+            key: b.key,
+            kind: b.prefix,
+            id: '${b.code}',
+            code: b.token,
+            label: b.categoryLabel,
+            group: b.category.isEmpty ? b.prefix : b.category,
+          ),
+      ];
+      setState(() {
+        _emojis = items;
+        _emojiCategories = BundledEmojiRegistry.instance.categories;
+        _loadingEmojis = false;
+      });
+      return;
+    }
+
+    // Fallback to remote catalog ONLY when bundled assets are unavailable (e.g. headless tests).
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode || !session.isAuthenticated) {
-      _fetchedRemoteEmojis = true;
       return;
     }
     setState(() => _loadingEmojis = true);
     try {
       final fetched = await ref.read(fuckUestcClientProvider).fetchEmojis();
       if (!mounted) return;
-      _fetchedRemoteEmojis = true;
       if (fetched.isNotEmpty) {
         final merged = <EmojiItem>[
           ...kDefaultFallbackEmojis.where((e) => e.isUnicode),
@@ -1355,9 +1382,18 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
       }
     } catch (_) {
       if (!mounted) return;
-      _fetchedRemoteEmojis = true;
       setState(() => _loadingEmojis = false);
     }
+  }
+
+  List<EmojiItem> get _filteredEmojis {
+    if (_selectedEmojiCategory == 'all') return _emojis;
+    if (_selectedEmojiCategory == 'unicode') {
+      return _emojis.where((e) => e.isUnicode).toList(growable: false);
+    }
+    return _emojis
+        .where((e) => !e.isUnicode && e.group == _selectedEmojiCategory)
+        .toList(growable: false);
   }
 
   void _insertText(String prefix, [String suffix = '']) {
@@ -1651,7 +1687,7 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
                         key: const Key('x_reply_emoji_panel'),
                         margin: const EdgeInsets.only(top: 8),
                         padding: const EdgeInsets.all(8),
-                        constraints: const BoxConstraints(maxHeight: 168),
+                        constraints: const BoxConstraints(maxHeight: 210),
                         decoration: BoxDecoration(
                           color: palette.surfaceElevated,
                           borderRadius: BorderRadius.circular(12),
@@ -1661,52 +1697,128 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
                             ? const Center(
                                 child: CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : GridView.builder(
-                                shrinkWrap: true,
-                                gridDelegate:
-                                    const SliverGridDelegateWithMaxCrossAxisExtent(
-                                  maxCrossAxisExtent: 44,
-                                  mainAxisSpacing: 4,
-                                  crossAxisSpacing: 4,
-                                ),
-                                itemCount: _emojis.length,
-                                itemBuilder: (context, index) {
-                                  final emoji = _emojis[index];
-                                  return Tooltip(
-                                    message: emoji.label,
-                                    child: InkWell(
-                                      borderRadius: BorderRadius.circular(8),
-                                      onTap: () => _insertText(emoji.code),
-                                      child: Center(
-                                        child: emoji.isUnicode
-                                            ? Text(
-                                                emoji.code,
-                                                style: const TextStyle(
-                                                  fontSize: 20,
-                                                ),
-                                              )
-                                            : XNetworkImage(
-                                                url: emoji.url ??
-                                                    config.emojiUrl(
-                                                      emoji.kind,
-                                                      emoji.id,
-                                                    ),
-                                                width: 26,
-                                                height: 26,
-                                                fit: BoxFit.contain,
-                                                errorWidget: Text(
-                                                  emoji.code,
-                                                  style: TextStyle(
-                                                    fontSize: 10,
-                                                    color: palette.inkSecondary,
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  if (_emojiCategories.isNotEmpty) ...<Widget>[
+                                    SizedBox(
+                                      height: 30,
+                                      child: ListView(
+                                        scrollDirection: Axis.horizontal,
+                                        children: <Widget>[
+                                          for (final cat in <(String, String)>[
+                                            ('all', '全部'),
+                                            ('unicode', '常用'),
+                                            ..._emojiCategories,
+                                          ])
+                                            Padding(
+                                              padding: const EdgeInsets.only(
+                                                right: 6,
+                                              ),
+                                              child: ChoiceChip(
+                                                label: Text(
+                                                  cat.$2,
+                                                  style: const TextStyle(
+                                                    fontSize: 11.5,
                                                   ),
-                                                  overflow: TextOverflow.clip,
+                                                ),
+                                                selected:
+                                                    _selectedEmojiCategory ==
+                                                        cat.$1,
+                                                showCheckmark: false,
+                                                visualDensity:
+                                                    VisualDensity.compact,
+                                                onSelected: (_) => setState(
+                                                  () => _selectedEmojiCategory =
+                                                      cat.$1,
                                                 ),
                                               ),
+                                            ),
+                                        ],
                                       ),
                                     ),
-                                  );
-                                },
+                                    const SizedBox(height: 6),
+                                  ],
+                                  Flexible(
+                                    child: Builder(
+                                      builder: (context) {
+                                        final list = _filteredEmojis;
+                                        return GridView.builder(
+                                          shrinkWrap: true,
+                                          gridDelegate:
+                                              const SliverGridDelegateWithMaxCrossAxisExtent(
+                                            maxCrossAxisExtent: 44,
+                                            mainAxisSpacing: 4,
+                                            crossAxisSpacing: 4,
+                                          ),
+                                          itemCount: list.length,
+                                          itemBuilder: (context, index) {
+                                            final emoji = list[index];
+                                            final bundledAsset = emoji.isUnicode
+                                                ? null
+                                                : BundledEmojiRegistry.instance
+                                                    .assetPathFor(
+                                                    emoji.kind,
+                                                    emoji.id,
+                                                  );
+                                            return Tooltip(
+                                              message:
+                                                  '${emoji.label} ${emoji.code}',
+                                              child: InkWell(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                onTap: () =>
+                                                    _insertText(emoji.code),
+                                                child: Center(
+                                                  child: emoji.isUnicode
+                                                      ? Text(
+                                                          emoji.code,
+                                                          style:
+                                                              const TextStyle(
+                                                            fontSize: 20,
+                                                          ),
+                                                        )
+                                                      : (bundledAsset != null
+                                                          ? Image.asset(
+                                                              bundledAsset,
+                                                              width: 28,
+                                                              height: 28,
+                                                              fit: BoxFit
+                                                                  .contain,
+                                                            )
+                                                          : XNetworkImage(
+                                                              url: emoji.url ??
+                                                                  config
+                                                                      .emojiUrl(
+                                                                    emoji.kind,
+                                                                    emoji.id,
+                                                                  ),
+                                                              width: 26,
+                                                              height: 26,
+                                                              fit: BoxFit
+                                                                  .contain,
+                                                              errorWidget: Text(
+                                                                emoji.code,
+                                                                style:
+                                                                    TextStyle(
+                                                                  fontSize: 10,
+                                                                  color: palette
+                                                                      .inkSecondary,
+                                                                ),
+                                                                overflow:
+                                                                    TextOverflow
+                                                                        .clip,
+                                                              ),
+                                                            )),
+                                                ),
+                                              ),
+                                            );
+                                          },
+                                        );
+                                      },
+                                    ),
+                                  ),
+                                ],
                               ),
                       )
                     : const SizedBox.shrink(),

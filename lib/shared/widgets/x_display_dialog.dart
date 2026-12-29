@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/core.dart';
+import '../state/app_state.dart';
 import 'x_brand_icon.dart';
 
 /// Reusable X Display picker (3 background themes: Light `#FFFFFF`,
@@ -16,6 +17,7 @@ class XDisplayPicker extends ConsumerWidget {
     final palette = context.xPalette;
     final currentMode = ref.watch(xThemeModeProvider);
     final currentAccent = ref.watch(xAccentColorProvider);
+    final currentSiteIcon = ref.watch(siteIconProvider);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -156,7 +158,105 @@ class XDisplayPicker extends ConsumerWidget {
               ),
           ],
         ),
+
+        const SizedBox(height: 18),
+        Row(
+          children: <Widget>[
+            Text(
+              '站点图标',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: palette.inkSecondary,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              currentSiteIcon.label,
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: palette.accent,
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final icon in XSiteIcon.values)
+              _SiteIconTile(
+                icon: icon,
+                selected: icon == currentSiteIcon,
+                onTap: () => ref
+                    .read(readingPreferencesProvider.notifier)
+                    .setSiteIcon(icon),
+              ),
+          ],
+        ),
       ],
+    );
+  }
+}
+
+class _SiteIconTile extends StatelessWidget {
+  const _SiteIconTile({
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final XSiteIcon icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return Tooltip(
+      message: icon.label,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          key: Key('x_site_icon_${icon.slug}'),
+          onTap: onTap,
+          child: Container(
+            width: 84,
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+            decoration: BoxDecoration(
+              color: selected ? palette.accentSoft : palette.surfaceElevated,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(
+                color: selected ? palette.accent : palette.divider,
+                width: selected ? 1.8 : 1,
+              ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                XBrandIcon(
+                  size: 36,
+                  withSurfaceBadge: true,
+                  overrideIcon: icon,
+                ),
+                const SizedBox(height: 5),
+                Text(
+                  icon.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                    color: selected ? palette.accent : palette.inkSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

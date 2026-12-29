@@ -12,13 +12,13 @@ import 'x_brand_icon.dart';
 import 'x_display_dialog.dart';
 import 'x_pressable.dart';
 
-/// Responsive breakpoint thresholds:
-/// - Desktop 3-column (`>=1280px`): `272px` left nav + `maxWidth: 860` main + `330px` right sidebar (in `maxWidth: 1580`)
-/// - Desktop 2-column (`1024–1279px`): `272px` left nav + `maxWidth: 860` main
-/// - Tablet (`720–1023px`): `84px` icon rail with tooltips + `maxWidth: 860` main
-/// - Mobile (`<720px`): bottom 5-tab bar + slide-in X Drawer + FAB
-const double kDesktopShellBreakpoint = 1280.0;
-const double kDesktopLeftNavBreakpoint = 1024.0;
+/// Responsive breakpoint thresholds (aligned with official X desktop proportions):
+/// - Desktop 3-column (`>=1240px`): `260px` left nav + `640px` main + `350px` right sidebar (in `maxWidth: 1256`)
+/// - Desktop 2-column (`960–1239px`): `260px` left nav + `640px` main (in `maxWidth: 904`)
+/// - Tablet (`720–959px`): `76px` icon rail with tooltips + `640px` main
+/// - Mobile (`<720px`): icon-only 5-slot bottom bar (center Quick-Jump) + slide-in X Drawer (no floating FAB)
+const double kDesktopShellBreakpoint = 1240.0;
+const double kDesktopLeftNavBreakpoint = 960.0;
 const double kTabletShellBreakpoint = 720.0;
 
 class _NavDestination {
@@ -98,11 +98,11 @@ const List<_NavDestination> _kMobileBottomDestinations = <_NavDestination>[
     branchIndex: 1,
   ),
   _NavDestination(
-    label: '版面',
-    path: '/forums',
-    icon: Icons.grid_view_outlined,
-    activeIcon: Icons.grid_view_rounded,
-    branchIndex: 2,
+    label: '直达',
+    path: '__quick_jump__',
+    icon: Icons.bolt_rounded,
+    activeIcon: Icons.bolt_rounded,
+    branchIndex: -1,
   ),
   _NavDestination(
     label: '收藏',
@@ -174,11 +174,86 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
   final TextEditingController _rightSearchController = TextEditingController();
   int _navSeq = 0;
   int _actionSeq = 0;
+  double _mobileScrollAccum = 0.0;
+  DateTime? _lastChromeToggleAt;
 
   @override
   void initState() {
     super.initState();
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
+
+  @override
+  void didUpdateWidget(covariant XAdaptiveShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.selectedBranchIndex != widget.selectedBranchIndex ||
+        oldWidget.isDetailRoute != widget.isDetailRoute) {
+      _mobileScrollAccum = 0.0;
+      ref.read(mobileChromeHiddenProvider).value = false;
+    }
+  }
+
+  void _setMobileChromeHidden(bool hidden) {
+    final chromeHidden = ref.read(mobileChromeHiddenProvider);
+    if (chromeHidden.value == hidden) return;
+    chromeHidden.value = hidden;
+    _lastChromeToggleAt = DateTime.now();
+    _mobileScrollAccum = 0.0;
+  }
+
+  bool _handleMobileScroll(ScrollNotification notification) {
+    if (notification.metrics.axis != Axis.vertical) return false;
+    final metrics = notification.metrics;
+
+    // Auto-reveal whenever a tab/list shrinks below scrollable height or
+    // user overscrolls upward at a clamping edge (prevents stuck-hidden bars).
+    if (notification is ScrollMetricsNotification) {
+      if (metrics.maxScrollExtent < 180.0 || metrics.pixels <= 16.0) {
+        _setMobileChromeHidden(false);
+      }
+      return false;
+    }
+    if (notification is OverscrollNotification) {
+      if (notification.overscroll < -8.0) {
+        _setMobileChromeHidden(false);
+      }
+      return false;
+    }
+    if (notification is ScrollUpdateNotification) {
+      final delta = notification.scrollDelta ?? 0.0;
+      final pixels = metrics.pixels;
+
+      if (pixels <= 16.0 || metrics.maxScrollExtent < 180.0) {
+        _setMobileChromeHidden(false);
+        return false;
+      }
+
+      // Ignore synthetic scroll updates caused by the 220ms bar collapse/expand
+      // viewport-height delta so short lists near the end never bounce-oscillate.
+      final lastToggle = _lastChromeToggleAt;
+      if (lastToggle != null &&
+          DateTime.now().difference(lastToggle).inMilliseconds < 320) {
+        return false;
+      }
+
+      if (delta == 0.0) return false;
+      if ((delta > 0 && _mobileScrollAccum < 0) ||
+          (delta < 0 && _mobileScrollAccum > 0)) {
+        _mobileScrollAccum = 0.0;
+      }
+      _mobileScrollAccum += delta;
+
+      // Require >= 220px scroll extent before collapsing (~142px chrome height
+      // + safety margin) so collapsing never drops maxScrollExtent below pixels.
+      if (_mobileScrollAccum > 24.0 &&
+          pixels > 48.0 &&
+          metrics.maxScrollExtent >= 220.0) {
+        _setMobileChromeHidden(true);
+      } else if (_mobileScrollAccum < -18.0) {
+        _setMobileChromeHidden(false);
+      }
+    }
+    return false;
   }
 
   @override
@@ -336,16 +411,20 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
         backgroundColor: palette.surface,
         body: Center(
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1580),
+            constraints: BoxConstraints(
+              maxWidth: isDesktopThreeCol ? 1256 : 904,
+            ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
-                SizedBox(
-                  width: 272,
-                  child: _DesktopLeftNav(
-                    selectedIndex: widget.selectedBranchIndex,
-                    onSelect: widget.onSelectBranch,
-                    onQuickJump: _openQuickJumpSheet,
+                RepaintBoundary(
+                  child: SizedBox(
+                    width: 260,
+                    child: _DesktopLeftNav(
+                      selectedIndex: widget.selectedBranchIndex,
+                      onSelect: widget.onSelectBranch,
+                      onQuickJump: _openQuickJumpSheet,
+                    ),
                   ),
                 ),
                 VerticalDivider(
@@ -354,28 +433,26 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
                   color: palette.divider,
                 ),
                 Expanded(
-                  child: Align(
-                    alignment: Alignment.topCenter,
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 860),
-                      child: widget.body,
-                    ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: widget.body,
                   ),
                 ),
-                if (isDesktopThreeCol) ...<Widget>[
-                  VerticalDivider(
-                    width: 1,
-                    thickness: 1,
-                    color: palette.divider,
-                  ),
-                  SizedBox(
-                    width: 330,
-                    child: _DesktopRightSidebar(
-                      searchController: _rightSearchController,
-                      searchFocusNode: _rightSearchFocusNode,
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: palette.divider,
+                ),
+                if (isDesktopThreeCol)
+                  RepaintBoundary(
+                    child: SizedBox(
+                      width: 350,
+                      child: _DesktopRightSidebar(
+                        searchController: _rightSearchController,
+                        searchFocusNode: _rightSearchFocusNode,
+                      ),
                     ),
                   ),
-                ],
               ],
             ),
           ),
@@ -389,7 +466,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             SizedBox(
-              width: 84,
+              width: 76,
               child: _TabletIconRail(
                 selectedIndex: widget.selectedBranchIndex,
                 onSelect: widget.onSelectBranch,
@@ -404,7 +481,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
             Expanded(
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 860),
+                  constraints: const BoxConstraints(maxWidth: 640),
                   child: Container(
                     decoration: BoxDecoration(
                       border: Border(
@@ -420,28 +497,50 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
         ),
       );
     } else {
+      final chromeHidden = ref.watch(mobileChromeHiddenProvider);
       content = Scaffold(
         key: _scaffoldKey,
         backgroundColor: palette.surface,
         drawer: const _MobileXDrawer(),
-        body: widget.body,
-        floatingActionButton: widget.isDetailRoute
-            ? null
-            : SizedBox(
-                width: 56,
-                height: 56,
-                child: FloatingActionButton(
-                  heroTag: 'x_mobile_fab',
-                  tooltip: '直达帖子 / 快捷搜索',
-                  onPressed: _openQuickJumpSheet,
-                  child: const Icon(Icons.bolt_rounded, size: 26),
-                ),
-              ),
+        body: NotificationListener<ScrollNotification>(
+          onNotification: _handleMobileScroll,
+          child: widget.body,
+        ),
         bottomNavigationBar: widget.isDetailRoute
             ? null
-            : _MobileBottomTabBar(
-                selectedIndex: widget.selectedBranchIndex,
-                onSelect: widget.onSelectBranch,
+            : ValueListenableBuilder<bool>(
+                valueListenable: chromeHidden,
+                builder: (context, hidden, child) {
+                  final reduced = kReducedMotionGate(context);
+                  return ClipRect(
+                    child: AnimatedAlign(
+                      key: const Key('mobile_bottom_bar_collapse'),
+                      alignment: Alignment.topCenter,
+                      heightFactor: hidden ? 0.0 : 1.0,
+                      duration: reduced
+                          ? Duration.zero
+                          : const Duration(milliseconds: 220),
+                      curve: kEaseOut,
+                      child: AnimatedOpacity(
+                        opacity: hidden ? 0.0 : 1.0,
+                        duration: reduced
+                            ? Duration.zero
+                            : const Duration(milliseconds: 160),
+                        curve: kEaseOut,
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: _MobileBottomTabBar(
+                  selectedIndex: widget.selectedBranchIndex,
+                  onSelect: (branchIdx) {
+                    _mobileScrollAccum = 0.0;
+                    chromeHidden.value = false;
+                    widget.onSelectBranch(branchIdx);
+                  },
+                  onQuickJump: _openQuickJumpSheet,
+                ),
               ),
       );
     }
@@ -546,33 +645,30 @@ class _DesktopLeftNav extends ConsumerWidget {
         : (user != null ? '@${user.username}' : '未连接河畔');
 
     return SafeArea(
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-            child: ConstrainedBox(
-              constraints: BoxConstraints(
-                minHeight: (constraints.maxHeight - 32).clamp(0.0, double.infinity),
-              ),
-              child: IntrinsicHeight(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    // Brand header aligned on the exact same optical left guide (16px inset)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: XHoverSurface(
-                        borderRadius: BorderRadius.circular(999),
-                        onTap: () => onSelect(0),
-                        child: const Padding(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 10,
-                          ),
-                          child: _XBrandMark(),
+      child: CustomScrollView(
+        slivers: <Widget>[
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  // Brand header aligned on the exact same optical left guide (16px inset)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: XHoverSurface(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => onSelect(0),
+                      child: const Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 10,
                         ),
+                        child: _XBrandMark(),
                       ),
                     ),
+                  ),
                     const SizedBox(height: 12),
 
                     // X-proportion navigation capsules (52px height, 26px icon, 19px label)
@@ -739,10 +835,9 @@ class _DesktopLeftNav extends ConsumerWidget {
                 ),
               ),
             ),
-          );
-        },
-      ),
-    );
+          ],
+        ),
+      );
   }
 }
 
@@ -760,38 +855,39 @@ class _DesktopNavCapsule extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = context.xPalette;
-    return XHoverSurface(
-      borderRadius: BorderRadius.circular(999),
-      normalColor: selected
-          ? palette.accentSoft.withValues(alpha: 0.42)
-          : Colors.transparent,
-      hoverColor: palette.surfaceHover,
-      onTap: onTap,
-      child: SizedBox(
-        height: 52,
+    // Authentic X (Twitter) left-rail item: zero heavy colored active pill;
+    // uses solid filled icon + bold primary ink for the active destination and
+    // a clean content-hugging neutral pill strictly on mouse hover.
+    return Align(
+      alignment: Alignment.centerLeft,
+      child: XHoverSurface(
+        borderRadius: BorderRadius.circular(999),
+        hoverColor: palette.surfaceHover,
+        onTap: onTap,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 24, 12),
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               Icon(
                 selected ? destination.activeIcon : destination.icon,
                 size: 26,
-                color: selected ? palette.inkPrimary : palette.inkSecondary,
+                color: selected
+                    ? palette.inkPrimary
+                    : palette.inkPrimary.withValues(alpha: 0.78),
               ),
               const SizedBox(width: 18),
-              Expanded(
-                child: Text(
-                  destination.label,
-                  style: TextStyle(
-                    fontSize: 19,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    color: selected
-                        ? palette.inkPrimary
-                        : palette.inkPrimary.withValues(alpha: 0.88),
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+              Text(
+                destination.label,
+                style: TextStyle(
+                  fontSize: 19,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w400,
+                  color: selected
+                      ? palette.inkPrimary
+                      : palette.inkPrimary.withValues(alpha: 0.85),
                 ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
             ],
           ),
@@ -836,9 +932,7 @@ class _TabletIconRail extends ConsumerWidget {
                   message: dest.label,
                   child: XHoverSurface(
                     borderRadius: BorderRadius.circular(999),
-                    normalColor: selectedIndex == dest.branchIndex
-                        ? palette.accentSoft.withValues(alpha: 0.42)
-                        : Colors.transparent,
+                    hoverColor: palette.surfaceHover,
                     onTap: () => onSelect(dest.branchIndex),
                     child: SizedBox(
                       width: 52,
@@ -1294,10 +1388,12 @@ class _MobileBottomTabBar extends StatelessWidget {
   const _MobileBottomTabBar({
     required this.selectedIndex,
     required this.onSelect,
+    required this.onQuickJump,
   });
 
   final int selectedIndex;
   final ValueChanged<int> onSelect;
+  final VoidCallback onQuickJump;
 
   @override
   Widget build(BuildContext context) {
@@ -1310,51 +1406,62 @@ class _MobileBottomTabBar extends StatelessWidget {
       child: SafeArea(
         top: false,
         child: SizedBox(
-          height: 56,
+          height: 50,
           child: Row(
             children: <Widget>[
               for (final dest in _kMobileBottomDestinations)
                 Expanded(
-                  child: Semantics(
-                    button: true,
-                    selected: selectedIndex == dest.branchIndex,
-                    label: dest.label,
-                    child: InkWell(
-                      onTap: () => onSelect(dest.branchIndex),
-                      child: SizedBox(
-                        height: 56,
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            Icon(
-                              selectedIndex == dest.branchIndex
-                                  ? dest.activeIcon
-                                  : dest.icon,
-                              size: 24,
-                              color: selectedIndex == dest.branchIndex
-                                  ? palette.inkPrimary
-                                  : palette.inkSecondary,
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              dest.label,
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: selectedIndex == dest.branchIndex
-                                    ? FontWeight.w700
-                                    : FontWeight.w500,
-                                color: selectedIndex == dest.branchIndex
-                                    ? palette.inkPrimary
-                                    : palette.inkSecondary,
+                  child: dest.branchIndex == -1
+                      ? Semantics(
+                          button: true,
+                          label: '直达帖子 / 快捷搜索',
+                          child: Tooltip(
+                            message: '直达帖子 / 快捷搜索',
+                            child: InkWell(
+                              key: const Key('mobile_quick_jump_nav_btn'),
+                              onTap: onQuickJump,
+                              child: Center(
+                                child: Container(
+                                  width: 38,
+                                  height: 32,
+                                  decoration: BoxDecoration(
+                                    color: palette.accentSoft,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Icon(
+                                    dest.icon,
+                                    size: 21,
+                                    color: palette.accent,
+                                  ),
+                                ),
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
-                          ],
+                          ),
+                        )
+                      : Semantics(
+                          button: true,
+                          selected: selectedIndex == dest.branchIndex,
+                          label: dest.label,
+                          child: Tooltip(
+                            message: dest.label,
+                            child: InkWell(
+                              key: Key('mobile_nav_${dest.branchIndex}'),
+                              onTap: () => onSelect(dest.branchIndex),
+                              child: Center(
+                                child: Icon(
+                                  selectedIndex == dest.branchIndex
+                                      ? dest.activeIcon
+                                      : dest.icon,
+                                  size: 25,
+                                  color: selectedIndex == dest.branchIndex
+                                      ? palette.inkPrimary
+                                      : palette.inkSecondary,
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ),
                 ),
             ],
           ),
@@ -1481,6 +1588,17 @@ class _MobileXDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.of(context).pop();
                       context.go('/profile');
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.grid_view_outlined,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('版面目录'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go('/forums');
                     },
                   ),
                   ListTile(

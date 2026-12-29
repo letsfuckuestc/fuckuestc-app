@@ -7,14 +7,17 @@ import '../../shared/state/app_state.dart';
 /// Cached taxonomy provider fetching `/api/app/bootstrap` taxonomy with
 /// instant [FeedTaxonomy.defaults] fallback.
 final feedTaxonomyProvider = FutureProvider<FeedTaxonomy>((ref) async {
-  final session = ref.watch(authSessionProvider);
-  if (!session.isAuthenticated || session.isDemoMode) {
+  final (isAuthenticated, isDemoMode) = ref.watch(
+    authSessionProvider.select((s) => (s.isAuthenticated, s.isDemoMode)),
+  );
+  if (!isAuthenticated || isDemoMode) {
     return FeedTaxonomy.defaults;
   }
   return ref.read(fuckUestcClientProvider).fetchTaxonomy();
 });
 
-/// User-selected feed filter state shared across the Home timeline filter sheet.
+/// User-selected feed filter & recommendation adjustment state shared across
+/// the Home timeline top-right adjust sheet.
 @immutable
 class FeedFilterSelection {
   const FeedFilterSelection({
@@ -22,6 +25,9 @@ class FeedFilterSelection {
     this.hideMask,
     this.guardMask = 0,
     this.lens,
+    this.showRead = false,
+    this.relaxSkips = false,
+    this.stage = 'auto',
   });
 
   /// Selected topic slug or `group:<slug>` (`null` = all topics).
@@ -35,6 +41,15 @@ class FeedFilterSelection {
 
   /// Active discovery lens slug (`null` = none).
   final String? lens;
+
+  /// Temporarily show already-read threads in recommended/quality feeds.
+  final bool showRead;
+
+  /// Temporarily relax swipe-skip demotion in recommended/quality feeds.
+  final bool relaxSkips;
+
+  /// Historical exploration window (`auto | h1 | h2 | h3`).
+  final String stage;
 
   int get effectiveHideMask => hideMask ?? FeedTaxonomy.kDefaultHideMask;
 
@@ -50,6 +65,9 @@ class FeedFilterSelection {
       }
     }
     if (lens != null && lens!.isNotEmpty) count++;
+    if (showRead) count++;
+    if (relaxSkips) count++;
+    if (stage != 'auto') count++;
     return count;
   }
 
@@ -63,12 +81,18 @@ class FeedFilterSelection {
     int? guardMask,
     String? lens,
     bool clearLens = false,
+    bool? showRead,
+    bool? relaxSkips,
+    String? stage,
   }) {
     return FeedFilterSelection(
       topic: clearTopic ? null : (topic ?? this.topic),
       hideMask: clearHideMask ? null : (hideMask ?? this.hideMask),
       guardMask: guardMask ?? this.guardMask,
       lens: clearLens ? null : (lens ?? this.lens),
+      showRead: showRead ?? this.showRead,
+      relaxSkips: relaxSkips ?? this.relaxSkips,
+      stage: stage ?? this.stage,
     );
   }
 
@@ -79,19 +103,32 @@ class FeedFilterSelection {
             other.topic == topic &&
             other.hideMask == hideMask &&
             other.guardMask == guardMask &&
-            other.lens == lens);
+            other.lens == lens &&
+            other.showRead == showRead &&
+            other.relaxSkips == relaxSkips &&
+            other.stage == stage);
   }
 
   @override
-  int get hashCode => Object.hash(topic, hideMask, guardMask, lens);
+  int get hashCode => Object.hash(
+        topic,
+        hideMask,
+        guardMask,
+        lens,
+        showRead,
+        relaxSkips,
+        stage,
+      );
 }
 
-/// Opens the full Web-parity feed filter drawer/sheet (9 topic groups / 22 topics,
-/// 7-bit `hide_mask` + presets, 5-item `guard_mask`, 7 discovery `lens`).
+/// Opens the full Web-parity feed filter & recommendation adjustment sheet
+/// (read/skip/history controls, recommendation reason toggle, 9 topic groups /
+/// 22 topics, 7-bit `hide_mask` + presets, 5-item `guard_mask`, 7 `lens`).
 Future<FeedFilterSelection?> showFeedFilterSheet(
   BuildContext context, {
   required FeedTaxonomy taxonomy,
   required FeedFilterSelection initial,
+  FeedExhaustionMeta? exhaustionMeta,
 }) {
   return showModalBottomSheet<FeedFilterSelection>(
     context: context,
@@ -101,29 +138,36 @@ Future<FeedFilterSelection?> showFeedFilterSheet(
     builder: (ctx) => _FeedFilterSheetBody(
       taxonomy: taxonomy,
       initial: initial,
+      exhaustionMeta: exhaustionMeta,
     ),
   );
 }
 
-class _FeedFilterSheetBody extends StatefulWidget {
+class _FeedFilterSheetBody extends ConsumerStatefulWidget {
   const _FeedFilterSheetBody({
     required this.taxonomy,
     required this.initial,
+    this.exhaustionMeta,
   });
 
   final FeedTaxonomy taxonomy;
   final FeedFilterSelection initial;
+  final FeedExhaustionMeta? exhaustionMeta;
 
   @override
-  State<_FeedFilterSheetBody> createState() => _FeedFilterSheetBodyState();
+  ConsumerState<_FeedFilterSheetBody> createState() =>
+      _FeedFilterSheetBodyState();
 }
 
-class _FeedFilterSheetBodyState extends State<_FeedFilterSheetBody> {
+class _FeedFilterSheetBodyState extends ConsumerState<_FeedFilterSheetBody> {
   late String? _topic;
   late int _hideMask;
   late bool _explicitHideMask;
   late int _guardMask;
   late String? _lens;
+  late bool _showRead;
+  late bool _relaxSkips;
+  late String _stage;
   String? _expandedGroupSlug;
 
   @override
@@ -134,6 +178,9 @@ class _FeedFilterSheetBodyState extends State<_FeedFilterSheetBody> {
     _hideMask = widget.initial.effectiveHideMask;
     _guardMask = widget.initial.guardMask;
     _lens = widget.initial.lens;
+    _showRead = widget.initial.showRead;
+    _relaxSkips = widget.initial.relaxSkips;
+    _stage = widget.initial.stage;
 
     // Auto-expand the parent group of an active topic if selected.
     if (_topic != null && _topic!.isNotEmpty) {
@@ -175,6 +222,9 @@ class _FeedFilterSheetBodyState extends State<_FeedFilterSheetBody> {
       _hideMask = FeedTaxonomy.kDefaultHideMask;
       _guardMask = 0;
       _lens = null;
+      _showRead = false;
+      _relaxSkips = false;
+      _stage = 'auto';
       _expandedGroupSlug = null;
     });
   }
@@ -185,6 +235,9 @@ class _FeedFilterSheetBodyState extends State<_FeedFilterSheetBody> {
       hideMask: _explicitHideMask ? _hideMask : null,
       guardMask: _guardMask,
       lens: _lens,
+      showRead: _showRead,
+      relaxSkips: _relaxSkips,
+      stage: _stage,
     );
   }
 
@@ -255,6 +308,85 @@ class _FeedFilterSheetBodyState extends State<_FeedFilterSheetBody> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
+                      // 0. Recommendation & Read-State Adjustment (moved out of top feed banner)
+                      _SectionTitle(
+                        title: '推荐与已读调节',
+                        subtitle: () {
+                          final m = widget.exhaustionMeta;
+                          if (m != null &&
+                              (m.hiddenReadCount > 0 ||
+                                  m.demotedSkipCount > 0)) {
+                            final parts = <String>[];
+                            if (m.hiddenReadCount > 0) {
+                              parts.add('已跳过 ${m.hiddenReadCount} 条已读');
+                            }
+                            if (m.demotedSkipCount > 0) {
+                              parts.add('${m.demotedSkipCount} 条划过降权');
+                            }
+                            return parts.join(' · ');
+                          }
+                          return '按需切换已读展示、划过降权与历史窗口';
+                        }(),
+                      ),
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: <Widget>[
+                          _SelectChip(
+                            label: '临时显示已读',
+                            selected: _showRead,
+                            onTap: () =>
+                                setState(() => _showRead = !_showRead),
+                          ),
+                          _SelectChip(
+                            label: '放宽划过',
+                            selected: _relaxSkips,
+                            onTap: () =>
+                                setState(() => _relaxSkips = !_relaxSkips),
+                          ),
+                          for (final opt in const <(String, String)>[
+                            ('auto', '近期推荐'),
+                            ('h1', '历史探索 h1'),
+                            ('h2', '历史探索 h2'),
+                            ('h3', '更早神贴 h3'),
+                          ])
+                            _SelectChip(
+                              label: opt.$2,
+                              selected: _stage == opt.$1,
+                              onTap: () => setState(() => _stage = opt.$1),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        dense: true,
+                        title: Text(
+                          '显示推荐来源',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '在卡片顶部展示「常看版块」「综合热门」等来源标签',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                        value: ref.watch(showRecommendationReasonProvider),
+                        onChanged: (v) {
+                          ref
+                              .read(readingPreferencesProvider.notifier)
+                              .setShowRecommendationReason(v);
+                        },
+                      ),
+
+                      const SizedBox(height: 16),
+
                       // 1. Discovery Lenses (7 items)
                       const _SectionTitle(
                         title: '发现透镜',

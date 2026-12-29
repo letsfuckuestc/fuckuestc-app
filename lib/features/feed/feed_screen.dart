@@ -11,7 +11,6 @@ import '../../shared/utils/sample_data.dart';
 import '../../shared/widgets/x_adaptive_shell.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_brand_icon.dart';
-import '../../shared/widgets/x_display_dialog.dart';
 import '../../shared/widgets/x_feed_card.dart';
 import '../../shared/widgets/x_mismatch_dialog.dart';
 import '../../shared/widgets/x_motion_widgets.dart';
@@ -50,6 +49,8 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   FeedFilterSelection _filters = const FeedFilterSelection();
+  final Map<_FeedTabKind, FeedExhaustionMeta?> _exhaustionByTab =
+      <_FeedTabKind, FeedExhaustionMeta?>{};
 
   @override
   void initState() {
@@ -57,7 +58,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     _tabController = TabController(
       length: _FeedTabKind.values.length,
       vsync: this,
-    );
+    )..addListener(_onTabChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       if (ref.read(xNetworkImagesEnabledProvider)) {
@@ -66,154 +67,79 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     });
   }
 
+  void _onTabChanged() {
+    if (!mounted) return;
+    ref.read(mobileChromeHiddenProvider).value = false;
+  }
+
   @override
   void dispose() {
-    _tabController.dispose();
+    _tabController
+      ..removeListener(_onTabChanged)
+      ..dispose();
     super.dispose();
   }
 
   Future<void> _openFilterSheet() async {
     final taxonomy = ref.read(feedTaxonomyProvider).valueOrNull ??
         FeedTaxonomy.defaults;
+    final activeKind = _FeedTabKind.values[
+        _tabController.index.clamp(0, _FeedTabKind.values.length - 1)];
     final picked = await showFeedFilterSheet(
       context,
       taxonomy: taxonomy,
       initial: _filters,
+      exhaustionMeta: _exhaustionByTab[activeKind],
     );
     if (picked != null && picked != _filters && mounted) {
+      ref.read(mobileChromeHiddenProvider).value = false;
       setState(() => _filters = picked);
     }
   }
 
-  Widget _buildFilterButton(XPalette palette) {
+  Widget _buildAdjustIconButton(XPalette palette) {
     final count = _filters.activeFilterCount;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: InkWell(
-        key: const Key('x_feed_filter_button'),
-        borderRadius: BorderRadius.circular(999),
-        onTap: _openFilterSheet,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-          decoration: BoxDecoration(
-            color: count > 0 ? palette.accentSoft : palette.surfaceElevated,
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: count > 0 ? palette.accent : palette.divider,
-            ),
+    return IconButton(
+      key: const Key('x_feed_filter_button'),
+      tooltip: count > 0 ? '调整信息流与筛选（已启 $count 项）' : '调整信息流与筛选',
+      visualDensity: VisualDensity.compact,
+      onPressed: _openFilterSheet,
+      icon: Stack(
+        clipBehavior: Clip.none,
+        children: <Widget>[
+          Icon(
+            Icons.tune_rounded,
+            size: 21,
+            color: count > 0 ? palette.accent : palette.inkPrimary,
           ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Icon(
-                Icons.tune_rounded,
-                size: 16,
-                color: count > 0 ? palette.accent : palette.inkSecondary,
-              ),
-              const SizedBox(width: 5),
-              Text(
-                count > 0 ? '筛选 · $count' : '筛选',
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  color: count > 0 ? palette.accent : palette.inkPrimary,
-                  fontFeatures: XTheme.tabularFigures,
+          if (count > 0)
+            Positioned(
+              right: -3,
+              top: -3,
+              child: Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: palette.accent,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: palette.surface, width: 1.2),
                 ),
               ),
-            ],
-          ),
-        ),
+            ),
+        ],
       ),
     );
   }
 
-  Widget _buildActiveFilterStrip(XPalette palette, FeedTaxonomy taxonomy) {
-    if (!_filters.hasAnyCustomFilter) return const SizedBox.shrink();
-
-    final chips = <Widget>[];
-    if (_filters.topic != null && _filters.topic!.isNotEmpty) {
-      final label = taxonomy.topicLabelFor(_filters.topic) ?? _filters.topic!;
-      chips.add(
-        _ActiveFilterChip(
-          label: '话题：$label',
-          onRemove: () =>
-              setState(() => _filters = _filters.copyWith(clearTopic: true)),
-        ),
-      );
-    }
-    if (_filters.lens != null && _filters.lens!.isNotEmpty) {
-      final label = taxonomy.lensLabelFor(_filters.lens) ?? _filters.lens!;
-      chips.add(
-        _ActiveFilterChip(
-          label: '透镜：$label',
-          onRemove: () =>
-              setState(() => _filters = _filters.copyWith(clearLens: true)),
-        ),
-      );
-    }
-    if (_filters.guardMask != 0) {
-      for (final g in taxonomy.guards) {
-        if ((_filters.guardMask & g.bit) != 0) {
-          chips.add(
-            _ActiveFilterChip(
-              label: g.label,
-              onRemove: () => setState(
-                () => _filters = _filters.copyWith(
-                  guardMask: _filters.guardMask & ~g.bit,
-                ),
-              ),
-            ),
-          );
-        }
-      }
-    }
-    if (_filters.hideMask != null &&
-        _filters.hideMask != FeedTaxonomy.kDefaultHideMask) {
-      final hideLabel = _filters.hideMask == FeedTaxonomy.kCleanStreamHideMask
-          ? '净流过滤'
-          : (_filters.hideMask == 0 ? '隐藏标签：关闭' : '自定义隐藏标签');
-      chips.add(
-        _ActiveFilterChip(
-          label: hideLabel,
-          onRemove: () => setState(
-            () => _filters = _filters.copyWith(clearHideMask: true),
-          ),
-        ),
-      );
-    }
-
+  Widget _buildTabBarRow(
+    XPalette palette, {
+    required bool includeAdjustBtn,
+    double height = 54,
+  }) {
     return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(14, 7, 14, 7),
+      height: height,
       decoration: BoxDecoration(
         color: palette.surface,
-        border: Border(bottom: BorderSide(color: palette.divider)),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
-          children: <Widget>[
-            ...chips,
-            TextButton(
-              onPressed: () =>
-                  setState(() => _filters = const FeedFilterSelection()),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-              ),
-              child: const Text('清空', style: TextStyle(fontSize: 12)),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildTabBarRow(XPalette palette, {required bool includeFilterBtn}) {
-    return Container(
-      height: 48,
-      decoration: BoxDecoration(
-        color: palette.surface.withValues(alpha: 0.96),
         border: Border(bottom: BorderSide(color: palette.divider)),
       ),
       child: Row(
@@ -221,12 +147,18 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
           Expanded(
             child: TabBar(
               controller: _tabController,
+              dividerColor: Colors.transparent,
               tabs: <Tab>[
-                for (final kind in _FeedTabKind.values) Tab(text: kind.label),
+                for (final kind in _FeedTabKind.values)
+                  Tab(height: height - 1, text: kind.label),
               ],
             ),
           ),
-          if (includeFilterBtn) _buildFilterButton(palette),
+          if (includeAdjustBtn)
+            Padding(
+              padding: const EdgeInsets.only(right: 6),
+              child: _buildAdjustIconButton(palette),
+            ),
         ],
       ),
     );
@@ -239,8 +171,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     final isMobile = width < kTabletShellBreakpoint;
     final session = ref.watch(authSessionProvider);
     final user = session.bootstrap?.user;
-    final taxonomy = ref.watch(feedTaxonomyProvider).valueOrNull ??
-        FeedTaxonomy.defaults;
+    final chromeHidden = ref.watch(mobileChromeHiddenProvider);
 
     final tabView = XAnimatedTabView(
       controller: _tabController,
@@ -251,70 +182,95 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
             tabController: _tabController,
             tabIndex: kind.index,
             filters: _filters,
-            usePrimaryScroll: isMobile,
+            onUpdateFilters: (next) {
+              if (mounted && next != _filters) {
+                ref.read(mobileChromeHiddenProvider).value = false;
+                setState(() => _filters = next);
+              }
+            },
+            onExhaustionMeta: (meta) {
+              if (mounted) {
+                _exhaustionByTab[kind] = meta;
+              }
+            },
           ),
       ],
     );
 
     if (isMobile) {
-      return NestedScrollView(
-        floatHeaderSlivers: true,
-        headerSliverBuilder: (context, innerBoxIsScrolled) => <Widget>[
-          SliverAppBar(
-            floating: true,
-            snap: true,
-            automaticallyImplyLeading: false,
-            toolbarHeight: 52,
-            backgroundColor: palette.surface,
-            surfaceTintColor: Colors.transparent,
-            elevation: 0,
-            titleSpacing: 14,
-            title: Row(
-              children: <Widget>[
-                XAvatar(
-                  name: user?.username ?? '访客',
-                  authorId: session.boundBbsUid,
-                  avatarUrl: user?.avatarUrl,
-                  size: 32,
-                  onTap: () => XShellScope.openDrawerOf(context),
-                ),
-                const Spacer(),
-                const XBrandIcon(size: 30),
-                const Spacer(),
-                _buildFilterButton(palette),
-                IconButton(
-                  tooltip: '外观显示',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => showXDisplayDialog(context),
-                  icon: Icon(
-                    Icons.palette_outlined,
-                    size: 20,
-                    color: palette.inkPrimary,
+      final topInset = MediaQuery.paddingOf(context).top;
+      return Column(
+        children: <Widget>[
+          // Pinned opaque status-bar backdrop so content NEVER overlaps the
+          // Android/iOS system status bar (clock, LTE, battery).
+          Container(
+            height: topInset,
+            color: palette.surface,
+          ),
+          // Synchronized scroll-collapse mobile top bar (AppBar + 4 Tabs).
+          ValueListenableBuilder<bool>(
+            valueListenable: chromeHidden,
+            builder: (context, hidden, child) {
+              final reduced = kReducedMotionGate(context);
+              return ClipRect(
+                child: AnimatedAlign(
+                  key: const Key('mobile_top_bar_collapse'),
+                  alignment: Alignment.bottomCenter,
+                  heightFactor: hidden ? 0.0 : 1.0,
+                  duration: reduced
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  curve: kEaseOut,
+                  child: AnimatedOpacity(
+                    opacity: hidden ? 0.0 : 1.0,
+                    duration: reduced
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    curve: kEaseOut,
+                    child: child,
                   ),
+                ),
+              );
+            },
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                Container(
+                  height: 48,
+                  color: palette.surface,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: Row(
+                    children: <Widget>[
+                      XAvatar(
+                        name: user?.username ?? '访客',
+                        authorId: session.boundBbsUid,
+                        avatarUrl: user?.avatarUrl,
+                        size: 30,
+                        onTap: () => XShellScope.openDrawerOf(context),
+                      ),
+                      const Spacer(),
+                      const XBrandIcon(size: 28),
+                      const Spacer(),
+                      _buildAdjustIconButton(palette),
+                    ],
+                  ),
+                ),
+                _buildTabBarRow(
+                  palette,
+                  includeAdjustBtn: false,
+                  height: 48,
                 ),
               ],
             ),
           ),
-          SliverPersistentHeader(
-            pinned: true,
-            delegate: _StickyTabBarDelegate(
-              height: 48,
-              child: _buildTabBarRow(palette, includeFilterBtn: false),
+          Expanded(
+            child: MediaQuery.removePadding(
+              context: context,
+              removeTop: true,
+              child: tabView,
             ),
           ),
         ],
-        body: Column(
-          children: <Widget>[
-            _buildActiveFilterStrip(palette, taxonomy),
-            Expanded(
-              child: MediaQuery.removePadding(
-                context: context,
-                removeTop: true,
-                child: tabView,
-              ),
-            ),
-          ],
-        ),
       );
     }
 
@@ -322,9 +278,8 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
       children: <Widget>[
         SafeArea(
           bottom: false,
-          child: _buildTabBarRow(palette, includeFilterBtn: true),
+          child: _buildTabBarRow(palette, includeAdjustBtn: true),
         ),
-        _buildActiveFilterStrip(palette, taxonomy),
         Expanded(
           child: MediaQuery.removePadding(
             context: context,
@@ -337,78 +292,22 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
   }
 }
 
-class _StickyTabBarDelegate extends SliverPersistentHeaderDelegate {
-  const _StickyTabBarDelegate({required this.height, required this.child});
-
-  final double height;
-  final Widget child;
-
-  @override
-  double get minExtent => height;
-
-  @override
-  double get maxExtent => height;
-
-  @override
-  Widget build(
-    BuildContext context,
-    double shrinkOffset,
-    bool overlapsContent,
-  ) {
-    return child;
-  }
-
-  @override
-  bool shouldRebuild(covariant _StickyTabBarDelegate oldDelegate) {
-    return oldDelegate.height != height || oldDelegate.child != child;
-  }
-}
-
-class _ActiveFilterChip extends StatelessWidget {
-  const _ActiveFilterChip({
-    required this.label,
-    required this.onRemove,
-  });
-
-  final String label;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: InputChip(
-        label: Text(label),
-        visualDensity: VisualDensity.compact,
-        backgroundColor: palette.accentSoft,
-        side: BorderSide(color: palette.accent.withValues(alpha: 0.45)),
-        labelStyle: TextStyle(
-          fontSize: 12,
-          fontWeight: FontWeight.w600,
-          color: palette.accent,
-        ),
-        deleteIcon: Icon(Icons.close_rounded, size: 14, color: palette.accent),
-        onDeleted: onRemove,
-      ),
-    );
-  }
-}
-
 class _FeedTabPane extends ConsumerStatefulWidget {
   const _FeedTabPane({
     required this.kind,
     required this.tabController,
     required this.tabIndex,
     required this.filters,
-    required this.usePrimaryScroll,
+    required this.onUpdateFilters,
+    required this.onExhaustionMeta,
   });
 
   final _FeedTabKind kind;
   final TabController tabController;
   final int tabIndex;
   final FeedFilterSelection filters;
-  final bool usePrimaryScroll;
+  final ValueChanged<FeedFilterSelection> onUpdateFilters;
+  final ValueChanged<FeedExhaustionMeta?> onExhaustionMeta;
 
   @override
   ConsumerState<_FeedTabPane> createState() => _FeedTabPaneState();
@@ -420,7 +319,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
   List<FeedCardItem> _items = const <FeedCardItem>[];
   FeedExhaustionMeta? _exhaustionMeta;
-  FeedPrefsSummary? _feedPrefs;
 
   bool _loadingInitial = true;
   bool _loadingMore = false;
@@ -433,9 +331,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   String _qualityWindow = '30d'; // 7d | 30d | all
   String _latestSort = 'latest'; // latest | created
   bool _unreadOnly = false;
-  bool _showRead = false;
-  bool _relaxSkips = false;
-  String _stage = 'auto'; // auto | h1 | h2 | h3
   bool _dismissingRead = false;
 
   int _lastPreheatedStart = -1;
@@ -533,9 +428,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   bool get _isDefaultUnfiltered {
     return !widget.filters.hasAnyCustomFilter &&
         !_unreadOnly &&
-        !_showRead &&
-        !_relaxSkips &&
-        _stage == 'auto' &&
         _latestSort == 'latest' &&
         _qualityWindow == '30d';
   }
@@ -573,6 +465,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     if (session.isDemoMode) {
       if (!mounted) return;
       final demoItems = DemoFixtures.feedCards;
+      final demoMeta = widget.kind == _FeedTabKind.forYou
+          ? const FeedExhaustionMeta(
+              caughtUp: true,
+              hiddenReadCount: 3,
+              demotedSkipCount: 2,
+              primaryCount: 3,
+            )
+          : null;
       setState(() {
         _items = demoItems;
         _page = 1;
@@ -580,15 +480,9 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _loadingInitial = false;
         _loadingMore = false;
         _error = null;
-        _exhaustionMeta = widget.kind == _FeedTabKind.forYou
-            ? const FeedExhaustionMeta(
-                caughtUp: true,
-                hiddenReadCount: 3,
-                demotedSkipCount: 2,
-                primaryCount: 3,
-              )
-            : null;
+        _exhaustionMeta = demoMeta;
       });
+      widget.onExhaustionMeta(demoMeta);
       return;
     }
 
@@ -621,9 +515,9 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             hideMask: f.hideMask,
             guardMask: f.guardMask > 0 ? f.guardMask : null,
             lens: f.lens,
-            showRead: _showRead ? true : null,
-            relaxSkips: _relaxSkips ? true : null,
-            stage: _stage != 'auto' ? _stage : null,
+            showRead: f.showRead ? true : null,
+            relaxSkips: f.relaxSkips ? true : null,
+            stage: f.stage != 'auto' ? f.stage : null,
           ),
         _FeedTabKind.following => await client.fetchFollowingFeed(
             page: page,
@@ -650,13 +544,16 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             hideMask: f.hideMask,
             guardMask: f.guardMask > 0 ? f.guardMask : null,
             lens: f.lens,
-            showRead: _showRead ? true : null,
-            relaxSkips: _relaxSkips ? true : null,
-            stage: _stage != 'auto' ? _stage : null,
+            showRead: f.showRead ? true : null,
+            relaxSkips: f.relaxSkips ? true : null,
+            stage: f.stage != 'auto' ? f.stage : null,
           ),
       };
 
       if (!mounted) return;
+      if (!append) {
+        ref.read(mobileChromeHiddenProvider).value = false;
+      }
       final startIdx = append ? _items.length : 0;
       final merged = append
           ? <FeedCardItem>[..._items, ...resp.items]
@@ -666,11 +563,11 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _page = resp.page;
         _hasMore = resp.hasMore;
         _exhaustionMeta = resp.exhaustionMeta;
-        _feedPrefs = resp.feedPrefs ?? _feedPrefs;
         _loadingInitial = false;
         _loadingMore = false;
         _error = null;
       });
+      widget.onExhaustionMeta(resp.exhaustionMeta);
       _preheatAvatarsAround(startIdx);
       _reportImpressions(resp.items);
       if (!append && _isDefaultUnfiltered) {
@@ -761,14 +658,13 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   }
 
   void _cycleHistoricalStage() {
-    final nextStage = switch (_stage) {
+    final nextStage = switch (widget.filters.stage) {
       'auto' => _exhaustionMeta?.nextStage ?? 'h1',
       'h1' => 'h2',
       'h2' => 'h3',
       _ => 'auto',
     };
-    setState(() => _stage = nextStage);
-    unawaited(_loadPage(1, append: false));
+    widget.onUpdateFilters(widget.filters.copyWith(stage: nextStage));
   }
 
   void _updateItemAt(int index, FeedCardItem next) {
@@ -1133,96 +1029,9 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     return const SizedBox.shrink();
   }
 
-  Widget _buildRecommendedStatusCard(XPalette palette) {
-    if (widget.kind != _FeedTabKind.forYou &&
-        widget.kind != _FeedTabKind.quality) {
-      return const SizedBox.shrink();
-    }
-    final meta = _exhaustionMeta;
-    final hasOverrides = _showRead || _relaxSkips || _stage != 'auto';
-    final hiddenRead = meta?.hiddenReadCount ?? 0;
-    final demotedSkips = meta?.demotedSkipCount ?? 0;
-    if (!hasOverrides && hiddenRead == 0 && demotedSkips == 0) {
-      return const SizedBox.shrink();
-    }
-
-    final parts = <String>[];
-    if (hiddenRead > 0) parts.add('已跳过 $hiddenRead 条已读');
-    if (demotedSkips > 0) parts.add('$demotedSkips 条划过降权');
-    if (_showRead) parts.add('临时显示已读中');
-    if (_relaxSkips) parts.add('已放宽划过');
-    if (_stage != 'auto') parts.add('历史探索 $_stage');
-    final prefsHint = _feedPrefs != null && !_feedPrefs!.hideReadInRecommended
-        ? ' · 已读保留模式'
-        : '';
-
-    return Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated.withValues(alpha: 0.65),
-        border: Border(bottom: BorderSide(color: palette.divider)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Icon(
-                Icons.auto_awesome_outlined,
-                size: 15,
-                color: palette.accent,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  '${parts.join(' · ')}$prefsHint',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: palette.inkSecondary,
-                    fontFeatures: XTheme.tabularFigures,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 8,
-            runSpacing: 6,
-            children: <Widget>[
-              _QuickActionPill(
-                label: _showRead ? '恢复隐藏已读' : '临时显示已读',
-                active: _showRead,
-                onTap: () {
-                  setState(() => _showRead = !_showRead);
-                  unawaited(_loadPage(1, append: false));
-                },
-              ),
-              _QuickActionPill(
-                label: _relaxSkips ? '恢复划过降权' : '放宽划过',
-                active: _relaxSkips,
-                onTap: () {
-                  setState(() => _relaxSkips = !_relaxSkips);
-                  unawaited(_loadPage(1, append: false));
-                },
-              ),
-              _QuickActionPill(
-                label: _stage == 'auto'
-                    ? '探索历史神贴'
-                    : (_stage == 'h3' ? '返回近期推荐' : '探索更早神贴 ($_stage)'),
-                active: _stage != 'auto',
-                onTap: _cycleHistoricalStage,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
   Widget _buildCaughtUpDivider(XPalette palette, {bool isInline = false}) {
     final meta = _exhaustionMeta;
+    final f = widget.filters;
     final subtitle = meta != null &&
             (meta.hiddenReadCount > 0 || meta.demotedSkipCount > 0)
         ? '已自动过滤 ${meta.hiddenReadCount} 条已读与 ${meta.demotedSkipCount} 条划过'
@@ -1274,24 +1083,22 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             runSpacing: 8,
             children: <Widget>[
               _QuickActionPill(
-                label: _showRead ? '恢复隐藏已读' : '临时显示已读',
-                active: _showRead,
-                onTap: () {
-                  setState(() => _showRead = !_showRead);
-                  unawaited(_loadPage(1, append: false));
-                },
+                label: f.showRead ? '恢复隐藏已读' : '临时显示已读',
+                active: f.showRead,
+                onTap: () => widget.onUpdateFilters(
+                  f.copyWith(showRead: !f.showRead),
+                ),
               ),
               _QuickActionPill(
-                label: _relaxSkips ? '恢复划过降权' : '放宽划过',
-                active: _relaxSkips,
-                onTap: () {
-                  setState(() => _relaxSkips = !_relaxSkips);
-                  unawaited(_loadPage(1, append: false));
-                },
+                label: f.relaxSkips ? '恢复划过降权' : '放宽划过',
+                active: f.relaxSkips,
+                onTap: () => widget.onUpdateFilters(
+                  f.copyWith(relaxSkips: !f.relaxSkips),
+                ),
               ),
               _QuickActionPill(
-                label: _stage == 'h3' ? '返回近期推荐' : '探索历史神贴',
-                active: _stage != 'auto',
+                label: f.stage == 'h3' ? '返回近期推荐' : '探索历史神贴',
+                active: f.stage != 'auto',
                 onTap: _cycleHistoricalStage,
               ),
             ],
@@ -1414,7 +1221,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       return Column(
         children: <Widget>[
           _buildSubControlBar(palette),
-          _buildRecommendedStatusCard(palette),
           Expanded(
             child: RefreshIndicator(
               onRefresh: _refreshWithAvatarProbe,
@@ -1450,7 +1256,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     return Column(
       children: <Widget>[
         _buildSubControlBar(palette),
-        _buildRecommendedStatusCard(palette),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
@@ -1463,7 +1268,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
               onRefresh: _refreshWithAvatarProbe,
               child: ListView.builder(
                 key: PageStorageKey<String>('feed_tab_${widget.kind.cacheKey}'),
-                controller: widget.usePrimaryScroll ? null : _scrollController,
+                controller: _scrollController,
                 padding: EdgeInsets.zero,
                 physics: const AlwaysScrollableScrollPhysics(),
                 itemCount: _items.length +

@@ -613,35 +613,47 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
           );
 
         case BbEmojiNode():
-          final emojiUrl = config.emojiUrl(node.kind, node.id);
+          final bundledPath =
+              BundledEmojiRegistry.instance.assetPathFor(node.kind, node.id);
+          final emojiFallback = Container(
+            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+            decoration: BoxDecoration(
+              color: palette.surfaceElevated,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Text(
+              node.raw,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: palette.inkSecondary,
+              ),
+            ),
+          );
+          final Widget emojiWidget;
+          if (bundledPath != null) {
+            emojiWidget = Image.asset(
+              bundledPath,
+              width: 24,
+              height: 24,
+              fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => emojiFallback,
+            );
+          } else {
+            final emojiUrl = config.emojiUrl(node.kind, node.id);
+            emojiWidget = XNetworkImage(
+              url: emojiUrl,
+              width: 24,
+              height: 24,
+              fit: BoxFit.contain,
+              errorWidget: emojiFallback,
+            );
+          }
           spans.add(
             WidgetSpan(
               alignment: PlaceholderAlignment.middle,
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: XNetworkImage(
-                  url: emojiUrl,
-                  width: 24,
-                  height: 24,
-                  fit: BoxFit.contain,
-                  errorWidget: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 5,
-                      vertical: 1,
-                    ),
-                    decoration: BoxDecoration(
-                      color: palette.surfaceElevated,
-                      borderRadius: BorderRadius.circular(6),
-                    ),
-                    child: Text(
-                      node.raw,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: palette.inkSecondary,
-                      ),
-                    ),
-                  ),
-                ),
+                child: emojiWidget,
               ),
             ),
           );

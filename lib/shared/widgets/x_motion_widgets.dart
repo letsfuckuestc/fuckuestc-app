@@ -39,6 +39,7 @@ class XAnimatedTabView extends StatefulWidget {
 class _XAnimatedTabViewState extends State<XAnimatedTabView>
     with TickerProviderStateMixin {
   late final AnimationController _tabClickAnim;
+  late final CurvedAnimation _tabClickCurve;
   late final AnimationController _dragSpringCtrl;
   final ValueNotifier<double> _dragDx = ValueNotifier<double>(0.0);
 
@@ -64,6 +65,7 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
       duration: const Duration(milliseconds: 210),
       value: 1.0,
     );
+    _tabClickCurve = CurvedAnimation(parent: _tabClickAnim, curve: kEaseOut);
     _dragSpringCtrl = AnimationController.unbounded(vsync: this)
       ..addListener(_onDragSpringTick);
     widget.controller.addListener(_onTabChange);
@@ -87,6 +89,7 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     _dragSpringCtrl
       ..removeListener(_onDragSpringTick)
       ..dispose();
+    _tabClickCurve.dispose();
     _tabClickAnim.dispose();
     _dragDx.dispose();
     super.dispose();
@@ -117,17 +120,17 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     final skipAnim = _suppressNextTabAnim;
     _suppressNextTabAnim = false;
 
-    setState(() {
-      _direction = next > _activeIndex ? 1 : -1;
-      _activeIndex = next;
-      _mountedIndices.add(next);
-    });
-
     if (skipAnim || kReducedMotionGate(context)) {
       _tabClickAnim.value = 1.0;
     } else {
       unawaited(_tabClickAnim.forward(from: 0.0));
     }
+
+    setState(() {
+      _direction = next > _activeIndex ? 1 : -1;
+      _activeIndex = next;
+      _mountedIndices.add(next);
+    });
   }
 
   void _onHorizontalDragStart(DragStartDetails details) {
@@ -247,7 +250,6 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
   @override
   Widget build(BuildContext context) {
     final reduced = kReducedMotionGate(context);
-    final curved = CurvedAnimation(parent: _tabClickAnim, curve: kEaseOut);
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -275,7 +277,7 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
                         dragging: dragging,
                         neighbor: neighbor,
                         reduced: reduced,
-                        curved: curved,
+                        curved: _tabClickCurve,
                       ),
                 ],
               ),
@@ -311,38 +313,38 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     final isVisibleNeighbor = dragging && neighbor == index;
     final visible = isActive || isVisibleNeighbor;
 
-    Widget child = widget.children[index];
-    if (dragging && visible) {
-      final offsetX = isActive
-          ? dx
-          : (index > _activeIndex ? dx + width : dx - width);
-      child = Transform.translate(
-        offset: Offset(offsetX, 0),
-        child: child,
-      );
-    } else if (isActive) {
-      child = AnimatedBuilder(
-        animation: curved,
-        child: child,
-        builder: (context, c) {
-          final t = curved.value;
-          final slideDx = reduced ? 0.0 : (1.0 - t) * 16.0 * _direction;
-          return Opacity(
-            opacity: (0.25 + 0.75 * t).clamp(0.0, 1.0),
-            child: Transform.translate(
-              offset: Offset(slideDx, 0),
-              child: c,
-            ),
-          );
-        },
-      );
-    }
-
+    // Keep ONE stable ancestor chain across idle, click-animating, and touch-
+    // dragging states so Flutter NEVER unmounts/remounts tab subtrees.
+    // At rest: opacity == 1.0 (skips saveLayer), offset == Offset.zero, and
+    // _tabClickAnim is idle (0 ticks/sec).
     return Offstage(
       offstage: !visible,
       child: TickerMode(
         enabled: isActive,
-        child: child,
+        child: AnimatedBuilder(
+          animation: curved,
+          child: RepaintBoundary(child: widget.children[index]),
+          builder: (context, child) {
+            var slideDx = 0.0;
+            var opacity = 1.0;
+            if (dragging && visible) {
+              slideDx = isActive
+                  ? dx
+                  : (index > _activeIndex ? dx + width : dx - width);
+            } else if (isActive && _tabClickAnim.isAnimating && !reduced) {
+              final t = curved.value;
+              slideDx = (1.0 - t) * 16.0 * _direction;
+              opacity = (0.25 + 0.75 * t).clamp(0.0, 1.0);
+            }
+            return Opacity(
+              opacity: opacity,
+              child: Transform.translate(
+                offset: Offset(slideDx, 0),
+                child: child,
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -375,6 +377,7 @@ class XStaggerReveal extends StatefulWidget {
 class _XStaggerRevealState extends State<XStaggerReveal>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  CurvedAnimation? _curved;
   Timer? _delayTimer;
   bool _initialized = false;
   bool _alreadyRevealed = false;
@@ -408,6 +411,7 @@ class _XStaggerRevealState extends State<XStaggerReveal>
       duration: const Duration(milliseconds: 220),
     );
     _controller = ctrl;
+    _curved = CurvedAnimation(parent: ctrl, curve: kEaseOut);
 
     final delay = Duration(milliseconds: widget.index * 32);
     if (delay == Duration.zero) {
@@ -424,17 +428,17 @@ class _XStaggerRevealState extends State<XStaggerReveal>
   @override
   void dispose() {
     _delayTimer?.cancel();
+    _curved?.dispose();
     _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final ctrl = _controller;
-    if (_alreadyRevealed || ctrl == null || kReducedMotionGate(context)) {
+    final curved = _curved;
+    if (_alreadyRevealed || curved == null || kReducedMotionGate(context)) {
       return widget.child;
     }
-    final curved = CurvedAnimation(parent: ctrl, curve: kEaseOut);
     return AnimatedBuilder(
       animation: curved,
       child: widget.child,
@@ -452,8 +456,13 @@ class _XStaggerRevealState extends State<XStaggerReveal>
   }
 }
 
-/// Diagonal linear-gradient shimmer sweep (`1350ms linear`) that cleanly
-/// degrades to a calm static bone under [kReducedMotionGate].
+/// Zero-`saveLayer` lightweight shimmer pulse (`1100ms easeInOut`) isolated in
+/// its own [RepaintBoundary].
+///
+/// Unlike `ShaderMask` (which allocates a full-viewport offscreen FBO every
+/// frame and stalls Linux desktop compositors), this drives a single GPU-cheap
+/// [FadeTransition] layer and pauses automatically when off-screen or under
+/// [kReducedMotionGate].
 class _XShimmerSweep extends StatefulWidget {
   const _XShimmerSweep({required this.child});
 
@@ -466,18 +475,27 @@ class _XShimmerSweep extends StatefulWidget {
 class _XShimmerSweepState extends State<_XShimmerSweep>
     with SingleTickerProviderStateMixin {
   AnimationController? _controller;
+  CurvedAnimation? _curved;
+  Animation<double>? _opacity;
 
   void _syncController(bool reduced) {
     if (reduced) {
+      _curved?.dispose();
+      _curved = null;
       _controller?.dispose();
       _controller = null;
+      _opacity = null;
       return;
     }
     if (_controller != null) return;
-    _controller = AnimationController(
+    final ctrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1350),
-    )..repeat();
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+    final curved = CurvedAnimation(parent: ctrl, curve: Curves.easeInOut);
+    _controller = ctrl;
+    _curved = curved;
+    _opacity = Tween<double>(begin: 0.48, end: 0.96).animate(curved);
   }
 
   @override
@@ -488,47 +506,23 @@ class _XShimmerSweepState extends State<_XShimmerSweep>
 
   @override
   void dispose() {
+    _curved?.dispose();
     _controller?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    final reduced = kReducedMotionGate(context);
-    final ctrl = _controller;
-    if (reduced || ctrl == null) {
-      return widget.child;
+    final opacity = _opacity;
+    if (kReducedMotionGate(context) || opacity == null) {
+      return RepaintBoundary(child: widget.child);
     }
-
-    final palette = context.xPalette;
-    final baseColor = palette.surfaceElevated;
-    final highlightColor = palette.isDark
-        ? palette.surfaceHover.withValues(alpha: 0.95)
-        : Colors.white.withValues(alpha: 0.85);
-
-    return AnimatedBuilder(
-      animation: ctrl,
-      child: widget.child,
-      builder: (context, child) {
-        // Sweep diagonally from (-1.5, -0.5) to (+1.5, +0.5).
-        final slide = -1.5 + ctrl.value * 3.0;
-        return ShaderMask(
-          blendMode: BlendMode.srcATop,
-          shaderCallback: (Rect bounds) {
-            return LinearGradient(
-              begin: Alignment(slide - 0.65, -0.35),
-              end: Alignment(slide + 0.65, 0.35),
-              colors: <Color>[
-                baseColor.withValues(alpha: 0.0),
-                highlightColor.withValues(alpha: 0.55),
-                baseColor.withValues(alpha: 0.0),
-              ],
-              stops: const <double>[0.15, 0.5, 0.85],
-            ).createShader(bounds);
-          },
-          child: child,
-        );
-      },
+    return RepaintBoundary(
+      child: FadeTransition(
+        key: const Key('x_shimmer_pulse'),
+        opacity: opacity,
+        child: widget.child,
+      ),
     );
   }
 }

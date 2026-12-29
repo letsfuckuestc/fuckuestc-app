@@ -511,6 +511,20 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     await _store.write(next);
   }
 
+  Future<void> setSiteIcon(XSiteIcon icon) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(siteIconStyle: icon.slug);
+    state = next;
+    await _store.write(next);
+  }
+
+  Future<void> setShowRecommendationReason(bool show) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(showRecommendationReason: show);
+    state = next;
+    await _store.write(next);
+  }
+
   Future<void> resetDefaults() async {
     _hasLocalUpdate = true;
     const next = ReadingPreferences();
@@ -525,6 +539,29 @@ final readingPreferencesProvider =
   return ReadingPreferencesNotifier(ref.watch(readingPreferencesStoreProvider));
 });
 
+/// Currently selected brand / site icon (matches the 9 official Web site icons).
+final siteIconProvider = Provider<XSiteIcon>((ref) {
+  final slug = ref.watch(
+    readingPreferencesProvider.select((p) => p.siteIconStyle),
+  );
+  return XSiteIcon.fromSlug(slug);
+});
+
+/// Whether to show recommendation source labels (e.g. "常看版块") above cards.
+final showRecommendationReasonProvider = Provider<bool>((ref) {
+  return ref.watch(
+    readingPreferencesProvider.select((p) => p.showRecommendationReason),
+  );
+});
+
+/// Synchronized scroll-collapse notifier for mobile Top AppBar/TabBar and
+/// Bottom Navigation Bar (`true` = collapsed while scrolling down).
+final mobileChromeHiddenProvider = Provider<ValueNotifier<bool>>((ref) {
+  final notifier = ValueNotifier<bool>(false);
+  ref.onDispose(notifier.dispose);
+  return notifier;
+});
+
 /// Controls whether network images attempt remote fetches (automatically
 /// disabled inside headless `flutter test` unless explicitly overridden).
 final xNetworkImagesEnabledProvider = Provider<bool>((ref) {
@@ -535,8 +572,10 @@ final xNetworkImagesEnabledProvider = Provider<bool>((ref) {
 /// Authenticated headers for `/avatar/*`, `/attachment-preview/*`, `/attachment/*`.
 final mediaAuthHeadersProvider =
     FutureProvider<Map<String, String>>((ref) async {
-  final session = ref.watch(authSessionProvider);
-  if (!session.isAuthenticated) {
+  final isAuthenticated = ref.watch(
+    authSessionProvider.select((s) => s.isAuthenticated),
+  );
+  if (!isAuthenticated) {
     return <String, String>{
       'User-Agent': ref.read(appConfigProvider).userAgent,
     };
@@ -547,11 +586,13 @@ final mediaAuthHeadersProvider =
 /// Hotlist provider keyed by window (`now`, `24h`, `7d`).
 final hotlistProvider =
     FutureProvider.family<List<HotThreadItem>, String>((ref, window) async {
-  final session = ref.watch(authSessionProvider);
-  if (session.isDemoMode) {
+  final (isAuthenticated, isDemoMode) = ref.watch(
+    authSessionProvider.select((s) => (s.isAuthenticated, s.isDemoMode)),
+  );
+  if (isDemoMode) {
     return DemoFixtures.hotlist;
   }
-  if (!session.isAuthenticated) {
+  if (!isAuthenticated) {
     return const <HotThreadItem>[];
   }
   return ref.read(fuckUestcClientProvider).fetchHotlist(window: window);
@@ -559,11 +600,13 @@ final hotlistProvider =
 
 /// Forums directory provider.
 final forumsDirectoryProvider = FutureProvider<List<ForumItem>>((ref) async {
-  final session = ref.watch(authSessionProvider);
-  if (session.isDemoMode) {
+  final (isAuthenticated, isDemoMode) = ref.watch(
+    authSessionProvider.select((s) => (s.isAuthenticated, s.isDemoMode)),
+  );
+  if (isDemoMode) {
     return DemoFixtures.forums;
   }
-  if (!session.isAuthenticated) {
+  if (!isAuthenticated) {
     return const <ForumItem>[];
   }
   return ref.read(fuckUestcClientProvider).fetchForums();

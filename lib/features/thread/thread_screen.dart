@@ -2130,15 +2130,26 @@ class _OpPostBlock extends ConsumerWidget {
                     Row(
                       children: <Widget>[
                         Flexible(
-                          child: Text(
-                            opAuthor,
-                            style: TextStyle(
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w800,
-                              color: palette.inkPrimary,
+                          child: MouseRegion(
+                            cursor: !post.isAnonymous && (opAuthorId ?? 0) > 0
+                                ? SystemMouseCursors.click
+                                : MouseCursor.defer,
+                            child: GestureDetector(
+                              key: const Key('x_op_author_name_tap'),
+                              onTap: !post.isAnonymous && (opAuthorId ?? 0) > 0
+                                  ? () => context.push('/author/$opAuthorId')
+                                  : null,
+                              child: Text(
+                                opAuthor,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: palette.inkPrimary,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
                           ),
                         ),
                         const SizedBox(width: 6),
@@ -2582,20 +2593,25 @@ class _ReplyPostTile extends ConsumerWidget {
                         child: Row(
                           children: <Widget>[
                             Flexible(
-                              child: GestureDetector(
-                                onTap: !isAnon && (post.authorId ?? 0) > 0
-                                    ? () => context
-                                        .push('/author/${post.authorId}')
-                                    : null,
-                                child: Text(
-                                  post.author.isEmpty ? '匿名用户' : post.author,
-                                  style: TextStyle(
-                                    fontSize: 14.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: palette.inkPrimary,
+                              child: MouseRegion(
+                                cursor: !isAnon && (post.authorId ?? 0) > 0
+                                    ? SystemMouseCursors.click
+                                    : MouseCursor.defer,
+                                child: GestureDetector(
+                                  onTap: !isAnon && (post.authorId ?? 0) > 0
+                                      ? () => context
+                                          .push('/author/${post.authorId}')
+                                      : null,
+                                  child: Text(
+                                    post.author.isEmpty ? '匿名用户' : post.author,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.inkPrimary,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
                                   ),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
                                 ),
                               ),
                             ),

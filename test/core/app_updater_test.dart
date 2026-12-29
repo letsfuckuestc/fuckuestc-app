@@ -339,6 +339,7 @@ void main() {
       );
       final service = AppUpdateService(
         config: AppConfig(
+          appVersion: '0.1.0',
           updateManifestUrl: '$baseUrl/latest.json',
         ),
         installer: fakeInstaller,

@@ -150,7 +150,7 @@ abstract final class XTheme {
         thickness: 1,
         space: 1,
       ),
-      cardTheme: CardTheme(
+      cardTheme: CardThemeData(
         color: palette.surfaceElevated,
         elevation: 0,
         margin: EdgeInsets.zero,
@@ -159,7 +159,7 @@ abstract final class XTheme {
           side: BorderSide(color: palette.divider),
         ),
       ),
-      dialogTheme: DialogTheme(
+      dialogTheme: DialogThemeData(
         backgroundColor: palette.surface,
         elevation: 0,
         shape: RoundedRectangleBorder(
@@ -223,7 +223,7 @@ abstract final class XTheme {
           borderSide: BorderSide(color: palette.accent, width: 1.5),
         ),
       ),
-      tabBarTheme: TabBarTheme(
+      tabBarTheme: TabBarThemeData(
         labelColor: palette.inkPrimary,
         unselectedLabelColor: palette.inkSecondary,
         indicatorColor: palette.accent,

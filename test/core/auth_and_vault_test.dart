@@ -652,4 +652,140 @@ void main() {
       expect(mismatch.canSyncToFuckuestc, isFalse);
     });
   });
+
+  group('LinuxFileKeyValueVault non-blocking XDG storage', () {
+    test('persists, serializes concurrent writes, enforces 0700/0600, and fails closed on corrupt JSON',
+        () async {
+      final tmpDir = await Directory.systemTemp.createTemp('fu_linux_vault_');
+      addTearDown(() async {
+        if (await tmpDir.exists()) {
+          await tmpDir.delete(recursive: true);
+        }
+      });
+
+      final vaultDir = Directory('${tmpDir.path}/nested/com.fuckuestc.app');
+      final credFile = File('${vaultDir.path}/credentials.json');
+      final backing = LinuxFileKeyValueVault(file: credFile);
+      final vault = SecureVault(backing: backing);
+
+      expect(await backing.read('missing'), isNull);
+
+      final tokens = OAuthTokens(
+        accessToken: 'linux_tok_1',
+        refreshToken: 'linux_ref_1',
+        expiresAt: DateTime.utc(2027),
+      );
+      final hepan = HepanDirectSession(
+        bbsUid: 309110,
+        bbsUsername: 'CheemsaDoge',
+        authorization: 'auth_xyz',
+        cookie: 'v3hW_2132_auth=ok',
+        refreshedAt: DateTime.utc(2026, 12, 29),
+      );
+
+      // Concurrent writes across isolated keys must both land cleanly.
+      await Future.wait<void>(<Future<void>>[
+        vault.writeOAuthTokens(tokens),
+        vault.writeHepanSession(hepan),
+      ]);
+
+      expect(await credFile.exists(), isTrue);
+      if (!Platform.isWindows) {
+        final dirMode = (await vaultDir.stat()).mode & 0x1FF;
+        final fileMode = (await credFile.stat()).mode & 0x1FF;
+        expect(dirMode, 0x1C0); // 0700
+        expect(fileMode, 0x180); // 0600
+      }
+
+      // Cold re-open from disk recovers both namespaces intact.
+      final coldVault = SecureVault(
+        backing: LinuxFileKeyValueVault(file: credFile),
+      );
+      expect(await coldVault.readOAuthTokens(), tokens);
+      expect(await coldVault.readHepanSession(), hepan);
+
+      await coldVault.clearOAuthTokens();
+      expect(await coldVault.readOAuthTokens(), isNull);
+      expect(await coldVault.readHepanSession(), hepan);
+
+      // Corrupt JSON fails closed to null without throwing.
+      await credFile.writeAsString('{broken-json', flush: true);
+      final brokenVault = SecureVault(
+        backing: LinuxFileKeyValueVault(file: credFile),
+      );
+      expect(await brokenVault.readHepanSession(), isNull);
+
+      await backing.deleteAll();
+      expect(await credFile.exists(), isFalse);
+    });
+
+    test(
+      'migrates legacy libsecret credentials once, verifies persistence, deletes legacy keys, and never touches legacy again',
+      () async {
+        final tmpDir = await Directory.systemTemp.createTemp('fu_linux_mig_');
+        addTearDown(() async {
+          if (await tmpDir.exists()) {
+            await tmpDir.delete(recursive: true);
+          }
+        });
+
+        final legacy = _CountingKeyValueVault();
+        final oauth = OAuthTokens(
+          accessToken: 'legacy_oauth_tok',
+          refreshToken: 'legacy_oauth_ref',
+          expiresAt: DateTime.utc(2028),
+        );
+        final hepan = HepanDirectSession(
+          bbsUid: 309110,
+          bbsUsername: 'CheemsaDoge',
+          authorization: 'legacy_auth',
+          cookie: 'v3hW_2132_auth=legacy',
+          refreshedAt: DateTime.utc(2026, 12, 29),
+        );
+        await legacy.write(
+          SecureVault.oauthTokensKey,
+          jsonEncode(oauth.toJson()),
+        );
+        await legacy.write(
+          SecureVault.hepanDirectSessionKey,
+          jsonEncode(hepan.toJson()),
+        );
+
+        final credFile = File('${tmpDir.path}/com.fuckuestc.app/credentials.json');
+        final firstBacking = LinuxFileKeyValueVault(
+          file: credFile,
+          legacyVault: legacy,
+        );
+        final firstVault = SecureVault(backing: firstBacking);
+
+        expect(await firstVault.readOAuthTokens(), oauth);
+        expect(await firstVault.readHepanSession(), hepan);
+        expect(legacy.readCount, 2);
+        expect(legacy.deleteCount, 2);
+        expect(await legacy.read(SecureVault.oauthTokensKey), isNull);
+        expect(await legacy.read(SecureVault.hepanDirectSessionKey), isNull);
+
+        // Second cold launch MUST NOT touch legacyVault at all (zero reads!).
+        final readsBeforeSecondLaunch = legacy.readCount;
+        final secondBacking = LinuxFileKeyValueVault(
+          file: credFile,
+          legacyVault: legacy,
+        );
+        final secondVault = SecureVault(backing: secondBacking);
+        expect(await secondVault.readOAuthTokens(), oauth);
+        expect(await secondVault.readHepanSession(), hepan);
+        expect(legacy.readCount, readsBeforeSecondLaunch);
+
+        // Separate vault instances sharing the same file serialize safely via lock.
+        final writerA = LinuxFileKeyValueVault(file: credFile);
+        final writerB = LinuxFileKeyValueVault(file: credFile);
+        await Future.wait<void>(<Future<void>>[
+          writerA.write('key_a', 'val_a'),
+          writerB.write('key_b', 'val_b'),
+        ]);
+        expect(await writerA.read('key_a'), 'val_a');
+        expect(await writerA.read('key_b'), 'val_b');
+      },
+    );
+  });
 }

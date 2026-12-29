@@ -13,7 +13,10 @@ import '../theme/x_colors.dart';
 ///   `gtk_window_set_icon` and writes XDG user icon overrides under
 ///   `$XDG_DATA_HOME/icons/hicolor/*/apps/fuckuestc-app.png`.
 abstract interface class SystemAppIconService {
-  Future<bool> applyIcon(XSiteIcon icon);
+  Future<bool> applyIcon(
+    XSiteIcon icon, {
+    bool updateDesktopFiles = true,
+  });
 }
 
 /// No-op implementation for headless tests and unsupported platforms.
@@ -21,7 +24,11 @@ class NoopSystemAppIconService implements SystemAppIconService {
   const NoopSystemAppIconService();
 
   @override
-  Future<bool> applyIcon(XSiteIcon icon) async => false;
+  Future<bool> applyIcon(
+    XSiteIcon icon, {
+    bool updateDesktopFiles = true,
+  }) async =>
+      false;
 }
 
 /// Native MethodChannel implementation (`com.fuckuestc.app/app_icon`).
@@ -33,7 +40,10 @@ class NativeSystemAppIconService implements SystemAppIconService {
   );
 
   @override
-  Future<bool> applyIcon(XSiteIcon icon) async {
+  Future<bool> applyIcon(
+    XSiteIcon icon, {
+    bool updateDesktopFiles = true,
+  }) async {
     if (kIsWeb) return false;
     try {
       if (Platform.isAndroid) {
@@ -54,6 +64,7 @@ class NativeSystemAppIconService implements SystemAppIconService {
           <String, dynamic>{
             'slug': icon.slug,
             'bytes': bytes,
+            'updateDesktopFiles': updateDesktopFiles,
           },
         );
         return ok ?? false;

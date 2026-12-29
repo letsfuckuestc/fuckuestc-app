@@ -1,9 +1,11 @@
 #include "my_application.h"
 
+#include <cstdlib>
 #include <cstring>
 
 #include <flutter_linux/flutter_linux.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+#include <gio/gio.h>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
 #endif
@@ -94,84 +96,169 @@ static void native_share_method_call_cb(FlMethodChannel* /*channel*/,
   }
 }
 
-// Handles `com.fuckuestc.app/app_icon` calls on Linux: updates the live GTK
-// window / taskbar icon immediately AND writes user-level XDG hicolor icon
-// overrides (`$XDG_DATA_HOME/icons/hicolor/*/apps/fuckuestc-app.png`) so the
-// desktop application launcher reflects the chosen icon too.
+// Async worker payload for `com.fuckuestc.app/app_icon` (`setWindowIcon`).
+// Offloads PNG decoding (which on Ubuntu 26.04 invokes `glycin-image-rs` via
+// `bwrap`) and optional XDG hicolor scaling/saving off the GTK main thread so
+// neither startup nor Settings icon switches ever stall UI frames.
+struct AppIconTaskData {
+  GBytes* png_bytes;
+  gboolean update_desktop_files;
+  FlMethodCall* method_call;
+};
+
+static void app_icon_task_data_free(gpointer ptr) {
+  auto* data = static_cast<AppIconTaskData*>(ptr);
+  if (data == nullptr) return;
+  if (data->png_bytes != nullptr) {
+    g_bytes_unref(data->png_bytes);
+  }
+  g_clear_object(&data->method_call);
+  g_free(data);
+}
+
+static void app_icon_decode_worker_thread(GTask* task,
+                                          gpointer /*source_object*/,
+                                          gpointer task_data,
+                                          GCancellable* /*cancellable*/) {
+  auto* data = static_cast<AppIconTaskData*>(task_data);
+  gsize len = 0;
+  const auto* raw = static_cast<const uint8_t*>(
+      g_bytes_get_data(data->png_bytes, &len));
+
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+  if (!gdk_pixbuf_loader_write(loader, raw, len, &error) ||
+      !gdk_pixbuf_loader_close(loader, &error)) {
+    g_task_return_new_error(
+        task, G_IO_ERROR, G_IO_ERROR_INVALID_DATA, "%s",
+        error != nullptr ? error->message : "Failed to decode icon PNG");
+    return;
+  }
+
+  GdkPixbuf* loaded = gdk_pixbuf_loader_get_pixbuf(loader);
+  if (loaded == nullptr) {
+    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "Decoded icon pixbuf was null");
+    return;
+  }
+
+  // Own a strong reference so `pixbuf` outlives `loader`.
+  GdkPixbuf* pixbuf = GDK_PIXBUF(g_object_ref(loaded));
+
+  // Best-effort XDG user hicolor icon override ONLY when explicitly requested
+  // (e.g. user changed icon in Settings), never on cold startup restoration.
+  if (data->update_desktop_files) {
+    const gchar* data_dir = g_get_user_data_dir();
+    if (data_dir != nullptr && data_dir[0] != '\0') {
+      static const int kSizes[] = {48, 96, 192};
+      for (int sz : kSizes) {
+        g_autofree gchar* dir_path = g_strdup_printf(
+            "%s/icons/hicolor/%dx%d/apps", data_dir, sz, sz);
+        if (g_mkdir_with_parents(dir_path, 0755) == 0) {
+          g_autofree gchar* file_path =
+              g_build_filename(dir_path, "fuckuestc-app.png", nullptr);
+          g_autoptr(GdkPixbuf) scaled = gdk_pixbuf_scale_simple(
+              pixbuf, sz, sz, GDK_INTERP_BILINEAR);
+          if (scaled != nullptr) {
+            gdk_pixbuf_save(scaled, file_path, "png", nullptr, nullptr);
+          }
+        }
+      }
+      g_autofree gchar* hicolor_root =
+          g_build_filename(data_dir, "icons", "hicolor", nullptr);
+      g_autofree gchar* quoted = g_shell_quote(hicolor_root);
+      g_autofree gchar* cmd =
+          g_strdup_printf("gtk-update-icon-cache -f -t %s", quoted);
+      g_spawn_command_line_async(cmd, nullptr);
+    }
+  }
+
+  g_task_return_pointer(task, pixbuf, g_object_unref);
+}
+
+static void app_icon_decode_complete_cb(GObject* source_object,
+                                        GAsyncResult* res,
+                                        gpointer /*user_data*/) {
+  MyApplication* self = MY_APPLICATION(source_object);
+  GTask* task = G_TASK(res);
+  auto* data = static_cast<AppIconTaskData*>(g_task_get_task_data(task));
+
+  g_autoptr(GError) error = nullptr;
+  g_autoptr(GdkPixbuf) pixbuf =
+      GDK_PIXBUF(g_task_propagate_pointer(task, &error));
+
+  g_autoptr(FlMethodResponse) response = nullptr;
+  if (pixbuf == nullptr) {
+    response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+        "PIXBUF_DECODE_FAILED",
+        error != nullptr ? error->message : "Failed to decode icon PNG",
+        nullptr));
+  } else {
+    if (self->main_window != nullptr) {
+      gtk_window_set_icon(self->main_window, pixbuf);
+    }
+    gtk_window_set_default_icon(pixbuf);
+    g_autoptr(FlValue) ok = fl_value_new_bool(TRUE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+  }
+
+  if (data != nullptr && data->method_call != nullptr) {
+    g_autoptr(GError) respond_error = nullptr;
+    if (!fl_method_call_respond(data->method_call, response, &respond_error)) {
+      g_warning("Failed to respond to app_icon call 'setWindowIcon': %s",
+                respond_error != nullptr ? respond_error->message : "unknown");
+    }
+  }
+}
+
+// Handles `com.fuckuestc.app/app_icon` calls on Linux: decodes PNG bytes on a
+// GLib worker thread, applies the live GTK window icon on the main thread, and
+// writes XDG hicolor overrides only when `updateDesktopFiles == true`.
 static void app_icon_method_call_cb(FlMethodChannel* /*channel*/,
                                     FlMethodCall* method_call,
                                     gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   const gchar* method = fl_method_call_get_name(method_call);
   FlValue* args = fl_method_call_get_args(method_call);
-  g_autoptr(FlMethodResponse) response = nullptr;
 
   if (std::strcmp(method, "setWindowIcon") == 0) {
     FlValue* bytes_val = nullptr;
+    gboolean update_desktop_files = FALSE;
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
       bytes_val = fl_value_lookup_string(args, "bytes");
+      FlValue* update_val = fl_value_lookup_string(args, "updateDesktopFiles");
+      if (update_val != nullptr &&
+          fl_value_get_type(update_val) == FL_VALUE_TYPE_BOOL) {
+        update_desktop_files = fl_value_get_bool(update_val);
+      }
     }
     if (bytes_val == nullptr ||
         fl_value_get_type(bytes_val) != FL_VALUE_TYPE_UINT8_LIST) {
-      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
-          "INVALID_BYTES", "Icon PNG bytes are required", nullptr));
-    } else {
-      const uint8_t* data = fl_value_get_uint8_list(bytes_val);
-      size_t len = fl_value_get_length(bytes_val);
-      g_autoptr(GError) error = nullptr;
-      g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
-      if (!gdk_pixbuf_loader_write(loader, data, len, &error) ||
-          !gdk_pixbuf_loader_close(loader, &error)) {
-        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
-            "PIXBUF_DECODE_FAILED",
-            error != nullptr ? error->message : "Failed to decode icon PNG",
-            nullptr));
-      } else {
-        GdkPixbuf* pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
-        if (pixbuf == nullptr) {
-          response = FL_METHOD_RESPONSE(fl_method_error_response_new(
-              "PIXBUF_NULL", "Decoded icon pixbuf was null", nullptr));
-        } else {
-          if (self->main_window != nullptr) {
-            gtk_window_set_icon(self->main_window, pixbuf);
-          }
-          gtk_window_set_default_icon(pixbuf);
-
-          // Best-effort XDG user hicolor icon override (takes priority over
-          // /usr/share/icons/hicolor per freedesktop Icon Theme spec).
-          const gchar* data_dir = g_get_user_data_dir();
-          if (data_dir != nullptr && data_dir[0] != '\0') {
-            static const int kSizes[] = {48, 96, 192};
-            for (int sz : kSizes) {
-              g_autofree gchar* dir_path = g_strdup_printf(
-                  "%s/icons/hicolor/%dx%d/apps", data_dir, sz, sz);
-              if (g_mkdir_with_parents(dir_path, 0755) == 0) {
-                g_autofree gchar* file_path =
-                    g_build_filename(dir_path, "fuckuestc-app.png", nullptr);
-                g_autoptr(GdkPixbuf) scaled = gdk_pixbuf_scale_simple(
-                    pixbuf, sz, sz, GDK_INTERP_BILINEAR);
-                if (scaled != nullptr) {
-                  gdk_pixbuf_save(scaled, file_path, "png", nullptr, nullptr);
-                }
-              }
-            }
-            g_autofree gchar* hicolor_root =
-                g_build_filename(data_dir, "icons", "hicolor", nullptr);
-            g_autofree gchar* quoted = g_shell_quote(hicolor_root);
-            g_autofree gchar* cmd =
-                g_strdup_printf("gtk-update-icon-cache -f -t %s", quoted);
-            g_spawn_command_line_async(cmd, nullptr);
-          }
-
-          g_autoptr(FlValue) ok = fl_value_new_bool(TRUE);
-          response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
-        }
-      }
+      g_autoptr(FlMethodResponse) response =
+          FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "INVALID_BYTES", "Icon PNG bytes are required", nullptr));
+      g_autoptr(GError) respond_error = nullptr;
+      fl_method_call_respond(method_call, response, &respond_error);
+      return;
     }
-  } else {
-    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+
+    const uint8_t* raw = fl_value_get_uint8_list(bytes_val);
+    size_t len = fl_value_get_length(bytes_val);
+
+    auto* data = g_new0(AppIconTaskData, 1);
+    data->png_bytes = g_bytes_new(raw, len);
+    data->update_desktop_files = update_desktop_files;
+    data->method_call = FL_METHOD_CALL(g_object_ref(method_call));
+
+    g_autoptr(GTask) task =
+        g_task_new(self, nullptr, app_icon_decode_complete_cb, nullptr);
+    g_task_set_task_data(task, data, app_icon_task_data_free);
+    g_task_run_in_thread(task, app_icon_decode_worker_thread);
+    return;
   }
 
+  g_autoptr(FlMethodResponse) response =
+      FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
   g_autoptr(GError) respond_error = nullptr;
   if (!fl_method_call_respond(method_call, response, &respond_error)) {
     g_warning("Failed to respond to app_icon call '%s': %s", method,
@@ -218,6 +305,17 @@ static void my_application_activate(GApplication* application) {
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(project, self->dart_entrypoint_arguments);
+
+  // Default to Skia OpenGL on Linux desktop to avoid Flutter 3.50.x Impeller
+  // OpenGLESSDF CJK glyph atlas memory spikes (1.5-2.5 GB) and Wayland resize
+  // frame timeouts on Mesa/Intel GPUs. Set `FUCKUESTC_ENABLE_IMPELLER=1` to
+  // opt back into Impeller for diagnostics.
+  const char* enable_impeller = std::getenv("FUCKUESTC_ENABLE_IMPELLER");
+  const gboolean use_impeller =
+      (enable_impeller != nullptr && std::strcmp(enable_impeller, "1") == 0)
+          ? TRUE
+          : FALSE;
+  fl_dart_project_set_enable_impeller(project, use_impeller);
 
   FlView* view = fl_view_new(project);
   gtk_widget_show(GTK_WIDGET(view));

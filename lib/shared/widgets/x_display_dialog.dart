@@ -56,11 +56,15 @@ class XDisplayPicker extends ConsumerWidget {
                           color: palette.accent,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          '@qingshuihepan · 刚刚',
-                          style: TextStyle(
-                            fontSize: 13,
-                            color: palette.inkSecondary,
+                        Flexible(
+                          child: Text(
+                            '@qingshuihepan · 刚刚',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: palette.inkSecondary,
+                            ),
                           ),
                         ),
                       ],

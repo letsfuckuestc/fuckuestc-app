@@ -23,6 +23,106 @@ class BbDocument {
         .join('\n\n')
         .trim();
   }
+
+  static String _normalizeForQuoteCompare(String raw) {
+    return raw
+        .replaceAll(RegExp(r'[\s…]+'), '')
+        .replaceAll('...', '')
+        .trim()
+        .toLowerCase();
+  }
+
+  /// Returns `true` when [blocks.first] is a [BbQuoteNode] quoting the same
+  /// post already represented by structured `reply_to` metadata, preventing
+  /// duplicate stacked quote boxes above a reply body.
+  bool hasDuplicateLeadingQuote({
+    String? pid,
+    int? floor,
+    String? author,
+    String? snippet,
+  }) {
+    if (blocks.isEmpty) return false;
+    final first = blocks.first;
+    if (first is! BbQuoteNode) return false;
+
+    final rPid = (pid ?? '').trim();
+    final qPid = (first.targetPid ?? '').trim();
+    if (rPid.isNotEmpty && qPid.isNotEmpty) {
+      return rPid == qPid;
+    }
+
+    if (floor != null && floor > 0 && first.targetFloor != null && first.targetFloor! > 0) {
+      return first.targetFloor == floor;
+    }
+
+    final normSnippet = _normalizeForQuoteCompare(snippet ?? '');
+    final normQuote = _normalizeForQuoteCompare(first.toPlainText());
+    if (normSnippet.length >= 6) {
+      final probeLen = normSnippet.length < 16 ? normSnippet.length : 16;
+      return normQuote.contains(normSnippet.substring(0, probeLen));
+    }
+
+    // Only fall back to author-only matching when no snippet is available to
+    // corroborate content (prevents merging two distinct posts by the same author).
+    if (normSnippet.isEmpty) {
+      final rAuthor = (author ?? '').trim().toLowerCase();
+      if (rAuthor.isNotEmpty) {
+        final qAuthor = (first.author ?? '').trim().toLowerCase();
+        if (qAuthor.isNotEmpty && qAuthor == rAuthor) {
+          return true;
+        }
+        final qHeader = (first.header ?? '').trim().toLowerCase();
+        if (qHeader.isNotEmpty && qHeader.contains(rAuthor)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /// Enriches a duplicate leading [BbQuoteNode] with any missing jump metadata
+  /// (`targetPid`, `targetFloor`, `author`) from structured `reply_to` so
+  /// `"查看原楼 ↗"` stays clickable after suppressing the redundant reply chip.
+  BbDocument mergeLeadingQuoteMetadata({
+    String? pid,
+    int? floor,
+    String? author,
+  }) {
+    if (blocks.isEmpty) return this;
+    final first = blocks.first;
+    if (first is! BbQuoteNode) return this;
+
+    final nextPid = (first.targetPid != null && first.targetPid!.isNotEmpty)
+        ? first.targetPid
+        : ((pid != null && pid.trim().isNotEmpty) ? pid.trim() : null);
+    final nextFloor = (first.targetFloor != null && first.targetFloor! > 0)
+        ? first.targetFloor
+        : ((floor != null && floor > 0) ? floor : null);
+    final nextAuthor = (first.author != null && first.author!.isNotEmpty)
+        ? first.author
+        : ((author != null && author.trim().isNotEmpty) ? author.trim() : null);
+
+    if (nextPid == first.targetPid &&
+        nextFloor == first.targetFloor &&
+        nextAuthor == first.author) {
+      return this;
+    }
+
+    final updatedFirst = BbQuoteNode(
+      children: first.children,
+      header: first.header,
+      author: nextAuthor,
+      targetFloor: nextFloor,
+      targetPid: nextPid,
+      targetThreadId: first.targetThreadId,
+    );
+    return BbDocument(
+      blocks: List<BbBlockNode>.unmodifiable(
+        <BbBlockNode>[updatedFirst, ...blocks.skip(1)],
+      ),
+      referencedAttachmentIds: referencedAttachmentIds,
+    );
+  }
 }
 
 /// Base class for block-level AST nodes.

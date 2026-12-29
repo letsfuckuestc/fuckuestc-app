@@ -235,13 +235,22 @@ class XSharePayload {
         )
         ..writeln();
       if (entry.replyTo != null) {
-        buf
-          ..writeln(
-            '> 回复 @${entry.replyTo!.author}'
-            '${entry.replyTo!.floor != null ? ' (#${entry.replyTo!.floor}楼)' : ''}'
-            '${entry.replyTo!.snippet.isNotEmpty ? '：${entry.replyTo!.snippet}' : ''}',
-          )
-          ..writeln();
+        final parsed = BbCodeParser.parse(entry.rawContent);
+        final dupQuote = parsed.hasDuplicateLeadingQuote(
+          pid: entry.replyTo!.pid,
+          floor: entry.replyTo!.floor,
+          author: entry.replyTo!.author,
+          snippet: entry.replyTo!.snippet,
+        );
+        if (!dupQuote) {
+          buf
+            ..writeln(
+              '> 回复 @${entry.replyTo!.author}'
+              '${entry.replyTo!.floor != null ? ' (#${entry.replyTo!.floor}楼)' : ''}'
+              '${entry.replyTo!.snippet.isNotEmpty ? '：${entry.replyTo!.snippet}' : ''}',
+            )
+            ..writeln();
+        }
       }
       buf
         ..writeln(entry.plainText)
@@ -1449,6 +1458,13 @@ class _XShareCardCanvas extends StatelessWidget {
     double fontSize = 14.5,
   }) {
     final parsed = BbCodeParser.parse(entry.rawContent);
+    final showReplyChip = entry.replyTo != null &&
+        !parsed.hasDuplicateLeadingQuote(
+          pid: entry.replyTo!.pid,
+          floor: entry.replyTo!.floor,
+          author: entry.replyTo!.author,
+          snippet: entry.replyTo!.snippet,
+        );
     final inlineIds = parsed.referencedAttachmentIds.toSet();
     final extraImages = entry.attachments
         .where((a) => a.isImage && !inlineIds.contains(a.attachmentId))
@@ -1457,7 +1473,7 @@ class _XShareCardCanvas extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: <Widget>[
-        if (entry.replyTo != null) ...<Widget>[
+        if (showReplyChip) ...<Widget>[
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),

@@ -1,12 +1,17 @@
+import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:fuckuestc_app/app.dart';
 import 'package:fuckuestc_app/core/core.dart';
 import 'package:fuckuestc_app/features/profile/profile_screen.dart';
 import 'package:fuckuestc_app/features/settings/settings_screen.dart';
 import 'package:fuckuestc_app/features/thread/thread_screen.dart';
+import 'package:fuckuestc_app/features/thread/thread_widgets.dart';
 import 'package:fuckuestc_app/shared/state/app_state.dart';
 import 'package:fuckuestc_app/shared/utils/sample_data.dart';
 import 'package:fuckuestc_app/shared/widgets/x_avatar.dart';
@@ -50,12 +55,73 @@ class _MountCounterBoxState extends State<_MountCounterBox> {
 
 class _RecordingAppIconService implements SystemAppIconService {
   final List<XSiteIcon> applied = <XSiteIcon>[];
+  final List<bool> desktopFileFlags = <bool>[];
 
   @override
-  Future<bool> applyIcon(XSiteIcon icon) async {
+  Future<bool> applyIcon(
+    XSiteIcon icon, {
+    bool updateDesktopFiles = true,
+  }) async {
     applied.add(icon);
+    desktopFileFlags.add(updateDesktopFiles);
     return true;
   }
+}
+
+class _LongFeedMockAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final path = options.path;
+    final Object body;
+    if (path.contains('/api/app/bootstrap')) {
+      body = <String, dynamic>{
+        'user': <String, dynamic>{
+          'id': 1,
+          'username': 'Tester',
+        },
+        'following_count': 2,
+        'bookmark_count': 1,
+        'liked_count': 3,
+      };
+    } else if (path.contains('/api/feed/') || path.contains('/api/latest')) {
+      body = <String, dynamic>{
+        'page': 1,
+        'has_more': false,
+        'items': List<Map<String, dynamic>>.generate(
+          18,
+          (i) => <String, dynamic>{
+            'thread_id': 2500000 + i,
+            'forum_id': 25,
+            'forum_name': '水手之家',
+            'subject': '测试长信息流帖子标题 #$i — 顺滑收起验证',
+            'snippet': '这是第 $i 条用于测试移动端 1:1 跟手收起与零跳动回归的真实结构预览正文内容。',
+            'author': '河畔用户$i',
+            'author_id': 10000 + i,
+            'reply_count': 12 + i,
+            'view_count': 340 + i * 10,
+            'created_at': 1798500000 - i * 300,
+            'latest_post_at': 1798550000 - i * 60,
+          },
+        ),
+      };
+    } else {
+      body = <String, dynamic>{'items': const <Object>[]};
+    }
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 void main() {
@@ -444,6 +510,392 @@ void main() {
         expect(tab0Disposes, 0);
         expect(tab1Inits, 1);
         expect(tab1Disposes, 0);
+      },
+    );
+  });
+
+  group('v0.2.3 Mobile Scroll Collapse, Back Navigation, Quote Dedup & Home Top',
+      () {
+    test(
+      'BbDocument.hasDuplicateLeadingQuote detects Discuz quote matching reply_to and enriches jump metadata',
+      () {
+        const discuzBody =
+            '[quote][size=2][url=forum.php?mod=redirect&goto=findpost&pid=41912105&ptid=2484012]'
+            '[color=#999999]盏羽乡 发表于 2026-12-16 17:03[/color][/url][/size]\n'
+            '以前喜欢吃的东西都觉得难吃了宿舍放一堆零食结果看到就想吐[/quote]\n'
+            '要不要去校医院开药';
+        final doc = BbCodeParser.parse(discuzBody);
+        expect(
+          doc.hasDuplicateLeadingQuote(
+            pid: '41912105',
+            floor: 5,
+            author: '盏羽乡',
+            snippet: '以前喜欢吃的东西都觉得难吃了宿舍放一堆零食…',
+          ),
+          isTrue,
+        );
+
+        final merged = doc.mergeLeadingQuoteMetadata(
+          pid: '41912105',
+          floor: 5,
+          author: '盏羽乡',
+        );
+        final first = merged.blocks.first as BbQuoteNode;
+        expect(first.targetFloor, 5);
+        expect(first.targetPid, '41912105');
+
+        // Plain body without [quote] MUST NOT suppress replyTo chip.
+        final plainDoc = BbCodeParser.parse('完全同意你的说法');
+        expect(
+          plainDoc.hasDuplicateLeadingQuote(
+            pid: '41912105',
+            floor: 5,
+            author: '盏羽乡',
+            snippet: '以前喜欢吃的东西都觉得难吃了',
+          ),
+          isFalse,
+        );
+
+        // Unrelated external quote MUST NOT suppress replyTo chip.
+        final unrelatedDoc = BbCodeParser.parse('[quote]鲁迅说过一句话[/quote]\n回复你');
+        expect(
+          unrelatedDoc.hasDuplicateLeadingQuote(
+            pid: '41912105',
+            floor: 5,
+            author: '盏羽乡',
+            snippet: '以前喜欢吃的东西都觉得难吃了',
+          ),
+          isFalse,
+        );
+
+        // Explicit conflicting PID by the SAME author MUST NOT suppress replyTo!
+        expect(
+          doc.hasDuplicateLeadingQuote(
+            pid: '99999999',
+            floor: 12,
+            author: '盏羽乡',
+            snippet: '以前喜欢吃的东西都觉得难吃了',
+          ),
+          isFalse,
+        );
+
+        // Same author WITHOUT pid/floor but DIFFERENT snippet MUST NOT suppress!
+        final authorOnlyQuote = BbCodeParser.parse(
+          '[quote=盏羽乡]这是另一楼完全不同的内容[/quote]\n回复',
+        );
+        expect(
+          authorOnlyQuote.hasDuplicateLeadingQuote(
+            author: '盏羽乡',
+            snippet: '以前喜欢吃的东西都觉得难吃了',
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets(
+      'ThreadScreen suppresses duplicate replyTo chip when BBCode already starts with same BbQuoteNode',
+      (tester) async {
+        const detail = ThreadDetailResponse(
+          thread: ThreadMeta(
+            threadId: 2484012,
+            forumId: 25,
+            forumName: '水手之家',
+            subject: '测试引用去重',
+            author: '楼主A',
+            authorId: 1001,
+            replyCount: 2,
+          ),
+          posts: <PostItem>[
+            PostItem(
+              sourcePostId: '100',
+              sequenceNo: 1,
+              isOp: true,
+              author: '楼主A',
+              authorId: 1001,
+              content: '原帖内容',
+            ),
+            PostItem(
+              sourcePostId: '101',
+              sequenceNo: 7,
+              author: 'firefly',
+              authorId: 1002,
+              content:
+                  '[quote][size=2][url=forum.php?mod=redirect&goto=findpost&pid=41912105&ptid=2484012]'
+                  '[color=#999999]盏羽乡 发表于 2026-12-16 17:03[/color][/url][/size]\n'
+                  '以前喜欢吃的东西都觉得难吃了[/quote]\n要不要去校医院开药',
+              replyTo: ReplyToInfo(
+                pid: '41912105',
+                floor: 5,
+                author: '盏羽乡',
+                snippet: '以前喜欢吃的东西都觉得难吃了',
+              ),
+            ),
+            PostItem(
+              sourcePostId: '102',
+              sequenceNo: 8,
+              author: '无quote用户',
+              authorId: 1003,
+              content: '直接回复正文',
+              replyTo: ReplyToInfo(
+                pid: '100',
+                floor: 1,
+                author: '楼主A',
+                snippet: '原帖内容',
+              ),
+            ),
+          ],
+          totalPosts: 3,
+        );
+
+        tester.view.physicalSize = const Size(420, 1400);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            xNetworkImagesEnabledProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(authSessionProvider.notifier).enterDemoMode();
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: MaterialApp(
+              theme: XTheme.build(XThemeMode.light),
+              home: const ThreadScreen(
+                threadId: 2484012,
+                initialDetail: detail,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Floor #7 has matching [quote] + replyTo -> duplicate grey chip suppressed!
+        expect(find.textContaining('回复 @盏羽乡'), findsNothing);
+        // The rich BbQuoteNode card + jump CTA remain intact.
+        expect(find.textContaining('盏羽乡 发表于 2026-12-16 17:03'), findsOneWidget);
+        expect(find.text('要不要去校医院开药'), findsOneWidget);
+
+        // Floor #8 has replyTo WITHOUT [quote] -> grey replyTo chip still renders!
+        expect(find.textContaining('回复 @楼主A'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'Mobile scroll collapses chrome 1:1 with ZERO ListView rect jump and Home tap scrolls back to top',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final vault = SecureVault(backing: MemoryKeyValueVault());
+        await vault.writeOAuthTokens(
+          OAuthTokens(
+            accessToken: 'tok_scroll_test',
+            refreshToken: 'ref_scroll_test',
+            expiresAt: DateTime.utc(2099),
+          ),
+        );
+        final mockDio = Dio(BaseOptions(validateStatus: (_) => true))
+          ..httpClientAdapter = _LongFeedMockAdapter();
+        final oauth = OAuthService(
+          config: const AppConfig(),
+          vault: vault,
+          dio: mockDio,
+        );
+        final client = FuckUestcClient(
+          config: const AppConfig(),
+          oauthService: oauth,
+          dio: mockDio,
+        );
+
+        final container = ProviderContainer(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(vault),
+            oauthServiceProvider.overrideWithValue(oauth),
+            fuckUestcClientProvider.overrideWithValue(client),
+            readingPreferencesStoreProvider.overrideWithValue(
+              MemoryReadingPreferencesStore(),
+            ),
+            xNetworkImagesEnabledProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final router = buildAppRouter();
+        addTearDown(router.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: FuckUestcApp(routerOverride: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final collapse = container.read(mobileChromeCollapseProvider);
+        expect(collapse.value, 0.0);
+
+        final listFinder = find.byKey(
+          const PageStorageKey<String>('feed_tab_for_you'),
+        );
+        expect(listFinder, findsOneWidget);
+        final rectBefore = tester.getRect(listFinder);
+
+        // Drag upward (scroll feed down 240px): chrome must collapse to 1.0
+        // and STAY 1.0 without snapping back, and ListView rect MUST NOT change!
+        await tester.drag(listFinder, const Offset(0, -240));
+        await tester.pumpAndSettle();
+
+        expect(collapse.value, closeTo(1.0, 0.01));
+        final rectAfterCollapse = tester.getRect(listFinder);
+        expect(rectAfterCollapse, rectBefore);
+
+        final scrollableState = tester.state<ScrollableState>(
+          find.descendant(
+            of: listFinder,
+            matching: find.byType(Scrollable),
+          ),
+        );
+        expect(scrollableState.position.pixels, greaterThan(100.0));
+
+        // Drag downward 160px: chrome reveals cleanly back to 0.0 with ZERO rect shift.
+        await tester.drag(listFinder, const Offset(0, 160));
+        await tester.pumpAndSettle();
+        expect(collapse.value, closeTo(0.0, 0.01));
+        expect(tester.getRect(listFinder), rectBefore);
+
+        // Scroll down again, then reveal bottom bar partially and tap Home tab:
+        // tapping Home while on Home MUST scroll back to post #1 (offset == 0).
+        await tester.drag(listFinder, const Offset(0, -320));
+        await tester.pumpAndSettle();
+        expect(scrollableState.position.pixels, greaterThan(180.0));
+
+        // Reveal bottom bar slightly so it's tappable, then tap Home icon.
+        await tester.drag(listFinder, const Offset(0, 120));
+        await tester.pumpAndSettle();
+        expect(scrollableState.position.pixels, greaterThan(50.0));
+
+        await tester.tap(find.byKey(const Key('mobile_nav_0')));
+        await tester.pumpAndSettle();
+        expect(scrollableState.position.pixels, closeTo(0.0, 0.5));
+        expect(collapse.value, closeTo(0.0, 0.01));
+
+        // Cleanly stop background periodic workers & unmount tree before exit.
+        container.read(reactionSyncWorkerProvider).stop();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+      },
+    );
+
+    testWidgets(
+      'Mobile system back returns from non-Home branches to Home, resets feed tab, and guards exit with toast',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 844);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final container = ProviderContainer(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            readingPreferencesStoreProvider.overrideWithValue(
+              MemoryReadingPreferencesStore(),
+            ),
+            xNetworkImagesEnabledProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(authSessionProvider.notifier).enterDemoMode();
+
+        final router = buildAppRouter();
+        addTearDown(router.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: FuckUestcApp(routerOverride: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Navigate Home -> Profile -> Settings.
+        router.go('/profile');
+        await tester.pumpAndSettle();
+        router.go('/settings');
+        await tester.pumpAndSettle();
+        expect(router.routeInformationProvider.value.uri.path, '/settings');
+
+        // Back #1: Settings -> Profile (does NOT exit app!).
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(router.routeInformationProvider.value.uri.path, '/profile');
+
+        // Back #2: Profile -> Home.
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(router.routeInformationProvider.value.uri.path, '/');
+
+        // Switch Home tab to 最新, then Back #3 returns to 为你推荐 (tab 0).
+        await tester.tap(find.text('最新'));
+        await tester.pumpAndSettle();
+        expect(container.read(homeFeedTabIndexProvider), 2);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(container.read(homeFeedTabIndexProvider), 0);
+
+        // Back #4 on Home tab 0 shows confirming toast instead of immediate exit.
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        expect(find.text('再滑一次退出清水河畔'), findsOneWidget);
+
+        // Opening /thread/:tid -> opening in-thread search -> Back #5 closes
+        // search (stays in thread), Back #6 pops thread back to Home!
+        unawaited(router.push('/thread/2484012'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadScreen), findsOneWidget);
+        expect(
+          router.routerDelegate.currentConfiguration.last.matchedLocation,
+          '/thread/2484012',
+        );
+        // Bottom nav bar must be hidden on detail route (/thread/:tid).
+        expect(
+          find.byKey(const Key('mobile_bottom_bar_collapse')),
+          findsNothing,
+        );
+
+        await tester.tap(find.byKey(const Key('x_thread_search_toggle_btn')));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadSearchBar), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadSearchBar), findsNothing);
+        expect(find.byType(ThreadScreen), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadScreen), findsNothing);
+        expect(
+          router.routerDelegate.currentConfiguration.last.matchedLocation,
+          '/',
+        );
+        expect(tester.takeException(), isNull);
       },
     );
   });

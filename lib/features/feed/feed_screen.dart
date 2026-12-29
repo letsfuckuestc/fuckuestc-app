@@ -69,7 +69,8 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
 
   void _onTabChanged() {
     if (!mounted) return;
-    ref.read(mobileChromeHiddenProvider).value = false;
+    ref.read(mobileChromeCollapseProvider).value = 0.0;
+    ref.read(homeFeedTabIndexProvider.notifier).state = _tabController.index;
   }
 
   @override
@@ -92,7 +93,7 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
       exhaustionMeta: _exhaustionByTab[activeKind],
     );
     if (picked != null && picked != _filters && mounted) {
-      ref.read(mobileChromeHiddenProvider).value = false;
+      ref.read(mobileChromeCollapseProvider).value = 0.0;
       setState(() => _filters = picked);
     }
   }
@@ -171,7 +172,20 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     final isMobile = width < kTabletShellBreakpoint;
     final session = ref.watch(authSessionProvider);
     final user = session.bootstrap?.user;
-    final chromeHidden = ref.watch(mobileChromeHiddenProvider);
+    final chromeCollapse = ref.watch(mobileChromeCollapseProvider);
+
+    ref.listen<int>(homeSelectFirstTabSignalProvider, (_, __) {
+      if (!mounted) return;
+      if (_tabController.index != 0) {
+        _tabController.animateTo(0);
+      }
+      ref.read(mobileChromeCollapseProvider).value = 0.0;
+    });
+
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final mobileTopPadding = isMobile ? topInset + kMobileFeedTopBarHeight : 0.0;
+    final mobileBottomPadding = isMobile ? bottomInset : 0.0;
 
     final tabView = XAnimatedTabView(
       controller: _tabController,
@@ -182,9 +196,11 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
             tabController: _tabController,
             tabIndex: kind.index,
             filters: _filters,
+            mobileTopPadding: mobileTopPadding,
+            mobileBottomPadding: mobileBottomPadding,
             onUpdateFilters: (next) {
               if (mounted && next != _filters) {
-                ref.read(mobileChromeHiddenProvider).value = false;
+                ref.read(mobileChromeCollapseProvider).value = 0.0;
                 setState(() => _filters = next);
               }
             },
@@ -198,78 +214,81 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
     );
 
     if (isMobile) {
-      final topInset = MediaQuery.paddingOf(context).top;
-      return Column(
+      return Stack(
         children: <Widget>[
-          // Pinned opaque status-bar backdrop so content NEVER overlaps the
-          // Android/iOS system status bar (clock, LTE, battery).
-          Container(
-            height: topInset,
-            color: palette.surface,
-          ),
-          // Synchronized scroll-collapse mobile top bar (AppBar + 4 Tabs).
-          ValueListenableBuilder<bool>(
-            valueListenable: chromeHidden,
-            builder: (context, hidden, child) {
-              final reduced = kReducedMotionGate(context);
-              return ClipRect(
-                child: AnimatedAlign(
-                  key: const Key('mobile_top_bar_collapse'),
-                  alignment: Alignment.bottomCenter,
-                  heightFactor: hidden ? 0.0 : 1.0,
-                  duration: reduced
-                      ? Duration.zero
-                      : const Duration(milliseconds: 220),
-                  curve: kEaseOut,
-                  child: AnimatedOpacity(
-                    opacity: hidden ? 0.0 : 1.0,
-                    duration: reduced
-                        ? Duration.zero
-                        : const Duration(milliseconds: 160),
-                    curve: kEaseOut,
-                    child: child,
-                  ),
-                ),
-              );
-            },
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: <Widget>[
-                Container(
-                  height: 48,
-                  color: palette.surface,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Row(
-                    children: <Widget>[
-                      XAvatar(
-                        name: user?.username ?? '访客',
-                        authorId: session.boundBbsUid,
-                        avatarUrl: user?.avatarUrl,
-                        size: 30,
-                        onTap: () => XShellScope.openDrawerOf(context),
-                      ),
-                      const Spacer(),
-                      const XBrandIcon(size: 28),
-                      const Spacer(),
-                      _buildAdjustIconButton(palette),
-                    ],
-                  ),
-                ),
-                _buildTabBarRow(
-                  palette,
-                  includeAdjustBtn: false,
-                  height: 48,
-                ),
-              ],
-            ),
-          ),
-          Expanded(
+          // Layer 0: Full-height feed viewport (NEVER resizes during collapse!)
+          Positioned.fill(
             child: MediaQuery.removePadding(
               context: context,
               removeTop: true,
+              removeBottom: true,
               child: tabView,
             ),
           ),
+          // Layer 1: Pure GPU Transform.translate top bar (48px AppBar + 48px Tabs)
+          Positioned(
+            top: topInset,
+            left: 0,
+            right: 0,
+            child: ClipRect(
+              child: ValueListenableBuilder<double>(
+                valueListenable: chromeCollapse,
+                builder: (context, collapse, child) {
+                  return IgnorePointer(
+                    ignoring: collapse > 0.9,
+                    child: Transform.translate(
+                      key: const Key('mobile_top_bar_collapse'),
+                      offset: Offset(0, -collapse * kMobileFeedTopBarHeight),
+                      child: Opacity(
+                        opacity: (1.0 - collapse * 0.25).clamp(0.0, 1.0),
+                        child: child,
+                      ),
+                    ),
+                  );
+                },
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Container(
+                      height: 48,
+                      color: palette.surface,
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      child: Row(
+                        children: <Widget>[
+                          XAvatar(
+                            name: user?.username ?? '访客',
+                            authorId: session.boundBbsUid,
+                            avatarUrl: user?.avatarUrl,
+                            size: 30,
+                            onTap: () => XShellScope.openDrawerOf(context),
+                          ),
+                          const Spacer(),
+                          const XBrandIcon(size: 28),
+                          const Spacer(),
+                          _buildAdjustIconButton(palette),
+                        ],
+                      ),
+                    ),
+                    _buildTabBarRow(
+                      palette,
+                      includeAdjustBtn: false,
+                      height: 48,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          // Layer 2: Pinned opaque status-bar shield so cards sliding under the
+          // top bar never bleed into the system clock, network, or battery icons.
+          if (topInset > 0)
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: topInset,
+              child: ColoredBox(color: palette.surface),
+            ),
         ],
       );
     }
@@ -298,6 +317,8 @@ class _FeedTabPane extends ConsumerStatefulWidget {
     required this.tabController,
     required this.tabIndex,
     required this.filters,
+    required this.mobileTopPadding,
+    required this.mobileBottomPadding,
     required this.onUpdateFilters,
     required this.onExhaustionMeta,
   });
@@ -306,6 +327,8 @@ class _FeedTabPane extends ConsumerStatefulWidget {
   final TabController tabController;
   final int tabIndex;
   final FeedFilterSelection filters;
+  final double mobileTopPadding;
+  final double mobileBottomPadding;
   final ValueChanged<FeedFilterSelection> onUpdateFilters;
   final ValueChanged<FeedExhaustionMeta?> onExhaustionMeta;
 
@@ -348,6 +371,8 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       <int, Map<String, dynamic>>{};
   final Map<int, GlobalKey> _cardKeys = <int, GlobalKey>{};
   Timer? _skipFlushTimer;
+  Timer? _impressionThrottleTimer;
+  DateTime? _lastImpressionSampleAt;
   FuckUestcClient? _cachedClient;
   bool _canFlushSkipsOnDispose = false;
 
@@ -357,7 +382,6 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   @override
   void initState() {
     super.initState();
-    _scrollController.addListener(_onDesktopScroll);
     widget.tabController.addListener(_onHostTabChanged);
     unawaited(_hydrateAndLoad());
   }
@@ -377,12 +401,11 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
   @override
   void dispose() {
+    _impressionThrottleTimer?.cancel();
     _skipFlushTimer?.cancel();
     _collectAndFlushSkips(forceLeaveAll: true, fromDispose: true);
     widget.tabController.removeListener(_onHostTabChanged);
-    _scrollController
-      ..removeListener(_onDesktopScroll)
-      ..dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -396,12 +419,55 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     }
   }
 
-  void _onDesktopScroll() {
+  void _scrollToTop() {
+    if (!_isActiveCurrentTab) return;
+    ref.read(mobileChromeCollapseProvider).value = 0.0;
     if (!_scrollController.hasClients) return;
-    _handleScrollMetrics(_scrollController.position);
+    final offset = _scrollController.offset;
+    if (offset <= 0.5) return;
+    final duration = xMotionDuration(
+      context,
+      const Duration(milliseconds: 260),
+    );
+    if (duration == Duration.zero) {
+      _scrollController.jumpTo(0.0);
+      return;
+    }
+    if (offset > 2200.0) {
+      _scrollController.jumpTo(700.0);
+    }
+    unawaited(
+      _scrollController.animateTo(
+        0.0,
+        duration: duration,
+        curve: kEaseOut,
+      ),
+    );
   }
 
-  void _handleScrollMetrics(ScrollMetrics metrics) {
+  void _scheduleThrottledImpressionSample() {
+    if (!_supportsSkipImpressions || !_isActiveCurrentTab) return;
+    final now = DateTime.now();
+    final last = _lastImpressionSampleAt;
+    if (last == null || now.difference(last).inMilliseconds >= 200) {
+      _lastImpressionSampleAt = now;
+      _impressionThrottleTimer?.cancel();
+      _impressionThrottleTimer = null;
+      _sampleViewportImpressions();
+      return;
+    }
+    _impressionThrottleTimer ??= Timer(
+      const Duration(milliseconds: 200),
+      () {
+        _impressionThrottleTimer = null;
+        if (!mounted) return;
+        _lastImpressionSampleAt = DateTime.now();
+        _sampleViewportImpressions();
+      },
+    );
+  }
+
+  void _handleScrollMetrics(ScrollMetrics metrics, {bool isScrollEnd = false}) {
     if (!_loadingMore &&
         _hasMore &&
         metrics.pixels >= metrics.maxScrollExtent - 360) {
@@ -416,7 +482,14 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _lastPreheatedStart = approxStart;
         _preheatAvatarsAround(approxStart);
       }
-      _sampleViewportImpressions();
+      if (isScrollEnd) {
+        _impressionThrottleTimer?.cancel();
+        _impressionThrottleTimer = null;
+        _lastImpressionSampleAt = DateTime.now();
+        _sampleViewportImpressions();
+      } else {
+        _scheduleThrottledImpressionSample();
+      }
     }
   }
 
@@ -704,7 +777,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
       if (!mounted || _loadSeq != reqSeq) return;
       if (!append) {
-        ref.read(mobileChromeHiddenProvider).value = false;
+        ref.read(mobileChromeCollapseProvider).value = 0.0;
         _visibleCardSince.clear();
         _visibleCardReplies.clear();
       }
@@ -1337,6 +1410,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       }
     });
 
+    ref.listen<int>(homeScrollToTopSignalProvider, (_, __) {
+      _scrollToTop();
+    });
+
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
       if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
         unawaited(_loadPage(1, append: false));
@@ -1367,103 +1444,126 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       },
     );
 
+    final isMobileOverlay = widget.mobileTopPadding > 0.0;
+    final listPadding = EdgeInsets.only(
+      top: widget.mobileTopPadding,
+      bottom: widget.mobileBottomPadding,
+    );
+    final hasSubControlBar = widget.kind == _FeedTabKind.quality ||
+        widget.kind == _FeedTabKind.latest ||
+        widget.kind == _FeedTabKind.following;
+
     if (!session.canBrowse && _items.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(28),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              const XBrandIcon(size: 48, withSurfaceBadge: true),
-              const SizedBox(height: 14),
-              Text(
-                '登录清水河畔浏览时间线',
-                style: TextStyle(
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  color: palette.inkPrimary,
+      return Padding(
+        padding: listPadding,
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(28),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const XBrandIcon(size: 48, withSurfaceBadge: true),
+                const SizedBox(height: 14),
+                Text(
+                  '登录清水河畔浏览时间线',
+                  style: TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w800,
+                    color: palette.inkPrimary,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '3790 万清水河畔归档帖毫秒检索，赞踩回帖由本机直发原站。',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 14, color: palette.inkSecondary),
-              ),
-              const SizedBox(height: 18),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                alignment: WrapAlignment.center,
-                children: <Widget>[
-                  FilledButton(
-                    onPressed: () => context.push('/login'),
-                    child: const Text('登录账号'),
-                  ),
-                  OutlinedButton(
-                    onPressed: () =>
-                        ref.read(authSessionProvider.notifier).enterDemoMode(),
-                    child: const Text('离线演示预览'),
-                  ),
-                ],
-              ),
-            ],
+                const SizedBox(height: 8),
+                Text(
+                  '3790 万清水河畔归档帖毫秒检索，赞踩回帖由本机直发原站。',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 14, color: palette.inkSecondary),
+                ),
+                const SizedBox(height: 18),
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 10,
+                  alignment: WrapAlignment.center,
+                  children: <Widget>[
+                    FilledButton(
+                      onPressed: () => context.push('/login'),
+                      child: const Text('登录账号'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => ref
+                          .read(authSessionProvider.notifier)
+                          .enterDemoMode(),
+                      child: const Text('离线演示预览'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ),
       );
     }
 
     if (_loadingInitial && _items.isEmpty) {
-      return Column(
-        children: <Widget>[
-          _buildSubControlBar(palette),
-          const Expanded(child: XFeedSkeletonList()),
-        ],
+      return Padding(
+        padding: listPadding,
+        child: Column(
+          children: <Widget>[
+            _buildSubControlBar(palette),
+            const Expanded(child: XFeedSkeletonList()),
+          ],
+        ),
       );
     }
 
     if (_error != null && _items.isEmpty) {
-      return Column(
-        children: <Widget>[
-          _buildSubControlBar(palette),
-          Expanded(
-            child: Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      _error!,
-                      textAlign: TextAlign.center,
-                      style: TextStyle(color: palette.inkSecondary),
-                    ),
-                    const SizedBox(height: 12),
-                    FilledButton(
-                      onPressed: () => _loadPage(1, append: false),
-                      child: const Text('重试'),
-                    ),
-                  ],
+      return Padding(
+        padding: listPadding,
+        child: Column(
+          children: <Widget>[
+            _buildSubControlBar(palette),
+            Expanded(
+              child: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        _error!,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(color: palette.inkSecondary),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                        onPressed: () => _loadPage(1, append: false),
+                        child: const Text('重试'),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
     if (_items.isEmpty) {
       return Column(
         children: <Widget>[
-          _buildSubControlBar(palette),
+          if (!isMobileOverlay) _buildSubControlBar(palette),
           Expanded(
             child: RefreshIndicator(
+              edgeOffset: widget.mobileTopPadding,
               onRefresh: _refreshWithAvatarProbe,
               child: ListView(
                 key: PageStorageKey<String>('feed_tab_${widget.kind.cacheKey}'),
-                padding: EdgeInsets.zero,
+                controller: _scrollController,
+                padding: listPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
                 children: <Widget>[
+                  if (isMobileOverlay && hasSubControlBar)
+                    _buildSubControlBar(palette),
                   if (_exhaustionMeta?.caughtUp == true)
                     _buildCaughtUpDivider(palette)
                   else
@@ -1488,29 +1588,38 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     final showEndCaughtUp =
         (_exhaustionMeta?.caughtUp == true && !_hasMore && dividerIdx == null) ||
             (dividerIdx != null && dividerIdx == _items.length);
+    final leadingHeaderCount = (isMobileOverlay && hasSubControlBar) ? 1 : 0;
 
     return Column(
       children: <Widget>[
-        _buildSubControlBar(palette),
+        if (!isMobileOverlay) _buildSubControlBar(palette),
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
               if (notification is ScrollUpdateNotification) {
                 _handleScrollMetrics(notification.metrics);
+              } else if (notification is ScrollEndNotification) {
+                _handleScrollMetrics(notification.metrics, isScrollEnd: true);
               }
               return false;
             },
             child: RefreshIndicator(
+              edgeOffset: widget.mobileTopPadding,
               onRefresh: _refreshWithAvatarProbe,
               child: ListView.builder(
                 key: PageStorageKey<String>('feed_tab_${widget.kind.cacheKey}'),
                 controller: _scrollController,
-                padding: EdgeInsets.zero,
+                padding: listPadding,
                 physics: const AlwaysScrollableScrollPhysics(),
-                itemCount: _items.length +
+                itemCount: leadingHeaderCount +
+                    _items.length +
                     (_loadingMore ? 1 : 0) +
                     (showEndCaughtUp ? 1 : 0),
-                itemBuilder: (context, index) {
+                itemBuilder: (context, rawIndex) {
+                  if (leadingHeaderCount > 0 && rawIndex == 0) {
+                    return _buildSubControlBar(palette);
+                  }
+                  final index = rawIndex - leadingHeaderCount;
                   if (index >= _items.length) {
                     if (_loadingMore && index == _items.length) {
                       return const Padding(

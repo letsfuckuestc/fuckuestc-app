@@ -59,9 +59,23 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
   bool _dismissingRead = false;
   List<FeedCardItem> _forumFeed = const <FeedCardItem>[];
 
+  late final Map<int, bool Function()> _branchBackHandlers;
+  late final bool Function() _branchBackHandler = _handleBranchBack;
+
+  bool _handleBranchBack() {
+    if (_selectedForumId == null) return false;
+    setState(() {
+      _selectedForumId = null;
+      _selectedForumName = '';
+    });
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
+    _branchBackHandlers = ref.read(mobileBranchBackHandlersProvider);
+    _branchBackHandlers[2] = _branchBackHandler;
     _feedScrollController.addListener(_onFeedScroll);
     if (widget.initialForumId != null && widget.initialForumId! > 0) {
       _selectedForumId = widget.initialForumId;
@@ -81,6 +95,9 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
 
   @override
   void dispose() {
+    if (identical(_branchBackHandlers[2], _branchBackHandler)) {
+      _branchBackHandlers.remove(2);
+    }
     _filterController.dispose();
     _feedScrollController
       ..removeListener(_onFeedScroll)

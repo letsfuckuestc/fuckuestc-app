@@ -137,7 +137,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
 
   Future<T> _boundedVaultRead<T>(
     Future<T> future, {
-    Duration timeout = const Duration(seconds: 6),
+    Duration timeout = const Duration(seconds: 10),
   }) {
     final completer = Completer<T>();
     late final Timer timer;
@@ -585,11 +585,18 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     final loaded = await _store.read();
     if (mounted && !_hasLocalUpdate) {
       state = loaded;
-      // Restore Linux live GTK window icon to match saved preference on launch.
-      if (!kIsWeb && Platform.isLinux) {
+      // Restore Linux live GTK window icon ONLY when user picked a non-default
+      // icon, and never rewrite XDG hicolor files or run gtk-update-icon-cache
+      // during cold startup.
+      if (!kIsWeb &&
+          Platform.isLinux &&
+          loaded.siteIconStyle != XSiteIcon.google.slug) {
         unawaited(
           _appIconService
-              .applyIcon(XSiteIcon.fromSlug(loaded.siteIconStyle))
+              .applyIcon(
+                XSiteIcon.fromSlug(loaded.siteIconStyle),
+                updateDesktopFiles: false,
+              )
               .catchError((_) => false),
         );
       }
@@ -679,13 +686,35 @@ final showRecommendationReasonProvider = Provider<bool>((ref) {
   );
 });
 
-/// Synchronized scroll-collapse notifier for mobile Top AppBar/TabBar and
-/// Bottom Navigation Bar (`true` = collapsed while scrolling down).
-final mobileChromeHiddenProvider = Provider<ValueNotifier<bool>>((ref) {
-  final notifier = ValueNotifier<bool>(false);
+/// Continuous scroll-collapse progress for mobile Top AppBar/TabBar and
+/// Bottom Navigation Bar (`0.0` = fully expanded, `1.0` = fully collapsed).
+///
+/// Driven 1:1 by vertical finger scroll delta with pure GPU `Transform.translate`
+/// overlays (ZERO layout shifts) plus an interruptible release settle.
+final mobileChromeCollapseProvider = Provider<ValueNotifier<double>>((ref) {
+  final notifier = ValueNotifier<double>(0.0);
   ref.onDispose(notifier.dispose);
   return notifier;
 });
+
+/// Monotonic counter incremented when the user re-taps the active Home tab
+/// (mobile bottom bar, tablet rail, or desktop left nav) to scroll back to the
+/// very top post of the current Home feed tab.
+final homeScrollToTopSignalProvider = StateProvider<int>((ref) => 0);
+
+/// Active Home feed tab index (`0` = 为你推荐, `1` = 关注, `2` = 最新, `3` = 精华),
+/// consulted by mobile system-back handling before exiting the app.
+final homeFeedTabIndexProvider = StateProvider<int>((ref) => 0);
+
+/// Monotonic counter incremented by mobile back handling to return Home to
+/// tab `0` (`为你推荐`) before offering the double-back exit guard.
+final homeSelectFirstTabSignalProvider = StateProvider<int>((ref) => 0);
+
+/// Optional per-branch mobile system-back interceptors (keyed by shell branch
+/// index) so nested in-branch sub-views (e.g. Forums single-board view) can
+/// step back to their own root before switching shell branches.
+final mobileBranchBackHandlersProvider =
+    Provider<Map<int, bool Function()>>((ref) => <int, bool Function()>{});
 
 /// Controls whether network images attempt remote fetches (automatically
 /// disabled inside headless `flutter test` unless explicitly overridden).

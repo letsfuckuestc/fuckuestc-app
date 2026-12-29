@@ -11,6 +11,7 @@ import 'x_avatar.dart';
 import 'x_brand_icon.dart';
 import 'x_display_dialog.dart';
 import 'x_pressable.dart';
+import 'x_toast.dart';
 
 /// Responsive breakpoint thresholds (aligned with official X desktop proportions):
 /// - Desktop 3-column (`>=1240px`): `260px` left nav + `640px` main + `350px` right sidebar (in `maxWidth: 1256`)
@@ -20,6 +21,12 @@ import 'x_pressable.dart';
 const double kDesktopShellBreakpoint = 1240.0;
 const double kDesktopLeftNavBreakpoint = 960.0;
 const double kTabletShellBreakpoint = 720.0;
+
+/// Fixed logical heights of the mobile feed Top AppBar+TabBar (`48 + 48`) and
+/// mobile Bottom Navigation Bar (`50`, excluding OS bottom safe-area inset).
+/// Both animate via pure GPU `Transform.translate` overlays (ZERO layout shift).
+const double kMobileFeedTopBarHeight = 96.0;
+const double kMobileBottomBarHeight = 50.0;
 
 class _NavDestination {
   const _NavDestination({
@@ -168,19 +175,133 @@ class XAdaptiveShell extends ConsumerStatefulWidget {
   ConsumerState<XAdaptiveShell> createState() => _XAdaptiveShellState();
 }
 
-class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
+class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
+    with SingleTickerProviderStateMixin {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
   final FocusNode _rightSearchFocusNode = FocusNode();
   final TextEditingController _rightSearchController = TextEditingController();
+  late final AnimationController _chromeSettleController;
+  final List<int> _branchHistory = <int>[0];
+  bool _poppingBranchHistory = false;
+  DateTime? _lastBackExitPromptAt;
   int _navSeq = 0;
   int _actionSeq = 0;
-  double _mobileScrollAccum = 0.0;
-  DateTime? _lastChromeToggleAt;
 
   @override
   void initState() {
     super.initState();
+    _chromeSettleController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 160),
+    )..addListener(_onChromeSettleTick);
+    if (!widget.isDetailRoute && widget.selectedBranchIndex != 0) {
+      _branchHistory.add(widget.selectedBranchIndex);
+    }
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
+  }
+
+  void _onChromeSettleTick() {
+    if (!mounted) return;
+    ref.read(mobileChromeCollapseProvider).value =
+        _chromeSettleController.value.clamp(0.0, 1.0);
+  }
+
+  void _stopChromeSettle() {
+    if (_chromeSettleController.isAnimating) {
+      _chromeSettleController.stop();
+    }
+  }
+
+  void _resetMobileChrome() {
+    _stopChromeSettle();
+    final collapse = ref.read(mobileChromeCollapseProvider);
+    if (collapse.value != 0.0) {
+      collapse.value = 0.0;
+    }
+  }
+
+  void _settleMobileChrome(ScrollMetrics metrics) {
+    final collapse = ref.read(mobileChromeCollapseProvider);
+    final current = collapse.value;
+    if (current <= 0.001 || current >= 0.999) return;
+    final double target =
+        (metrics.pixels <= kMobileFeedTopBarHeight * 0.6 ||
+                metrics.maxScrollExtent < 180.0)
+            ? 0.0
+            : (current >= 0.45 ? 1.0 : 0.0);
+    if (kReducedMotionGate(context)) {
+      _stopChromeSettle();
+      collapse.value = target;
+      return;
+    }
+    _chromeSettleController.value = current;
+    _chromeSettleController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 160),
+      curve: kEaseOut,
+    );
+  }
+
+  void _handleBranchSelection(int branchIdx) {
+    _resetMobileChrome();
+    if (branchIdx == 0 &&
+        widget.selectedBranchIndex == 0 &&
+        !widget.isDetailRoute) {
+      ref.read(homeScrollToTopSignalProvider.notifier).state++;
+      return;
+    }
+    widget.onSelectBranch(branchIdx);
+  }
+
+  void _handleMobileSystemBack() {
+    // 1. Close open mobile Drawer before navigating or exiting.
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      _scaffoldKey.currentState!.closeDrawer();
+      return;
+    }
+
+    // 2. Allow the active branch's nested sub-view (e.g. Forums single board
+    //    or Explore search results) to step back to its own landing root.
+    final handlers = ref.read(mobileBranchBackHandlersProvider);
+    final activeHandler = handlers[widget.selectedBranchIndex];
+    if (activeHandler != null && activeHandler()) {
+      _resetMobileChrome();
+      return;
+    }
+
+    // 3. On any non-Home branch, walk back through branch history (falling
+    //    back to Home) instead of exiting the app abruptly.
+    if (widget.selectedBranchIndex != 0) {
+      while (_branchHistory.isNotEmpty &&
+          _branchHistory.last == widget.selectedBranchIndex) {
+        _branchHistory.removeLast();
+      }
+      final prevBranch =
+          _branchHistory.isNotEmpty ? _branchHistory.last : 0;
+      _poppingBranchHistory = true;
+      _resetMobileChrome();
+      widget.onSelectBranch(prevBranch);
+      return;
+    }
+
+    // 4. On Home's secondary feed tabs (关注 / 最新 / 精华), return to 为你推荐.
+    if (ref.read(homeFeedTabIndexProvider) != 0) {
+      _resetMobileChrome();
+      ref.read(homeSelectFirstTabSignalProvider.notifier).state++;
+      return;
+    }
+
+    // 5. On Home -> 为你推荐: require a confirming second swipe within 2 seconds
+    //    before exiting the app so accidental edge swipes never kill sessions.
+    final now = DateTime.now();
+    final last = _lastBackExitPromptAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
+      _lastBackExitPromptAt = null;
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackExitPromptAt = now;
+    ref.read(xToastProvider.notifier).show('再滑一次退出清水河畔');
   }
 
   @override
@@ -188,78 +309,104 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.selectedBranchIndex != widget.selectedBranchIndex ||
         oldWidget.isDetailRoute != widget.isDetailRoute) {
-      _mobileScrollAccum = 0.0;
-      ref.read(mobileChromeHiddenProvider).value = false;
+      _resetMobileChrome();
+      if (!widget.isDetailRoute &&
+          oldWidget.selectedBranchIndex != widget.selectedBranchIndex) {
+        if (_poppingBranchHistory) {
+          _poppingBranchHistory = false;
+        } else if (widget.selectedBranchIndex == 0) {
+          _branchHistory
+            ..clear()
+            ..add(0);
+        } else {
+          _branchHistory.remove(widget.selectedBranchIndex);
+          _branchHistory.add(widget.selectedBranchIndex);
+          if (_branchHistory.length > 12) {
+            _branchHistory.removeAt(0);
+          }
+        }
+      }
     }
   }
 
-  void _setMobileChromeHidden(bool hidden) {
-    final chromeHidden = ref.read(mobileChromeHiddenProvider);
-    if (chromeHidden.value == hidden) return;
-    chromeHidden.value = hidden;
-    _lastChromeToggleAt = DateTime.now();
-    _mobileScrollAccum = 0.0;
-  }
-
-  bool _handleMobileScrollMetrics(ScrollMetricsNotification notification) {
-    if (notification.metrics.axis != Axis.vertical) return false;
-    final metrics = notification.metrics;
-    if (metrics.maxScrollExtent < 180.0 || metrics.pixels <= 16.0) {
-      _setMobileChromeHidden(false);
-    }
-    return false;
+  bool _isFromHiddenOffstage(ScrollNotification notification) {
+    final ctx = notification.context;
+    if (ctx == null) return false;
+    var hidden = false;
+    ctx.visitAncestorElements((element) {
+      final w = element.widget;
+      if (w is Offstage && w.offstage) {
+        hidden = true;
+        return false;
+      }
+      if (element == context) return false;
+      return true;
+    });
+    return hidden;
   }
 
   bool _handleMobileScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    final metrics = notification.metrics;
+    if (_isFromHiddenOffstage(notification)) return false;
 
-    // Auto-reveal whenever user overscrolls upward at a clamping edge.
+    final metrics = notification.metrics;
+    final collapse = ref.read(mobileChromeCollapseProvider);
+
+    if (notification is ScrollStartNotification) {
+      // Interrupt any release settle immediately the instant a new gesture begins.
+      _stopChromeSettle();
+      return false;
+    }
+
     if (notification is OverscrollNotification) {
-      if (notification.overscroll < -8.0) {
-        _setMobileChromeHidden(false);
+      if (notification.overscroll < -8.0 && metrics.pixels <= 0.0) {
+        _resetMobileChrome();
       }
       return false;
     }
+
     if (notification is ScrollUpdateNotification) {
       final delta = notification.scrollDelta ?? 0.0;
-      final pixels = metrics.pixels;
-
-      if (pixels <= 16.0 || metrics.maxScrollExtent < 180.0) {
-        _setMobileChromeHidden(false);
-        return false;
-      }
-
-      // Ignore synthetic scroll updates caused by the 220ms bar collapse/expand
-      // viewport-height delta so short lists near the end never bounce-oscillate.
-      final lastToggle = _lastChromeToggleAt;
-      if (lastToggle != null &&
-          DateTime.now().difference(lastToggle).inMilliseconds < 320) {
-        return false;
-      }
-
       if (delta == 0.0) return false;
-      if ((delta > 0 && _mobileScrollAccum < 0) ||
-          (delta < 0 && _mobileScrollAccum > 0)) {
-        _mobileScrollAccum = 0.0;
-      }
-      _mobileScrollAccum += delta;
 
-      // Require >= 220px scroll extent before collapsing (~142px chrome height
-      // + safety margin) so collapsing never drops maxScrollExtent below pixels.
-      if (_mobileScrollAccum > 24.0 &&
-          pixels > 48.0 &&
-          metrics.maxScrollExtent >= 220.0) {
-        _setMobileChromeHidden(true);
-      } else if (_mobileScrollAccum < -18.0) {
-        _setMobileChromeHidden(false);
+      if (metrics.pixels <= 0.0) {
+        _resetMobileChrome();
+        return false;
       }
+
+      // Ignore edge rubber-band overscroll so bouncing at the bottom or pulling
+      // to refresh at the top never flickers the overlaid bars.
+      if (metrics.outOfRange) {
+        return false;
+      }
+
+      if (metrics.maxScrollExtent < 180.0) {
+        _resetMobileChrome();
+        return false;
+      }
+
+      // Direct 1:1 finger tracking across `kMobileFeedTopBarHeight` (96px):
+      // no easing, no duration, zero layout shift.
+      _stopChromeSettle();
+      final next =
+          (collapse.value + delta / kMobileFeedTopBarHeight).clamp(0.0, 1.0);
+      if (next != collapse.value) {
+        collapse.value = next;
+      }
+      return false;
+    }
+
+    if (notification is ScrollEndNotification) {
+      _settleMobileChrome(metrics);
     }
     return false;
   }
 
   @override
   void dispose() {
+    _chromeSettleController
+      ..removeListener(_onChromeSettleTick)
+      ..dispose();
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     _rightSearchFocusNode.dispose();
     _rightSearchController.dispose();
@@ -424,7 +571,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
                     width: 260,
                     child: _DesktopLeftNav(
                       selectedIndex: widget.selectedBranchIndex,
-                      onSelect: widget.onSelectBranch,
+                      onSelect: _handleBranchSelection,
                       onQuickJump: _openQuickJumpSheet,
                     ),
                   ),
@@ -471,7 +618,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
               width: 76,
               child: _TabletIconRail(
                 selectedIndex: widget.selectedBranchIndex,
-                onSelect: widget.onSelectBranch,
+                onSelect: _handleBranchSelection,
                 onQuickJump: _openQuickJumpSheet,
               ),
             ),
@@ -499,58 +646,73 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
         ),
       );
     } else {
-      final chromeHidden = ref.watch(mobileChromeHiddenProvider);
-      content = Scaffold(
-        key: _scaffoldKey,
-        backgroundColor: palette.surface,
-        drawer: const _MobileXDrawer(),
-        // Disable left-edge drag-to-open so Android/iOS edge-back exit swipes
-        // never accidentally pull out the left navigation drawer (users open
-        // the drawer cleanly via tapping the top-left avatar).
-        drawerEnableOpenDragGesture: false,
-        body: NotificationListener<ScrollMetricsNotification>(
-          onNotification: _handleMobileScrollMetrics,
-          child: NotificationListener<ScrollNotification>(
-            onNotification: _handleMobileScroll,
-            child: widget.body,
-          ),
-        ),
-        bottomNavigationBar: widget.isDetailRoute
-            ? null
-            : ValueListenableBuilder<bool>(
-                valueListenable: chromeHidden,
-                builder: (context, hidden, child) {
-                  final reduced = kReducedMotionGate(context);
-                  return ClipRect(
-                    child: AnimatedAlign(
-                      key: const Key('mobile_bottom_bar_collapse'),
-                      alignment: Alignment.topCenter,
-                      heightFactor: hidden ? 0.0 : 1.0,
-                      duration: reduced
-                          ? Duration.zero
-                          : const Duration(milliseconds: 220),
-                      curve: kEaseOut,
-                      child: AnimatedOpacity(
-                        opacity: hidden ? 0.0 : 1.0,
-                        duration: reduced
-                            ? Duration.zero
-                            : const Duration(milliseconds: 160),
-                        curve: kEaseOut,
-                        child: child,
-                      ),
-                    ),
-                  );
-                },
-                child: _MobileBottomTabBar(
-                  selectedIndex: widget.selectedBranchIndex,
-                  onSelect: (branchIdx) {
-                    _mobileScrollAccum = 0.0;
-                    chromeHidden.value = false;
-                    widget.onSelectBranch(branchIdx);
-                  },
-                  onQuickJump: _openQuickJumpSheet,
+      final chromeCollapse = ref.watch(mobileChromeCollapseProvider);
+      final mq = MediaQuery.of(context);
+      final showBottomBar =
+          !widget.isDetailRoute && mq.viewInsets.bottom == 0.0;
+      final bottomBarTotalHeight = kMobileBottomBarHeight + mq.padding.bottom;
+
+      content = PopScope(
+        canPop: widget.isDetailRoute,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _handleMobileSystemBack();
+        },
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: palette.surface,
+          drawer: const _MobileXDrawer(),
+          // Disable left-edge drag-to-open so Android/iOS edge-back exit swipes
+          // never accidentally pull out the left navigation drawer (users open
+          // the drawer cleanly via tapping the top-left avatar).
+          drawerEnableOpenDragGesture: false,
+          body: Stack(
+            children: <Widget>[
+              Positioned.fill(
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: _handleMobileScroll,
+                  child: showBottomBar
+                      ? MediaQuery(
+                          data: mq.copyWith(
+                            padding: mq.padding.copyWith(
+                              bottom: bottomBarTotalHeight,
+                            ),
+                          ),
+                          child: widget.body,
+                        )
+                      : widget.body,
                 ),
               ),
+              if (showBottomBar)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: chromeCollapse,
+                    builder: (context, collapse, child) {
+                      return IgnorePointer(
+                        ignoring: collapse > 0.9,
+                        child: Transform.translate(
+                          key: const Key('mobile_bottom_bar_collapse'),
+                          offset: Offset(0, collapse * bottomBarTotalHeight),
+                          child: Opacity(
+                            opacity: (1.0 - collapse * 0.25).clamp(0.0, 1.0),
+                            child: child,
+                          ),
+                        ),
+                      );
+                    },
+                    child: _MobileBottomTabBar(
+                      selectedIndex: widget.selectedBranchIndex,
+                      onSelect: _handleBranchSelection,
+                      onQuickJump: _openQuickJumpSheet,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
       );
     }
 

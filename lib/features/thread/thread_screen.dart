@@ -102,6 +102,8 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   int _lastSyncedFloor = 0;
   int _lastSyncedPage = 0;
   Timer? _readSyncTimer;
+  Timer? _scrollMeasureThrottleTimer;
+  DateTime? _lastScrollMeasureAt;
   int _readSignalSeq = 0;
   FuckUestcClient? _cachedClient;
   bool _canFlushOnDispose = false;
@@ -140,6 +142,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
 
   @override
   void dispose() {
+    _scrollMeasureThrottleTimer?.cancel();
     _readSyncTimer?.cancel();
     _flushPendingReadWatermarkOnExit();
     _pulseTimer?.cancel();
@@ -153,6 +156,27 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   }
 
   void _onThreadScroll() {
+    final now = DateTime.now();
+    final last = _lastScrollMeasureAt;
+    if (last == null || now.difference(last).inMilliseconds >= 200) {
+      _lastScrollMeasureAt = now;
+      _scrollMeasureThrottleTimer?.cancel();
+      _scrollMeasureThrottleTimer = null;
+      _measureVisibleFloors();
+      return;
+    }
+    _scrollMeasureThrottleTimer ??= Timer(
+      const Duration(milliseconds: 200),
+      () {
+        _scrollMeasureThrottleTimer = null;
+        if (!mounted) return;
+        _lastScrollMeasureAt = DateTime.now();
+        _measureVisibleFloors();
+      },
+    );
+  }
+
+  void _measureVisibleFloors() {
     final detail = _detail;
     if (detail == null || !_filter.isDefault || detail.posts.isEmpty) return;
     if (!_scrollController.hasClients) return;
@@ -1427,7 +1451,27 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         ? 0
         : _activeLocalMatchIndex.clamp(0, localMatches.length - 1);
 
-    return Scaffold(
+    return PopScope(
+      canPop: !_multiSelectMode && !_searchVisible,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_multiSelectMode) {
+          setState(() {
+            _multiSelectMode = false;
+            _selectedPosts.clear();
+          });
+          return;
+        }
+        if (_searchVisible) {
+          setState(() {
+            _searchVisible = false;
+            _searchQuery = '';
+            _searchController.clear();
+            _remoteSearchHits = const <SearchHit>[];
+          });
+        }
+      },
+      child: Scaffold(
       backgroundColor: palette.surface,
       body: Column(
         children: <Widget>[
@@ -1982,6 +2026,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
               onSubmit: _submitReply,
             ),
         ],
+      ),
       ),
     );
   }
@@ -2776,7 +2821,22 @@ class _ReplyPostTile extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.xPalette;
     final config = ref.watch(appConfigProvider);
-    final parsed = BbCodeParser.parse(post.content);
+    final parsedRaw = BbCodeParser.parse(post.content);
+    final hasDupQuote = post.replyTo != null &&
+        parsedRaw.hasDuplicateLeadingQuote(
+          pid: post.replyTo!.pid,
+          floor: post.replyTo!.floor,
+          author: post.replyTo!.author,
+          snippet: post.replyTo!.snippet,
+        );
+    final parsed = hasDupQuote
+        ? parsedRaw.mergeLeadingQuoteMetadata(
+            pid: post.replyTo!.pid,
+            floor: post.replyTo!.floor,
+            author: post.replyTo!.author,
+          )
+        : parsedRaw;
+    final showReplyToChip = post.replyTo != null && !hasDupQuote;
     final inlineIds = parsed.referencedAttachmentIds.toSet();
     final extraImages = post.attachments
         .where((a) => a.isImage && !inlineIds.contains(a.attachmentId))
@@ -3015,8 +3075,9 @@ class _ReplyPostTile extends ConsumerWidget {
                     ],
                   ),
 
-                  // Threaded replyTo chip (clickable to expand cross-page quote)
-                  if (post.replyTo != null) ...<Widget>[
+                  // Threaded replyTo chip (suppressed when the post's BBCode body
+                  // already starts with a duplicate BbQuoteNode for the same floor)
+                  if (showReplyToChip) ...<Widget>[
                     const SizedBox(height: 5),
                     GestureDetector(
                       onTap: onQuoteExpand,

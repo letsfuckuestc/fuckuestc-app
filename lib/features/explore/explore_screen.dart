@@ -183,9 +183,27 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   List<SavedSearchItem> _savedSearches = const <SavedSearchItem>[];
   bool _loadingSavedSearches = false;
 
+  late final Map<int, bool Function()> _branchBackHandlers;
+  late final bool Function() _branchBackHandler = _handleBranchBack;
+
+  bool _handleBranchBack() {
+    if (!_hasExecutedSearch &&
+        !_searching &&
+        _rawInput.trim().isEmpty &&
+        !_hasStructuredFilters &&
+        _authorIdFilter == null &&
+        _threadIdFilter == null) {
+      return false;
+    }
+    _resetAllSearch();
+    return true;
+  }
+
   @override
   void initState() {
     super.initState();
+    _branchBackHandlers = ref.read(mobileBranchBackHandlersProvider);
+    _branchBackHandlers[1] = _branchBackHandler;
     _rawInput = (widget.initialQuery ?? '').trim();
     _searchController = TextEditingController(text: _rawInput);
     _hotTabController = TabController(
@@ -212,6 +230,9 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
 
   @override
   void dispose() {
+    if (identical(_branchBackHandlers[1], _branchBackHandler)) {
+      _branchBackHandlers.remove(1);
+    }
     _suggestDebounce?.cancel();
     _resultsScrollController
       ..removeListener(_onResultsScroll)
@@ -1081,11 +1102,15 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   }
 
   void _resetAllSearch() {
+    _suggestDebounce?.cancel();
+    _searchSeq++;
     _searchController.clear();
     setState(() {
       _rawInput = '';
       _submittedQuery = '';
       _hasExecutedSearch = false;
+      _searching = false;
+      _loadingMore = false;
       _scope = 'all';
       _sort = 'newest';
       _groupBy = 'none';

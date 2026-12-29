@@ -1,0 +1,193 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:fuckuestc_app/app.dart';
+import 'package:fuckuestc_app/core/core.dart';
+import 'package:fuckuestc_app/shared/state/app_state.dart';
+import 'package:fuckuestc_app/shared/widgets/x_adaptive_shell.dart';
+
+ProviderScope _buildTestScope({
+  required Widget child,
+  LocalStore? store,
+  SecureVault? vault,
+}) {
+  return ProviderScope(
+    overrides: <Override>[
+      localStoreProvider.overrideWithValue(store ?? MemoryLocalStore()),
+      secureVaultProvider.overrideWithValue(
+        vault ?? SecureVault(backing: MemoryKeyValueVault()),
+      ),
+      xNetworkImagesEnabledProvider.overrideWithValue(false),
+    ],
+    child: child,
+  );
+}
+
+void main() {
+  group('XAdaptiveShell responsive layouts (zero overflow)', () {
+    testWidgets('Desktop 1440x900 renders authentic 3-column X shell',
+        (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final router = buildAppRouter();
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        _buildTestScope(
+          child: FuckUestcApp(routerOverride: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Enter demo mode so hotlist & feed render richly.
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(FuckUestcApp)),
+      );
+      container.read(authSessionProvider.notifier).enterDemoMode();
+      await tester.pumpAndSettle();
+
+      // Left 260px nav items
+      expect(find.text('FuckUESTC'), findsOneWidget);
+      expect(find.text('首页'), findsOneWidget);
+      expect(find.text('探索'), findsOneWidget);
+      expect(find.text('版面'), findsOneWidget);
+      expect(find.text('收藏'), findsOneWidget);
+      expect(find.text('个人主页'), findsOneWidget);
+      expect(find.text('设置'), findsOneWidget);
+      expect(find.text('直达 / 快捷搜索'), findsOneWidget);
+
+      // Center 600px 4-Tab timeline
+      expect(find.text('为你推荐'), findsOneWidget);
+      expect(find.text('关注'), findsOneWidget);
+      expect(find.text('最新'), findsOneWidget);
+      expect(find.text('精华'), findsOneWidget);
+
+      // Right 350px sidebar cards
+      expect(find.text('河畔直连状态'), findsOneWidget);
+      expect(find.text('今日热榜'), findsOneWidget);
+
+      // Zero RenderFlex overflow errors
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Mobile 390x844 renders bottom 5-tab bar, FAB, and X Drawer',
+        (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final router = buildAppRouter();
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        _buildTestScope(
+          child: FuckUestcApp(routerOverride: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(FuckUestcApp)),
+      );
+      container.read(authSessionProvider.notifier).enterDemoMode();
+      await tester.pumpAndSettle();
+
+      // Mobile bottom 5-tab bar
+      expect(find.text('首页'), findsOneWidget);
+      expect(find.text('探索'), findsOneWidget);
+      expect(find.text('版面'), findsOneWidget);
+      expect(find.text('收藏'), findsOneWidget);
+      expect(find.text('我的'), findsOneWidget);
+
+      // Blue FAB present
+      expect(find.byType(FloatingActionButton), findsOneWidget);
+
+      // Right desktop sidebar hidden on mobile
+      expect(find.text('河畔直连状态'), findsNothing);
+
+      // Open left X Drawer via ScaffoldState
+      final scaffoldState =
+          tester.state<ScaffoldState>(find.byType(Scaffold).first);
+      scaffoldState.openDrawer();
+      await tester.pumpAndSettle();
+      expect(find.text('河畔直连管理'), findsOneWidget);
+      expect(find.text('外观显示（三态主题）'), findsOneWidget);
+
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('Tablet 900x800 renders 72px icon rail without overflow',
+        (tester) async {
+      tester.view.physicalSize = const Size(900, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final router = buildAppRouter();
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        _buildTestScope(
+          child: FuckUestcApp(routerOverride: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Icon rail hides wide text nav label '直达 / 快捷搜索' and hides mobile bottom bar
+      expect(find.byType(XAdaptiveShell), findsOneWidget);
+      expect(find.text('直达 / 快捷搜索'), findsNothing);
+      expect(find.byType(FloatingActionButton), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('X 3-mode Theme (Light / Dim / Lights Out) & 6 Accents live switching',
+      () {
+    testWidgets('Settings X Display switches Light, Dim, Lights Out & Accent',
+        (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final router = buildAppRouter(initialLocation: '/settings');
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        _buildTestScope(
+          child: FuckUestcApp(routerOverride: router),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default is Dim (#15202B) + Blue (#1D9BF0)
+      var theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFF15202B));
+      expect(theme.extension<XPalette>()!.accent, XAccentColor.blue.color);
+
+      // Switch to Light (#FFFFFF)
+      await tester.tap(find.text('浅色'));
+      await tester.pumpAndSettle();
+      theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
+
+      // Switch to Lights Out (#000000)
+      await tester.tap(find.text('纯黑'));
+      await tester.pumpAndSettle();
+      theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFF000000));
+
+      // Switch accent to Pink (#F91880)
+      await tester.tap(find.byTooltip('洋红'));
+      await tester.pumpAndSettle();
+      theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.extension<XPalette>()!.accent, XAccentColor.pink.color);
+
+      expect(tester.takeException(), isNull);
+    });
+  });
+}

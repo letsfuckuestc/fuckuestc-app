@@ -1,0 +1,1471 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+
+import '../../core/core.dart';
+import '../state/app_state.dart';
+import '../utils/time_format.dart';
+import 'x_avatar.dart';
+import 'x_display_dialog.dart';
+import 'x_pressable.dart';
+
+/// Responsive breakpoint thresholds matching Blueprint §2.1.
+const double kDesktopShellBreakpoint = 1280.0;
+const double kTabletShellBreakpoint = 720.0;
+
+class _NavDestination {
+  const _NavDestination({
+    required this.label,
+    required this.path,
+    required this.icon,
+    required this.activeIcon,
+    required this.branchIndex,
+  });
+
+  final String label;
+  final String path;
+  final IconData icon;
+  final IconData activeIcon;
+  final int branchIndex;
+}
+
+const List<_NavDestination> _kAllDestinations = <_NavDestination>[
+  _NavDestination(
+    label: '首页',
+    path: '/',
+    icon: Icons.home_outlined,
+    activeIcon: Icons.home_rounded,
+    branchIndex: 0,
+  ),
+  _NavDestination(
+    label: '探索',
+    path: '/explore',
+    icon: Icons.search_rounded,
+    activeIcon: Icons.saved_search_rounded,
+    branchIndex: 1,
+  ),
+  _NavDestination(
+    label: '版面',
+    path: '/forums',
+    icon: Icons.grid_view_outlined,
+    activeIcon: Icons.grid_view_rounded,
+    branchIndex: 2,
+  ),
+  _NavDestination(
+    label: '收藏',
+    path: '/bookmarks',
+    icon: Icons.bookmark_border_rounded,
+    activeIcon: Icons.bookmark_rounded,
+    branchIndex: 3,
+  ),
+  _NavDestination(
+    label: '个人主页',
+    path: '/profile',
+    icon: Icons.person_outline_rounded,
+    activeIcon: Icons.person_rounded,
+    branchIndex: 4,
+  ),
+  _NavDestination(
+    label: '设置',
+    path: '/settings',
+    icon: Icons.settings_outlined,
+    activeIcon: Icons.settings_rounded,
+    branchIndex: 5,
+  ),
+];
+
+const List<_NavDestination> _kMobileBottomDestinations = <_NavDestination>[
+  _NavDestination(
+    label: '首页',
+    path: '/',
+    icon: Icons.home_outlined,
+    activeIcon: Icons.home_rounded,
+    branchIndex: 0,
+  ),
+  _NavDestination(
+    label: '探索',
+    path: '/explore',
+    icon: Icons.search_rounded,
+    activeIcon: Icons.saved_search_rounded,
+    branchIndex: 1,
+  ),
+  _NavDestination(
+    label: '版面',
+    path: '/forums',
+    icon: Icons.grid_view_outlined,
+    activeIcon: Icons.grid_view_rounded,
+    branchIndex: 2,
+  ),
+  _NavDestination(
+    label: '收藏',
+    path: '/bookmarks',
+    icon: Icons.bookmark_border_rounded,
+    activeIcon: Icons.bookmark_rounded,
+    branchIndex: 3,
+  ),
+  _NavDestination(
+    label: '我的',
+    path: '/profile',
+    icon: Icons.person_outline_rounded,
+    activeIcon: Icons.person_rounded,
+    branchIndex: 4,
+  ),
+];
+
+/// Inherited hook letting child screens open the mobile X Drawer cleanly.
+class XShellScope extends InheritedWidget {
+  const XShellScope({
+    super.key,
+    required this.openDrawer,
+    required super.child,
+  });
+
+  final VoidCallback openDrawer;
+
+  static void openDrawerOf(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<XShellScope>();
+    scope?.openDrawer();
+  }
+
+  @override
+  bool updateShouldNotify(XShellScope oldWidget) => false;
+}
+
+/// Authentic X (Twitter) 3-breakpoint adaptive shell:
+/// - Desktop `>=1280px`: `260px` left nav + `600px` main column (`1px` vertical dividers)
+///   + `350px` sticky right Explore/Quick-Jump + 今日热榜 + 河畔直连快捷状态卡
+/// - Tablet `720–1279px`: `72px` icon-only left rail + `600px` centered main column
+/// - Mobile `<720px`: bottom 5-tab bar (`>=48dp` targets, filled active / outlined
+///   inactive icons) + left slide-in X Drawer + blue FAB
+/// - Desktop keyboard shortcuts (`J`/`K`, `/`, `Esc`) execute with 0ms instant
+///   transition (ZERO animation per Emil Kowalski `/animate` frequency gate).
+class XAdaptiveShell extends ConsumerStatefulWidget {
+  const XAdaptiveShell({
+    super.key,
+    required this.body,
+    required this.selectedBranchIndex,
+    required this.onSelectBranch,
+    this.isDetailRoute = false,
+  });
+
+  final Widget body;
+  final int selectedBranchIndex;
+  final ValueChanged<int> onSelectBranch;
+
+  /// When `true` (e.g. `/thread/:tid`), mobile hides bottom bar & FAB so the
+  /// borderless sticky reply bar owns the bottom edge.
+  final bool isDetailRoute;
+
+  @override
+  ConsumerState<XAdaptiveShell> createState() => _XAdaptiveShellState();
+}
+
+class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell> {
+  final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  final FocusNode _rightSearchFocusNode = FocusNode();
+  final TextEditingController _rightSearchController = TextEditingController();
+  final FocusNode _shellFocusNode = FocusNode(debugLabel: 'x_shell_shortcuts');
+  int _navSeq = 0;
+
+  @override
+  void dispose() {
+    _rightSearchFocusNode.dispose();
+    _rightSearchController.dispose();
+    _shellFocusNode.dispose();
+    super.dispose();
+  }
+
+  bool _isTypingInEditable() {
+    final primary = FocusManager.instance.primaryFocus;
+    final ctx = primary?.context;
+    if (ctx == null) return false;
+    if (ctx.widget is EditableText) return true;
+    return ctx.findAncestorWidgetOfExactType<EditableText>() != null;
+  }
+
+  void _handleKeyboardNav(int delta) {
+    if (_isTypingInEditable()) return;
+    // Instant 0ms signal — NO animation!
+    ref.read(keyboardNavSignalProvider.notifier).state = KeyboardNavSignal(
+      delta: delta,
+      seq: ++_navSeq,
+    );
+  }
+
+  void _handleFocusSearch() {
+    if (_isTypingInEditable()) return;
+    final width = MediaQuery.sizeOf(context).width;
+    if (width >= kDesktopShellBreakpoint && _rightSearchFocusNode.canRequestFocus) {
+      _rightSearchFocusNode.requestFocus();
+      return;
+    }
+    widget.onSelectBranch(1);
+    ref.read(focusSearchSignalProvider.notifier).state++;
+  }
+
+  void _handleEscape() {
+    if (_isTypingInEditable()) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      return;
+    }
+    if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      Navigator.of(context).pop();
+      return;
+    }
+    final nav = Navigator.of(context);
+    if (nav.canPop()) {
+      nav.pop();
+    }
+  }
+
+  void _openQuickJumpSheet() {
+    showQuickJumpDialog(context);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final width = MediaQuery.sizeOf(context).width;
+    final palette = context.xPalette;
+
+    final isDesktop = width >= kDesktopShellBreakpoint;
+    final isTablet =
+        width >= kTabletShellBreakpoint && width < kDesktopShellBreakpoint;
+
+    Widget content;
+    if (isDesktop) {
+      content = Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: palette.surface,
+        body: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 1260),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                SizedBox(
+                  width: 260,
+                  child: _DesktopLeftNav(
+                    selectedIndex: widget.selectedBranchIndex,
+                    onSelect: widget.onSelectBranch,
+                    onQuickJump: _openQuickJumpSheet,
+                  ),
+                ),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: palette.divider,
+                ),
+                SizedBox(
+                  width: 600,
+                  child: widget.body,
+                ),
+                VerticalDivider(
+                  width: 1,
+                  thickness: 1,
+                  color: palette.divider,
+                ),
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: 350,
+                      child: _DesktopRightSidebar(
+                        searchController: _rightSearchController,
+                        searchFocusNode: _rightSearchFocusNode,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } else if (isTablet) {
+      content = Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: palette.surface,
+        body: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            SizedBox(
+              width: 72,
+              child: _TabletIconRail(
+                selectedIndex: widget.selectedBranchIndex,
+                onSelect: widget.onSelectBranch,
+                onQuickJump: _openQuickJumpSheet,
+              ),
+            ),
+            VerticalDivider(
+              width: 1,
+              thickness: 1,
+              color: palette.divider,
+            ),
+            Expanded(
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 600),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border(
+                        right: BorderSide(color: palette.divider),
+                      ),
+                    ),
+                    child: widget.body,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    } else {
+      content = Scaffold(
+        key: _scaffoldKey,
+        backgroundColor: palette.surface,
+        drawer: const _MobileXDrawer(),
+        body: widget.body,
+        floatingActionButton: widget.isDetailRoute
+            ? null
+            : SizedBox(
+                width: 56,
+                height: 56,
+                child: FloatingActionButton(
+                  heroTag: 'x_mobile_fab',
+                  tooltip: '直达帖子 / 快捷搜索',
+                  onPressed: _openQuickJumpSheet,
+                  child: const Icon(Icons.bolt_rounded, size: 26),
+                ),
+              ),
+        bottomNavigationBar: widget.isDetailRoute
+            ? null
+            : _MobileBottomTabBar(
+                selectedIndex: widget.selectedBranchIndex,
+                onSelect: widget.onSelectBranch,
+              ),
+      );
+    }
+
+    return XShellScope(
+      openDrawer: () => _scaffoldKey.currentState?.openDrawer(),
+      child: CallbackShortcuts(
+        bindings: <ShortcutActivator, VoidCallback>{
+          const SingleActivator(LogicalKeyboardKey.keyJ): () =>
+              _handleKeyboardNav(1),
+          const SingleActivator(LogicalKeyboardKey.keyK): () =>
+              _handleKeyboardNav(-1),
+          const SingleActivator(LogicalKeyboardKey.slash): _handleFocusSearch,
+          const SingleActivator(LogicalKeyboardKey.escape): _handleEscape,
+        },
+        child: Focus(
+          focusNode: _shellFocusNode,
+          canRequestFocus: false,
+          child: content,
+        ),
+      ),
+    );
+  }
+}
+
+class _XBrandMark extends StatelessWidget {
+  const _XBrandMark({this.compact = false});
+
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Container(
+          width: 34,
+          height: 34,
+          decoration: BoxDecoration(
+            color: palette.accent,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          alignment: Alignment.center,
+          child: Text(
+            '畔',
+            style: TextStyle(
+              color: palette.onAccent,
+              fontSize: 18,
+              fontWeight: FontWeight.w900,
+              height: 1,
+            ),
+          ),
+        ),
+        if (!compact) ...<Widget>[
+          const SizedBox(width: 10),
+          Text(
+            'FuckUESTC',
+            style: TextStyle(
+              fontSize: 18,
+              fontWeight: FontWeight.w800,
+              color: palette.inkPrimary,
+              letterSpacing: -0.3,
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+Color _hepanDotColor(XPalette palette, HepanHealthStatus status) {
+  return switch (status) {
+    HepanHealthStatus.connectedMatched => palette.statusConnected,
+    HepanHealthStatus.connectedWarning => palette.statusWarning,
+    HepanHealthStatus.disconnected => palette.statusError,
+  };
+}
+
+String _hepanStatusLabel(AuthSessionState session) {
+  switch (session.hepanHealth) {
+    case HepanHealthStatus.connectedMatched:
+      return '河畔直连 · @${session.hepanSession?.bbsUsername ?? ''}';
+    case HepanHealthStatus.connectedWarning:
+      if (session.accountMatch?.isMismatch == true) {
+        return '河畔账号不一致';
+      }
+      return '河畔直连（未绑定站内）';
+    case HepanHealthStatus.disconnected:
+      return '河畔未连接';
+  }
+}
+
+class _DesktopLeftNav extends ConsumerWidget {
+  const _DesktopLeftNav({
+    required this.selectedIndex,
+    required this.onSelect,
+    required this.onQuickJump,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onQuickJump;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.xPalette;
+    final session = ref.watch(authSessionProvider);
+    final user = session.bootstrap?.user;
+    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+              child: GestureDetector(
+                onTap: () => onSelect(0),
+                child: const _XBrandMark(),
+              ),
+            ),
+            const SizedBox(height: 8),
+            for (final dest in _kAllDestinations)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 4),
+                child: XHoverSurface(
+                  borderRadius: BorderRadius.circular(999),
+                  onTap: () => onSelect(dest.branchIndex),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          selectedIndex == dest.branchIndex
+                              ? dest.activeIcon
+                              : dest.icon,
+                          size: 24,
+                          color: selectedIndex == dest.branchIndex
+                              ? palette.inkPrimary
+                              : palette.inkSecondary,
+                        ),
+                        const SizedBox(width: 16),
+                        Text(
+                          dest.label,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: selectedIndex == dest.branchIndex
+                                ? FontWeight.w800
+                                : FontWeight.w500,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 14),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: FilledButton(
+                onPressed: onQuickJump,
+                child: const Text('直达 / 快捷搜索'),
+              ),
+            ),
+            const Spacer(),
+            // Bottom Dual-Account Status Pill
+            XHoverSurface(
+              borderRadius: BorderRadius.circular(999),
+              onTap: () {
+                if (!session.isAuthenticated && !session.isDemoMode) {
+                  context.push('/login');
+                } else {
+                  context.push('/hepan-connect');
+                }
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: <Widget>[
+                    Stack(
+                      clipBehavior: Clip.none,
+                      children: <Widget>[
+                        XAvatar(
+                          name: user?.username ?? '未登录',
+                          authorId: session.boundBbsUid,
+                          avatarUrl: user?.avatarUrl,
+                          size: 38,
+                        ),
+                        Positioned(
+                          right: -1,
+                          bottom: -1,
+                          child: Container(
+                            width: 12,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: dotColor,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: palette.surface,
+                                width: 2,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            user?.username ??
+                                (session.isDemoMode ? '演示访客' : '登录 FuckUESTC'),
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: palette.inkPrimary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _hepanStatusLabel(session),
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: palette.inkSecondary,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Icon(
+                      Icons.more_horiz_rounded,
+                      size: 18,
+                      color: palette.inkSecondary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TabletIconRail extends ConsumerWidget {
+  const _TabletIconRail({
+    required this.selectedIndex,
+    required this.onSelect,
+    required this.onQuickJump,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+  final VoidCallback onQuickJump;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.xPalette;
+    final session = ref.watch(authSessionProvider);
+    final user = session.bootstrap?.user;
+    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
+        child: Column(
+          children: <Widget>[
+            GestureDetector(
+              onTap: () => onSelect(0),
+              child: const _XBrandMark(compact: true),
+            ),
+            const SizedBox(height: 14),
+            for (final dest in _kAllDestinations)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Tooltip(
+                  message: dest.label,
+                  child: XHoverSurface(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => onSelect(dest.branchIndex),
+                    child: SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Icon(
+                        selectedIndex == dest.branchIndex
+                            ? dest.activeIcon
+                            : dest.icon,
+                        size: 24,
+                        color: selectedIndex == dest.branchIndex
+                            ? palette.inkPrimary
+                            : palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            const SizedBox(height: 10),
+            Tooltip(
+              message: '直达 / 快捷搜索',
+              child: FilledButton(
+                onPressed: onQuickJump,
+                style: FilledButton.styleFrom(
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(46, 46),
+                  shape: const CircleBorder(),
+                ),
+                child: const Icon(Icons.bolt_rounded, size: 22),
+              ),
+            ),
+            const Spacer(),
+            Tooltip(
+              message: _hepanStatusLabel(session),
+              child: GestureDetector(
+                onTap: () => context.push('/hepan-connect'),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: <Widget>[
+                    XAvatar(
+                      name: user?.username ?? '未登录',
+                      authorId: session.boundBbsUid,
+                      avatarUrl: user?.avatarUrl,
+                      size: 38,
+                    ),
+                    Positioned(
+                      right: -1,
+                      bottom: -1,
+                      child: Container(
+                        width: 11,
+                        height: 11,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: palette.surface,
+                            width: 2,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DesktopRightSidebar extends ConsumerStatefulWidget {
+  const _DesktopRightSidebar({
+    required this.searchController,
+    required this.searchFocusNode,
+  });
+
+  final TextEditingController searchController;
+  final FocusNode searchFocusNode;
+
+  @override
+  ConsumerState<_DesktopRightSidebar> createState() =>
+      _DesktopRightSidebarState();
+}
+
+class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
+  String _query = '';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.searchController.addListener(_onTextChanged);
+  }
+
+  @override
+  void dispose() {
+    widget.searchController.removeListener(_onTextChanged);
+    super.dispose();
+  }
+
+  void _onTextChanged() {
+    final next = widget.searchController.text;
+    if (next != _query) {
+      setState(() => _query = next);
+    }
+  }
+
+  void _submit() {
+    final trimmed = _query.trim();
+    if (trimmed.isEmpty) return;
+    final jump = parseThreadJumpTarget(trimmed);
+    if (jump != null) {
+      context.push(jump.toAppRoute());
+      return;
+    }
+    context.go('/explore?q=${Uri.encodeQueryComponent(trimmed)}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final session = ref.watch(authSessionProvider);
+    final hotAsync = ref.watch(hotlistProvider('now'));
+    final jumpTarget = parseThreadJumpTarget(_query);
+    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 12, 12, 24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            // Explore / Quick-Jump Search Box
+            TextField(
+              controller: widget.searchController,
+              focusNode: widget.searchFocusNode,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => _submit(),
+              decoration: InputDecoration(
+                hintText: '搜索帖子或粘贴河畔链接 (/)',
+                prefixIcon: Icon(
+                  Icons.search_rounded,
+                  size: 20,
+                  color: palette.inkSecondary,
+                ),
+                suffixIcon: _query.isNotEmpty
+                    ? IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 18),
+                        onPressed: () {
+                          widget.searchController.clear();
+                        },
+                      )
+                    : null,
+              ),
+            ),
+
+            // Instant Jump Tile when URL / tid detected
+            if (jumpTarget != null) ...<Widget>[
+              const SizedBox(height: 8),
+              Material(
+                color: palette.accentSoft,
+                borderRadius: BorderRadius.circular(14),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => context.push(jumpTarget.toAppRoute()),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.bolt_rounded,
+                          size: 18,
+                          color: palette.accent,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '直达归档帖 #${jumpTarget.threadId} →',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: palette.accent,
+                              fontFeatures: XTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 16),
+
+            // 河畔直连快捷状态卡
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: palette.surfaceElevated,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: palette.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        width: 9,
+                        height: 9,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '河畔直连状态',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w800,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '外观显示',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => showXDisplayDialog(context),
+                        icon: Icon(
+                          Icons.palette_outlined,
+                          size: 18,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    session.hepanSession != null
+                        ? '本机 IP 直连：@${session.hepanSession!.bbsUsername} · UID ${session.hepanSession!.bbsUid}'
+                        : '赞 / 踩 / 回复由本机直发 bbs.uestc.edu.cn，零服务端代发。',
+                    style: TextStyle(
+                      fontSize: 13,
+                      height: 1.4,
+                      color: palette.inkSecondary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton(
+                      onPressed: () => context.push('/hepan-connect'),
+                      child: Text(
+                        session.hepanSession != null ? '管理河畔直连' : '连接清水河畔',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // 今日热榜 Card
+            Container(
+              decoration: BoxDecoration(
+                color: palette.surfaceElevated,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: palette.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                    child: Text(
+                      '今日热榜',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                  ),
+                  hotAsync.when(
+                    data: (items) {
+                      if (items.isEmpty) {
+                        return Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                          child: Text(
+                            '登录后实时查看清水河畔今日热榜',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: palette.inkSecondary,
+                            ),
+                          ),
+                        );
+                      }
+                      final top = items.take(5).toList(growable: false);
+                      return Column(
+                        children: <Widget>[
+                          for (final item in top)
+                            XHoverSurface(
+                              onTap: () =>
+                                  context.push('/thread/${item.threadId}'),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 16,
+                                  vertical: 10,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    Row(
+                                      children: <Widget>[
+                                        Text(
+                                          item.forumName.isEmpty
+                                              ? '热议'
+                                              : item.forumName,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: palette.inkSecondary,
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          '${item.replyCount} 回复',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: palette.inkSecondary,
+                                            fontFeatures: XTheme.tabularFigures,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Text(
+                                      item.subject,
+                                      style: TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: palette.inkPrimary,
+                                        height: 1.32,
+                                      ),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          InkWell(
+                            borderRadius: const BorderRadius.vertical(
+                              bottom: Radius.circular(16),
+                            ),
+                            onTap: () => context.go('/explore'),
+                            child: Padding(
+                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Text(
+                                  '查看更多热榜',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.accent,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                    loading: () => const Padding(
+                      padding: EdgeInsets.all(20),
+                      child: Center(
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        ),
+                      ),
+                    ),
+                    error: (_, __) => Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
+                      child: Text(
+                        '热榜加载失败，请稍后刷新',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileBottomTabBar extends StatelessWidget {
+  const _MobileBottomTabBar({
+    required this.selectedIndex,
+    required this.onSelect,
+  });
+
+  final int selectedIndex;
+  final ValueChanged<int> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return Container(
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(top: BorderSide(color: palette.divider)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: SizedBox(
+          height: 56,
+          child: Row(
+            children: <Widget>[
+              for (final dest in _kMobileBottomDestinations)
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    selected: selectedIndex == dest.branchIndex,
+                    label: dest.label,
+                    child: InkWell(
+                      onTap: () => onSelect(dest.branchIndex),
+                      child: SizedBox(
+                        height: 56,
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Icon(
+                              selectedIndex == dest.branchIndex
+                                  ? dest.activeIcon
+                                  : dest.icon,
+                              size: 24,
+                              color: selectedIndex == dest.branchIndex
+                                  ? palette.inkPrimary
+                                  : palette.inkSecondary,
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              dest.label,
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: selectedIndex == dest.branchIndex
+                                    ? FontWeight.w700
+                                    : FontWeight.w500,
+                                color: selectedIndex == dest.branchIndex
+                                    ? palette.inkPrimary
+                                    : palette.inkSecondary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileXDrawer extends ConsumerWidget {
+  const _MobileXDrawer();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = context.xPalette;
+    final session = ref.watch(authSessionProvider);
+    final boot = session.bootstrap;
+    final dotColor = _hepanDotColor(palette, session.hepanHealth);
+
+    return Drawer(
+      width: 296,
+      backgroundColor: palette.surface,
+      shape: const RoundedRectangleBorder(),
+      child: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 16, 16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      XAvatar(
+                        name: boot?.user.username ?? '访客',
+                        authorId: session.boundBbsUid,
+                        avatarUrl: boot?.user.avatarUrl,
+                        size: 46,
+                      ),
+                      const Spacer(),
+                      IconButton(
+                        tooltip: '外观显示',
+                        onPressed: () {
+                          Navigator.of(context).pop();
+                          showXDisplayDialog(context);
+                        },
+                        icon: Icon(
+                          Icons.dark_mode_outlined,
+                          color: palette.inkPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    boot?.user.username ??
+                        (session.isDemoMode ? '演示访客' : '未登录'),
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      color: palette.inkPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          _hepanStatusLabel(session),
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: palette.inkSecondary,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (boot != null) ...<Widget>[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 12,
+                      children: <Widget>[
+                        _DrawerStat(
+                          value: boot.followingCount,
+                          label: '关注',
+                        ),
+                        _DrawerStat(
+                          value: boot.bookmarkCount,
+                          label: '收藏',
+                        ),
+                        _DrawerStat(
+                          value: boot.likedCount,
+                          label: '赞过',
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            Divider(color: palette.divider, height: 1),
+            Expanded(
+              child: ListView(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                children: <Widget>[
+                  ListTile(
+                    leading: Icon(
+                      Icons.person_outline_rounded,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('个人主页'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go('/profile');
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.cable_rounded,
+                      color: dotColor,
+                    ),
+                    title: const Text('河畔直连管理'),
+                    subtitle: Text(
+                      _hepanStatusLabel(session),
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.push('/hepan-connect');
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.history_rounded,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('阅读历史'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go('/bookmarks?tab=history');
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.palette_outlined,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('外观显示（三态主题）'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      showXDisplayDialog(context);
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.settings_outlined,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('设置与双通道代理'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go('/settings');
+                    },
+                  ),
+                ],
+              ),
+            ),
+            Divider(color: palette.divider, height: 1),
+            Padding(
+              padding: const EdgeInsets.all(14),
+              child: session.isAuthenticated
+                  ? OutlinedButton.icon(
+                      onPressed: () async {
+                        Navigator.of(context).pop();
+                        await ref
+                            .read(authSessionProvider.notifier)
+                            .signOutFuckuestc();
+                        if (context.mounted) context.go('/login');
+                      },
+                      icon: const Icon(Icons.logout_rounded, size: 18),
+                      label: const Text('退出 FuckUESTC 账号'),
+                    )
+                  : FilledButton.icon(
+                      onPressed: () {
+                        Navigator.of(context).pop();
+                        context.push('/login');
+                      },
+                      icon: const Icon(Icons.login_rounded, size: 18),
+                      label: const Text('登录 FuckUESTC'),
+                    ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DrawerStat extends StatelessWidget {
+  const _DrawerStat({required this.value, required this.label});
+
+  final int value;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return RichText(
+      text: TextSpan(
+        style: TextStyle(
+          fontSize: 13.5,
+          color: palette.inkSecondary,
+          fontFeatures: XTheme.tabularFigures,
+        ),
+        children: <InlineSpan>[
+          TextSpan(
+            text: formatCompactCount(value).isEmpty
+                ? '0'
+                : formatCompactCount(value),
+            style: TextStyle(
+              fontWeight: FontWeight.w800,
+              color: palette.inkPrimary,
+            ),
+          ),
+          TextSpan(text: ' $label'),
+        ],
+      ),
+    );
+  }
+}
+
+/// Quick Jump / Search modal opened by desktop CTA button or mobile blue FAB.
+Future<void> showQuickJumpDialog(BuildContext context) {
+  final reduced = kReducedMotionGate(context);
+  final controller = TextEditingController();
+  return showGeneralDialog<void>(
+    context: context,
+    barrierDismissible: true,
+    barrierLabel: '直达帖子',
+    barrierColor: context.xPalette.scrim,
+    transitionDuration: reduced ? Duration.zero : kStandardDuration,
+    pageBuilder: (ctx, _, __) {
+      return StatefulBuilder(
+        builder: (ctx, setModalState) {
+          final palette = ctx.xPalette;
+          final target = parseThreadJumpTarget(controller.text);
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Material(
+                  color: palette.surface,
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.all(20),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: palette.divider),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Row(
+                          children: <Widget>[
+                            Text(
+                              '直达归档帖 / 检索',
+                              style: TextStyle(
+                                fontSize: 17,
+                                fontWeight: FontWeight.w800,
+                                color: palette.inkPrimary,
+                              ),
+                            ),
+                            const Spacer(),
+                            IconButton(
+                              onPressed: () => Navigator.of(ctx).pop(),
+                              icon: const Icon(Icons.close_rounded),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        TextField(
+                          controller: controller,
+                          autofocus: true,
+                          onChanged: (_) => setModalState(() {}),
+                          onSubmitted: (raw) {
+                            final t = parseThreadJumpTarget(raw);
+                            Navigator.of(ctx).pop();
+                            if (t != null) {
+                              context.push(t.toAppRoute());
+                            } else if (raw.trim().isNotEmpty) {
+                              context.go(
+                                '/explore?q=${Uri.encodeQueryComponent(raw.trim())}',
+                              );
+                            }
+                          },
+                          decoration: const InputDecoration(
+                            hintText: '粘贴河畔链接、tid=2513226 或关键词…',
+                            prefixIcon: Icon(Icons.search_rounded),
+                          ),
+                        ),
+                        if (target != null) ...<Widget>[
+                          const SizedBox(height: 10),
+                          FilledButton.icon(
+                            onPressed: () {
+                              Navigator.of(ctx).pop();
+                              context.push(target.toAppRoute());
+                            },
+                            icon: const Icon(Icons.bolt_rounded, size: 18),
+                            label: Text('直达归档帖 #${target.threadId} →'),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    },
+    transitionBuilder: (ctx, animation, _, child) {
+      if (reduced) return child;
+      final curved = CurvedAnimation(parent: animation, curve: kEaseOut);
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: kModalEntryScale, end: 1.0)
+              .animate(curved),
+          child: child,
+        ),
+      );
+    },
+  ).whenComplete(controller.dispose);
+}

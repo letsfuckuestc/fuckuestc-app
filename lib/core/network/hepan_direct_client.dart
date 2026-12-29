@@ -1,0 +1,677 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:meta/meta.dart';
+
+import '../auth/secure_vault.dart';
+import '../config/app_config.dart';
+import '../models/json_helpers.dart';
+import '../models/thread_models.dart';
+import '../models/user_models.dart';
+import 'log_redactor.dart';
+import 'proxy_router.dart';
+
+/// Raised if any request through [HepanDirectClient] attempts to contact a
+/// non-allowlisted host (SSRF / credential leak guard).
+class HepanHostPinningException implements Exception {
+  const HepanHostPinningException(this.rejectedUri);
+
+  final Uri rejectedUri;
+
+  @override
+  String toString() =>
+      'HepanHostPinningException: Refused non-pinned host "${rejectedUri.host}"';
+}
+
+/// Raised when Qingshuihepan returns 401/403 or an auth-expired payload,
+/// signalling the local direct session has been cleared and re-login is needed.
+class HepanSessionExpiredException implements Exception {
+  const HepanSessionExpiredException([
+    this.message = '河畔直连登录态已过期，请重新登录清水河畔账号。',
+  ]);
+
+  final String message;
+
+  @override
+  String toString() => 'HepanSessionExpiredException: $message';
+}
+
+/// Typed upstream error raised by [HepanDirectClient].
+class HepanDirectException implements Exception {
+  const HepanDirectException(
+    this.code,
+    this.message, {
+    this.isTransient = false,
+  });
+
+  final String code;
+  final String message;
+  final bool isTransient;
+
+  @override
+  String toString() => 'HepanDirectException($code): $message';
+}
+
+/// Snapshot merged from direct `GET https://bbs.uestc.edu.cn/_/post/list`.
+@immutable
+class LiveThreadPageSnapshot {
+  const LiveThreadPageSnapshot({
+    required this.threadId,
+    required this.page,
+    required this.fetchedAt,
+    required this.counts,
+    required this.posts,
+    this.fromCache = false,
+  });
+
+  final int threadId;
+  final int page;
+  final DateTime fetchedAt;
+  final Map<String, ReactionCounts> counts;
+  final List<PostItem> posts;
+  final bool fromCache;
+
+  LiveThreadPageSnapshot asCacheHit() => LiveThreadPageSnapshot(
+        threadId: threadId,
+        page: page,
+        fetchedAt: fetchedAt,
+        counts: counts,
+        posts: posts,
+        fromCache: true,
+      );
+}
+
+/// Client 2 (`DirectHepanClient`): strictly isolated HTTP stack pinned to
+/// `https://bbs.uestc.edu.cn` with `followRedirects: false` on authenticated
+/// requests and independent proxy routing.
+///
+/// All like/dislike (`/_/post/review`), reply (`/_/thread/reply`), and live
+/// thread page refresh (`/_/post/list`) traffic is dispatched directly from the
+/// user's own device IP — zero server proxying.
+class HepanDirectClient {
+  HepanDirectClient({
+    required this.config,
+    required this.vault,
+    ProxyEndpointConfig proxyConfig = ProxyEndpointConfig.direct,
+    Dio? dio,
+    DateTime Function()? clock,
+    void Function(String line)? logSink,
+  })  : _clock = clock ?? _defaultUtcClock,
+        _dio = dio ??
+            Dio(
+              BaseOptions(
+                baseUrl: config.normalizedHepanOrigin,
+                connectTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 15),
+                followRedirects: false,
+                headers: <String, String>{
+                  'User-Agent': config.userAgent,
+                },
+                validateStatus: (status) => status != null && status < 600,
+              ),
+            ) {
+    if (dio == null) {
+      ProxyRouter.applyToDio(_dio, proxyConfig);
+    }
+    _dio.interceptors.add(_createHostPinningInterceptor());
+    if (logSink != null) {
+      _dio.interceptors.add(RedactingLogInterceptor(sink: logSink));
+    }
+  }
+
+  static DateTime _defaultUtcClock() => DateTime.now().toUtc();
+
+  static final RegExp _headerUnsafeRe = RegExp(r'[\x00-\x1f\x7f]');
+  static final RegExp _htmlTagRe = RegExp(r'<[^>]+>');
+  static final RegExp _wsRe = RegExp(r'\s+');
+  static final RegExp _authExpiredEnRe = RegExp(
+    r'\b(?:auth|unauth|unauthorized|unauthenticated|login|logged\s*in|expired|token)\b',
+    caseSensitive: false,
+  );
+  static const List<String> _authExpiredZhTokens = <String>[
+    '登录',
+    '登陆',
+    '未授权',
+    '会话已过期',
+    '登录态',
+    '令牌',
+  ];
+
+  final AppConfig config;
+  final SecureVault vault;
+  final Dio _dio;
+  final DateTime Function() _clock;
+
+  final Map<String, LiveThreadPageSnapshot> _livePageCache =
+      <String, LiveThreadPageSnapshot>{};
+
+  /// Updates Client 2's proxy routing independently of Client 1.
+  void updateProxyConfig(ProxyEndpointConfig proxyConfig) {
+    ProxyRouter.applyToDio(_dio, proxyConfig);
+  }
+
+  /// Clears all cached 60s live thread page snapshots.
+  void clearLiveCache() => _livePageCache.clear();
+
+  /// Invalidates a single `(threadId, page)` live cache entry.
+  void invalidateLivePage(int threadId, int page) {
+    _livePageCache.remove('$threadId:$page');
+  }
+
+  /// Sends a direct support/oppose review to Qingshuihepan:
+  /// `POST https://bbs.uestc.edu.cn/_/post/review?tid={tid}&pid={pid}&support={true|false}`
+  Future<ReviewOutcome> reviewPost({
+    required int threadId,
+    required int postId,
+    required bool support,
+  }) async {
+    if (threadId <= 0 || postId <= 0) {
+      throw const HepanDirectException('INVALID_INPUT', '无效的帖子或楼层标识。');
+    }
+    final session = await _requireValidSession();
+
+    final response = await _sendDirect(
+      () => _dio.post<dynamic>(
+        '${config.normalizedHepanOrigin}/_/post/review',
+        queryParameters: <String, dynamic>{
+          'tid': threadId,
+          'pid': postId,
+          'support': support ? 'true' : 'false',
+        },
+        options: Options(
+          followRedirects: false,
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Origin': config.normalizedHepanOrigin,
+            'Referer': config.hepanThreadUrl(threadId),
+            'X-UESTC-BBS': '1',
+          },
+        ),
+      ),
+    );
+
+    final payload = await _parseAndCheckAuth(response);
+    final status = response.statusCode ?? 0;
+    final upstreamCode = jsonInt(payload['code']);
+    final upstreamMsg = jsonStringOr(payload['message']).trim();
+
+    if (status >= 400 || (upstreamCode != null && upstreamCode != 0)) {
+      throw _classifyReviewFailure(upstreamMsg);
+    }
+
+    var rawData = payload['data'];
+    if (rawData is Map) {
+      final dm = jsonMap(rawData);
+      rawData = dm?['status'] ?? dm?['result'];
+    }
+    final reviewStatus = ReviewStatus.fromCode(jsonInt(rawData));
+    if (reviewStatus == null) {
+      throw const HepanDirectException(
+        'UPSTREAM_INVALID_RESPONSE',
+        '清水河畔返回了无法识别的评价状态，请稍后再试。',
+        isTransient: true,
+      );
+    }
+
+    return ReviewOutcome(
+      ok: true,
+      threadId: threadId,
+      postId: postId,
+      support: support,
+      status: reviewStatus,
+      upstreamCode: upstreamCode ?? 0,
+    );
+  }
+
+  /// Sends a direct thread/floor reply to Qingshuihepan:
+  /// `POST https://bbs.uestc.edu.cn/_/thread/reply`
+  Future<ReplySubmitResult> postReply({
+    required int threadId,
+    required String message,
+    int? replyToPostId,
+    bool isAnonymous = false,
+    int format = 2,
+    int usesig = 1,
+  }) async {
+    if (threadId <= 0) {
+      throw const HepanDirectException('INVALID_INPUT', '无效的主题 ID。');
+    }
+    final trimmed = message.trim();
+    if (trimmed.isEmpty ||
+        message.length > 10000 ||
+        message.contains('\x00')) {
+      throw const HepanDirectException(
+        'INVALID_INPUT',
+        '回复内容须为 1–10000 个有效字符。',
+      );
+    }
+    if (replyToPostId != null && replyToPostId <= 0) {
+      throw const HepanDirectException('INVALID_INPUT', '无效的引用楼层 ID。');
+    }
+
+    final session = await _requireValidSession();
+    final body = <String, dynamic>{
+      'thread_id': threadId,
+      'message': message,
+      'format': format,
+      'usesig': usesig,
+      if (replyToPostId != null) 'post_id': replyToPostId,
+      if (isAnonymous) 'is_anonymous': true,
+    };
+
+    final response = await _sendDirect(
+      () => _dio.post<dynamic>(
+        '${config.normalizedHepanOrigin}/_/thread/reply',
+        data: body,
+        options: Options(
+          contentType: Headers.jsonContentType,
+          followRedirects: false,
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Origin': config.normalizedHepanOrigin,
+            'Referer': config.hepanThreadUrl(threadId),
+            'X-UESTC-BBS': '1',
+          },
+        ),
+      ),
+    );
+
+    final payload = await _parseAndCheckAuth(response);
+    final status = response.statusCode ?? 0;
+    final upstreamCode = jsonInt(payload['code']);
+    final upstreamMsg = jsonStringOr(payload['message']).trim();
+
+    if (status >= 400 || (upstreamCode != null && upstreamCode != 0)) {
+      throw _classifyReplyFailure(upstreamMsg);
+    }
+
+    int? postId;
+    int? position;
+    final data = jsonMap(payload['data']);
+    if (data != null) {
+      postId = jsonInt(data['post_id'] ?? data['pid']);
+      position = jsonInt(data['position']);
+      final nested = jsonMap(data['post']);
+      if (nested != null) {
+        postId ??= jsonInt(nested['post_id'] ?? nested['pid']);
+        position ??= jsonInt(nested['position']);
+      }
+    }
+
+    return ReplySubmitResult(
+      ok: true,
+      threadId: threadId,
+      postId: postId,
+      position: position,
+      upstreamCode: upstreamCode ?? 0,
+    );
+  }
+
+  /// Fetches live support/oppose counts and newly posted floors directly from
+  /// `GET https://bbs.uestc.edu.cn/_/post/list` with a strict per-`(tid, page)`
+  /// 60-second local TTL cache to avoid hitting upstream repeatedly.
+  Future<LiveThreadPageSnapshot> fetchLiveThreadPage({
+    required int threadId,
+    int page = 1,
+    bool forceRefresh = false,
+  }) async {
+    if (threadId <= 0 || page <= 0) {
+      throw const HepanDirectException('INVALID_INPUT', '无效的帖子或页码参数。');
+    }
+    final cacheKey = '$threadId:$page';
+    final now = _clock();
+    final cached = _livePageCache[cacheKey];
+    if (!forceRefresh &&
+        cached != null &&
+        now.difference(cached.fetchedAt) < AppConfig.liveThreadRefreshTtl) {
+      return cached.asCacheHit();
+    }
+
+    final session = await _requireValidSession();
+    final response = await _sendDirect(
+      () => _dio.get<dynamic>(
+        '${config.normalizedHepanOrigin}/_/post/list',
+        queryParameters: <String, dynamic>{
+          'thread_id': threadId,
+          'page': page,
+          'thread_details': 1,
+          'forum_details': 1,
+        },
+        options: Options(
+          followRedirects: false,
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Referer': config.hepanThreadUrl(threadId),
+          },
+        ),
+      ),
+    );
+
+    final payload = await _parseAndCheckAuth(response);
+    final status = response.statusCode ?? 0;
+    final upstreamCode = jsonInt(payload['code']);
+    if (status >= 400 || (upstreamCode != null && upstreamCode != 0)) {
+      throw HepanDirectException(
+        'UPSTREAM_POST_LIST_FAILED',
+        jsonString(payload['message']) ?? '获取河畔实时楼层失败，请稍后再试。',
+        isTransient: true,
+      );
+    }
+
+    final data = jsonMap(payload['data']) ?? payload;
+    final rawRows = jsonList(data['rows'] ?? data['posts'] ?? data['list']);
+    final counts = <String, ReactionCounts>{};
+    final posts = <PostItem>[];
+
+    for (final raw in rawRows) {
+      final row = jsonMap(raw);
+      if (row == null) continue;
+      final pidStr = jsonStringOr(
+        row['post_id'] ?? row['pid'] ?? row['source_post_id'],
+      ).trim();
+      if (pidStr.isEmpty) continue;
+      final sup = jsonIntOr(row['support'] ?? row['support_count'], 0);
+      final opp = jsonIntOr(row['oppose'] ?? row['oppose_count'], 0);
+      counts[pidStr] = ReactionCounts(
+        support: sup < 0 ? 0 : sup,
+        oppose: opp < 0 ? 0 : opp,
+      );
+      posts.add(
+        PostItem.fromJson(<String, dynamic>{
+          ...row,
+          'source_post_id': pidStr,
+          'support_count': sup < 0 ? 0 : sup,
+          'oppose_count': opp < 0 ? 0 : opp,
+          'is_live_realtime': true,
+        }),
+      );
+    }
+
+    final snapshot = LiveThreadPageSnapshot(
+      threadId: threadId,
+      page: page,
+      fetchedAt: now,
+      counts: Map<String, ReactionCounts>.unmodifiable(counts),
+      posts: List<PostItem>.unmodifiable(posts),
+    );
+    _livePageCache[cacheKey] = snapshot;
+    return snapshot;
+  }
+
+  /// Exposes a request guard check for any arbitrary [Uri] against the pinned
+  /// Qingshuihepan origin (`https://bbs.uestc.edu.cn` by default).
+  void assertPinnedUri(Uri uri) {
+    final expected = config.hepanUri;
+    final expectedPort = expected.hasPort
+        ? expected.port
+        : (expected.scheme.toLowerCase() == 'https' ? 443 : 80);
+    final actualPort =
+        uri.hasPort ? uri.port : (uri.scheme.toLowerCase() == 'https' ? 443 : 80);
+    final valid = uri.userInfo.isEmpty &&
+        uri.scheme.toLowerCase() == expected.scheme.toLowerCase() &&
+        uri.host.toLowerCase() == expected.host.toLowerCase() &&
+        actualPort == expectedPort;
+    if (!valid) {
+      throw HepanHostPinningException(uri);
+    }
+  }
+
+  Interceptor _createHostPinningInterceptor() {
+    return InterceptorsWrapper(
+      onRequest: (options, handler) {
+        try {
+          assertPinnedUri(options.uri);
+          // Enforce followRedirects = false on every direct Hepan call so
+          // Authorization/Cookie can never be forwarded to a redirect target.
+          options.followRedirects = false;
+          handler.next(options);
+        } on HepanHostPinningException catch (err) {
+          handler.reject(
+            DioException(
+              requestOptions: options,
+              error: err,
+              type: DioExceptionType.cancel,
+              message: err.toString(),
+            ),
+          );
+        }
+      },
+    );
+  }
+
+  Future<HepanDirectSession> _requireValidSession() async {
+    final session = await vault.readHepanSession();
+    if (session == null ||
+        !session.isValid ||
+        _headerUnsafeRe.hasMatch(session.authorization) ||
+        _headerUnsafeRe.hasMatch(session.cookie)) {
+      throw const HepanSessionExpiredException();
+    }
+    return session;
+  }
+
+  Future<Response<dynamic>> _sendDirect(
+    Future<Response<dynamic>> Function() send,
+  ) async {
+    try {
+      return await send();
+    } on DioException catch (err) {
+      if (err.error is HepanHostPinningException) {
+        throw err.error! as HepanHostPinningException;
+      }
+      throw const HepanDirectException(
+        'UPSTREAM_NETWORK_ERROR',
+        '无法直连清水河畔，请检查网络或河畔直连代理设置。',
+        isTransient: true,
+      );
+    }
+  }
+
+  Future<Map<String, dynamic>> _parseAndCheckAuth(
+    Response<dynamic> response,
+  ) async {
+    final status = response.statusCode ?? 0;
+    if (status == 401 || status == 403) {
+      await vault.clearHepanSession();
+      throw const HepanSessionExpiredException();
+    }
+    if (status >= 300 && status < 400) {
+      // Unexpected redirect (e.g. to IDAS login) means session expired.
+      await vault.clearHepanSession();
+      throw const HepanSessionExpiredException();
+    }
+    if (status == 429) {
+      throw const HepanDirectException(
+        'UPSTREAM_RATE_LIMITED',
+        '清水河畔操作过于频繁，请稍后再试。',
+        isTransient: true,
+      );
+    }
+    if (status >= 500) {
+      throw const HepanDirectException(
+        'UPSTREAM_SERVER_ERROR',
+        '清水河畔服务暂不可用，请稍后再试。',
+        isTransient: true,
+      );
+    }
+
+    final raw = response.data;
+    Map<String, dynamic>? payload;
+    if (raw is Map) {
+      payload = jsonMap(raw);
+    } else if (raw is String) {
+      try {
+        payload = jsonMap(jsonDecode(raw));
+      } catch (_) {
+        if (_isGuestHtmlBody(raw)) {
+          await vault.clearHepanSession();
+          throw const HepanSessionExpiredException();
+        }
+      }
+    }
+
+    if (payload == null) {
+      throw const HepanDirectException(
+        'UPSTREAM_INVALID_RESPONSE',
+        '清水河畔返回了异常响应，请稍后再试。',
+        isTransient: true,
+      );
+    }
+
+    final upstreamCode = jsonInt(payload['code']);
+    final upstreamMsg = jsonStringOr(payload['message']).trim();
+    if (_isAuthExpiredJson(upstreamCode, upstreamMsg)) {
+      await vault.clearHepanSession();
+      throw const HepanSessionExpiredException();
+    }
+
+    return payload;
+  }
+
+  static bool _isAuthExpiredJson(int? code, String message) {
+    if (code == 401 || code == 403 || code == -100) return true;
+    if (code == null || code == 0) return false;
+    final plain = message
+        .replaceAll(_htmlTagRe, ' ')
+        .replaceAll(_wsRe, ' ')
+        .trim();
+    if (plain.isEmpty) return false;
+    for (final tok in _authExpiredZhTokens) {
+      if (plain.contains(tok)) return true;
+    }
+    return _authExpiredEnRe.hasMatch(plain);
+  }
+
+  static bool _isGuestHtmlBody(String body) {
+    return body.contains("discuz_uid = '0'") ||
+        body.contains("discuz_uid='0'") ||
+        body.contains('您尚未登录') ||
+        body.contains('您需要先登录');
+  }
+
+  static HepanDirectException _classifyReviewFailure(String message) {
+    final plain = message
+        .replaceAll(_htmlTagRe, ' ')
+        .replaceAll(_wsRe, ' ')
+        .trim()
+        .toLowerCase();
+    if (plain.contains('频繁') ||
+        plain.contains('太快') ||
+        plain.contains('稍后') ||
+        plain.contains('rate') ||
+        plain.contains('flood')) {
+      return const HepanDirectException(
+        'UPSTREAM_RATE_LIMITED',
+        '清水河畔操作过于频繁，请稍后再试。',
+        isTransient: true,
+      );
+    }
+    if (plain.contains('自己') ||
+        plain.contains('本人') ||
+        plain.contains('own post') ||
+        plain.contains('self')) {
+      return const HepanDirectException(
+        'UPSTREAM_SELF_REVIEW_DENIED',
+        '河畔不支持评价自己发布的帖子。',
+      );
+    }
+    if (plain.contains('已评价') ||
+        plain.contains('锁定') ||
+        plain.contains('locked')) {
+      return const HepanDirectException(
+        'UPSTREAM_REVIEW_LOCKED',
+        '该楼层当前无法继续评价。',
+      );
+    }
+    if (plain.contains('权限') ||
+        plain.contains('禁言') ||
+        plain.contains('permission')) {
+      return const HepanDirectException(
+        'UPSTREAM_PERMISSION_DENIED',
+        '当前河畔账号暂无此评价权限。',
+      );
+    }
+    if (plain.contains('不存在') ||
+        plain.contains('已删除') ||
+        plain.contains('not found')) {
+      return const HepanDirectException(
+        'UPSTREAM_TARGET_NOT_FOUND',
+        '对应帖子或楼层在清水河畔已不存在。',
+      );
+    }
+    return const HepanDirectException(
+      'UPSTREAM_REVIEW_REJECTED',
+      '清水河畔拒绝了本次评价请求，请稍后再试。',
+    );
+  }
+
+  static HepanDirectException _classifyReplyFailure(String message) {
+    final plain = message
+        .replaceAll(_htmlTagRe, ' ')
+        .replaceAll(_wsRe, ' ')
+        .trim()
+        .toLowerCase();
+    if (plain.contains('seccode') ||
+        plain.contains('验证码') ||
+        plain.contains('captcha')) {
+      return const HepanDirectException(
+        'UPSTREAM_CAPTCHA_REQUIRED',
+        '清水河畔当前触发验证码校验，请稍后重试或前往原站回复。',
+      );
+    }
+    if (plain.contains('频繁') ||
+        plain.contains('间隔') ||
+        plain.contains('太快') ||
+        plain.contains('两次发表') ||
+        plain.contains('flood') ||
+        plain.contains('rate')) {
+      return const HepanDirectException(
+        'UPSTREAM_RATE_LIMITED',
+        '河畔回帖过于频繁，请稍后再试。',
+        isTransient: true,
+      );
+    }
+    if (plain.contains('关闭') ||
+        plain.contains('锁定') ||
+        plain.contains('禁止回复') ||
+        plain.contains('locked')) {
+      return const HepanDirectException(
+        'UPSTREAM_THREAD_LOCKED',
+        '该主题已关闭或锁定，暂无法回复。',
+      );
+    }
+    if (plain.contains('权限') ||
+        plain.contains('禁言') ||
+        plain.contains('permission')) {
+      return const HepanDirectException(
+        'UPSTREAM_PERMISSION_DENIED',
+        '当前河畔账号在该版块暂无回帖权限。',
+      );
+    }
+    if (plain.contains('匿名')) {
+      return const HepanDirectException(
+        'UPSTREAM_ANONYMOUS_NOT_ALLOWED',
+        '该版块或主题不支持匿名回复。',
+      );
+    }
+    if (plain.contains('过短') ||
+        plain.contains('过长') ||
+        plain.contains('敏感') ||
+        plain.contains('审核')) {
+      return const HepanDirectException(
+        'UPSTREAM_CONTENT_REJECTED',
+        '回复内容不符合清水河畔发帖规范，请调整后重试。',
+      );
+    }
+    return const HepanDirectException(
+      'UPSTREAM_REPLY_REJECTED',
+      '清水河畔拒绝了本次回帖请求，请稍后再试。',
+    );
+  }
+}

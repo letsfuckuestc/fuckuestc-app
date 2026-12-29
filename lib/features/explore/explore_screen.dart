@@ -1257,12 +1257,13 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                 // Live Autocomplete Suggestions (forums / authors / queries)
                 if (_suggestions.isNotEmpty) ...<Widget>[
                   const SizedBox(height: 8),
-                  Container(
-                    decoration: BoxDecoration(
-                      color: palette.surfaceElevated,
+                  Material(
+                    color: palette.surfaceElevated,
+                    shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: palette.divider),
+                      side: BorderSide(color: palette.divider),
                     ),
+                    clipBehavior: Clip.antiAlias,
                     child: Column(
                       children: <Widget>[
                         for (final sug in _suggestions)

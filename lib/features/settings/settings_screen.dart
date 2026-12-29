@@ -297,12 +297,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: '归档账号、云端河畔密码绑定与本机直连会话分离管理',
                 ),
                 const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: palette.surfaceElevated,
+                Material(
+                  color: palette.surfaceElevated,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.divider),
+                    side: BorderSide(color: palette.divider),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: <Widget>[
                       ListTile(
@@ -380,12 +381,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(height: 10),
                 const MediaCacheStatsCard(),
                 const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: palette.surfaceElevated,
+                Material(
+                  color: palette.surfaceElevated,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.divider),
+                    side: BorderSide(color: palette.divider),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: <Widget>[
                       ListTile(
@@ -470,12 +472,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: '集中查看并一键解除已屏蔽的版面与作者',
                 ),
                 const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: palette.surfaceElevated,
+                Material(
+                  color: palette.surfaceElevated,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.divider),
+                    side: BorderSide(color: palette.divider),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: ListTile(
                     leading: Icon(
                       Icons.shield_outlined,
@@ -582,12 +585,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   subtitle: '支持 Android / Linux / Windows 应用内下载、SHA-256 校验与更新日志',
                 ),
                 const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    color: palette.surfaceElevated,
+                Material(
+                  color: palette.surfaceElevated,
+                  shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: palette.divider),
+                    side: BorderSide(color: palette.divider),
                   ),
+                  clipBehavior: Clip.antiAlias,
                   child: Column(
                     children: <Widget>[
                       ListTile(
@@ -725,20 +729,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Widget _buildTagAndGuardSection(XPalette palette) {
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
+    return Material(
+      color: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.divider),
+        side: BorderSide(color: palette.divider),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Text(
-                '标签过滤（勾选即隐藏）',
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Text(
+                  '标签过滤（勾选即隐藏）',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
@@ -820,7 +826,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 unawaited(_updateGuardMask(next));
               },
             ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -847,17 +854,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       'auto_expand_exhausted',
     );
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
+    return Material(
+      color: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: palette.divider),
+        side: BorderSide(color: palette.divider),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          // Topic & Style quick launchers
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            // Topic & Style quick launchers
           Row(
             children: <Widget>[
               Expanded(
@@ -1272,7 +1281,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-        ],
+          ],
+        ),
       ),
     );
   }

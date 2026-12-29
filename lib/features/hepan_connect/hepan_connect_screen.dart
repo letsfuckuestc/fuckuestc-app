@@ -695,24 +695,26 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
             ? palette.statusConnected
             : palette.statusWarning);
 
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
+    return Material(
+      color: palette.surfaceElevated,
+      shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
+        side: BorderSide(
           color: savedPw
               ? palette.statusConnected.withValues(alpha: 0.45)
               : palette.divider,
         ),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              Container(
-                width: 10,
+      clipBehavior: Clip.antiAlias,
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 10,
                 height: 10,
                 decoration: BoxDecoration(
                   color: dotColor,
@@ -845,7 +847,8 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               ],
             ),
           ],
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -1031,12 +1034,13 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
             ),
           ),
           const SizedBox(height: 12),
-          Container(
-            decoration: BoxDecoration(
-              color: palette.surfaceElevated,
+          Material(
+            color: palette.surfaceElevated,
+            shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: palette.divider),
+              side: BorderSide(color: palette.divider),
             ),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: <Widget>[
                 SwitchListTile(

@@ -3,9 +3,11 @@ package com.fuckuestc.fuckuestc_app
 import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -28,10 +30,23 @@ class MainActivity : FlutterActivity() {
         private const val OAUTH_LINKS_CHANNEL = "com.fuckuestc.app/oauth_links"
         private const val APP_UPDATER_CHANNEL = "com.fuckuestc.app/app_updater"
         private const val NATIVE_SHARE_CHANNEL = "com.fuckuestc.app/native_share"
+        private const val APP_ICON_CHANNEL = "com.fuckuestc.app/app_icon"
         private const val ALLOWED_HEPAN_HOST = "bbs.uestc.edu.cn"
         private const val ALLOWED_HEPAN_URL = "https://bbs.uestc.edu.cn"
         private const val REQUEST_CODE_PICK_IMAGE = 9402
         private const val MAX_PICKED_IMAGE_BYTES = 20 * 1024 * 1024
+
+        private val LAUNCHER_ALIASES = linkedMapOf(
+            "google" to "com.fuckuestc.fuckuestc_app.LauncherGoogle",
+            "boat-google" to "com.fuckuestc.fuckuestc_app.LauncherBoatGoogle",
+            "boat-blue" to "com.fuckuestc.fuckuestc_app.LauncherBoatBlue",
+            "boat-ink" to "com.fuckuestc.fuckuestc_app.LauncherBoatInk",
+            "boat-obsidian" to "com.fuckuestc.fuckuestc_app.LauncherBoatObsidian",
+            "ink" to "com.fuckuestc.fuckuestc_app.LauncherInk",
+            "obsidian" to "com.fuckuestc.fuckuestc_app.LauncherObsidian",
+            "portrait" to "com.fuckuestc.fuckuestc_app.LauncherPortrait",
+            "wave-blue" to "com.fuckuestc.fuckuestc_app.LauncherWaveBlue"
+        )
     }
 
     private var oauthLinksChannel: MethodChannel? = null
@@ -326,6 +341,67 @@ class MainActivity : FlutterActivity() {
                             // Best-effort gallery open.
                         }
                         result.success(null)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+
+        // Dynamic Android home-screen launcher icon switcher using <activity-alias>.
+        // Enables the target alias BEFORE disabling others so the app always has
+        // at least one active LAUNCHER entry and never breaks OAuth MainActivity.
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, APP_ICON_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "setLauncherIcon" -> {
+                        val rawSlug = call.argument<String>("slug")?.trim()?.lowercase().orEmpty()
+                        val targetAlias = LAUNCHER_ALIASES[rawSlug]
+                        if (targetAlias == null) {
+                            result.error("UNKNOWN_ICON", "Unsupported icon slug: $rawSlug", null)
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val pm = packageManager
+                            val targetComponent = ComponentName(packageName, targetAlias)
+                            val targetEnabled = pm.getComponentEnabledSetting(targetComponent) ==
+                                PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                                (rawSlug == "google" &&
+                                    pm.getComponentEnabledSetting(targetComponent) ==
+                                    PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                            val othersAllDisabled = LAUNCHER_ALIASES.entries.all { (slug, cls) ->
+                                if (slug == rawSlug) return@all true
+                                val state = pm.getComponentEnabledSetting(ComponentName(packageName, cls))
+                                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                                    (slug != "google" && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                            }
+                            if (targetEnabled && othersAllDisabled) {
+                                result.success(true)
+                                return@setMethodCallHandler
+                            }
+
+                            // 1) Enable target alias FIRST
+                            pm.setComponentEnabledSetting(
+                                targetComponent,
+                                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                                PackageManager.DONT_KILL_APP
+                            )
+                            // 2) Disable all other aliases AFTER
+                            for ((slug, cls) in LAUNCHER_ALIASES) {
+                                if (slug == rawSlug) continue
+                                pm.setComponentEnabledSetting(
+                                    ComponentName(packageName, cls),
+                                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                                    PackageManager.DONT_KILL_APP
+                                )
+                            }
+                            result.success(true)
+                        } catch (err: Exception) {
+                            result.error(
+                                "ICON_SWITCH_FAILED",
+                                err.message ?: "Failed to update Android launcher icon",
+                                null
+                            )
+                        }
                     }
 
                     else -> result.notImplemented()

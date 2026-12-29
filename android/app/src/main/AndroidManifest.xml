@@ -21,10 +21,6 @@
             <meta-data
                 android:name="io.flutter.embedding.android.NormalTheme"
                 android:resource="@style/NormalTheme" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
             <!-- OAuth 2.0 PKCE deep-link callback for first-party client fuckuestc-app -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -36,6 +32,125 @@
                     android:pathPrefix="/callback" />
             </intent-filter>
         </activity>
+
+        <!-- Dynamic launcher icon aliases matching the 9 official Web site icons -->
+        <activity-alias
+            android:name=".LauncherGoogle"
+            android:enabled="true"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_google"
+            android:roundIcon="@mipmap/ic_launcher_google"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherBoatGoogle"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_boat_google"
+            android:roundIcon="@mipmap/ic_launcher_boat_google"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherBoatBlue"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_boat_blue"
+            android:roundIcon="@mipmap/ic_launcher_boat_blue"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherBoatInk"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_boat_ink"
+            android:roundIcon="@mipmap/ic_launcher_boat_ink"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherBoatObsidian"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_boat_obsidian"
+            android:roundIcon="@mipmap/ic_launcher_boat_obsidian"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherInk"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_ink"
+            android:roundIcon="@mipmap/ic_launcher_ink"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherObsidian"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_obsidian"
+            android:roundIcon="@mipmap/ic_launcher_obsidian"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherPortrait"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_portrait"
+            android:roundIcon="@mipmap/ic_launcher_portrait"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".LauncherWaveBlue"
+            android:enabled="false"
+            android:exported="true"
+            android:label="清水河畔"
+            android:icon="@mipmap/ic_launcher_wave_blue"
+            android:roundIcon="@mipmap/ic_launcher_wave_blue"
+            android:targetActivity=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

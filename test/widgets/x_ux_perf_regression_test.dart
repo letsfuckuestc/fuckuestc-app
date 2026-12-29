@@ -48,6 +48,16 @@ class _MountCounterBoxState extends State<_MountCounterBox> {
   Widget build(BuildContext context) => Text(widget.label);
 }
 
+class _RecordingAppIconService implements SystemAppIconService {
+  final List<XSiteIcon> applied = <XSiteIcon>[];
+
+  @override
+  Future<bool> applyIcon(XSiteIcon icon) async {
+    applied.add(icon);
+    return true;
+  }
+}
+
 void main() {
   group('v0.2.1 UX & Performance Regression Suite', () {
     testWidgets(
@@ -288,12 +298,14 @@ void main() {
           expect(File(icon.assetPath).existsSync(), isTrue);
         }
 
+        final iconSpy = _RecordingAppIconService();
         final container = ProviderContainer(
           overrides: <Override>[
             localStoreProvider.overrideWithValue(MemoryLocalStore()),
             readingPreferencesStoreProvider.overrideWithValue(
               MemoryReadingPreferencesStore(),
             ),
+            systemAppIconServiceProvider.overrideWithValue(iconSpy),
           ],
         );
         addTearDown(container.dispose);
@@ -322,6 +334,7 @@ void main() {
         await tester.tap(find.byKey(const Key('x_site_icon_boat-google')));
         await tester.pumpAndSettle();
         expect(container.read(siteIconProvider), XSiteIcon.boatGoogle);
+        expect(iconSpy.applied, contains(XSiteIcon.boatGoogle));
       },
     );
 

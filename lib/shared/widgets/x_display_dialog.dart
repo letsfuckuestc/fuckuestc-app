@@ -181,6 +181,14 @@ class XDisplayPicker extends ConsumerWidget {
             ),
           ],
         ),
+        const SizedBox(height: 4),
+        Text(
+          '同步切换应用内与系统桌面/任务栏图标（Android 部分桌面约 1–2 秒刷新）',
+          style: TextStyle(
+            fontSize: 11.5,
+            color: palette.inkSecondary,
+          ),
+        ),
         const SizedBox(height: 10),
         Wrap(
           spacing: 8,

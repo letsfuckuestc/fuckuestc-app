@@ -31,6 +31,11 @@ jobs:
         run: |
           TAG="${{ inputs.tag || github.ref_name }}"
           VERSION="${TAG#v}"
+          PUBSPEC_VER="$(grep -E '^version:' pubspec.yaml | head -n 1 | awk '{print $2}' | cut -d+ -f1)"
+          if [ "$PUBSPEC_VER" != "$VERSION" ]; then
+            echo "ERROR: pubspec.yaml version ($PUBSPEC_VER) does not match release tag ($TAG)!" >&2
+            exit 1
+          fi
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
@@ -58,34 +63,56 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: ${{ env.FLUTTER_CHANNEL }}
           cache: true
-      - name: Configure Android Release Keystore (when CI secrets present)
+      - name: Configure Permanent Android Release Keystore (required)
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
         run: |
-          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
-            cat > android/key.properties <<EOF
-          storePassword=${ANDROID_STORE_PASSWORD}
-          keyPassword=${ANDROID_KEY_PASSWORD}
-          keyAlias=${ANDROID_KEY_ALIAS}
-          storeFile=release.keystore
-          EOF
-          else
-            echo "ANDROID_KEYSTORE_BASE64 secret not set; falling back to default signing config."
+          if [ -z "${ANDROID_KEYSTORE_BASE64:-}" ] || \
+             [ -z "${ANDROID_KEY_ALIAS:-}" ] || \
+             [ -z "${ANDROID_KEY_PASSWORD:-}" ] || \
+             [ -z "${ANDROID_STORE_PASSWORD:-}" ]; then
+            echo "ERROR: Permanent Android release signing secrets are required (refusing debug fallback)." >&2
+            exit 1
           fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=release.keystore\n' \
+            "${ANDROID_STORE_PASSWORD}" \
+            "${ANDROID_KEY_PASSWORD}" \
+            "${ANDROID_KEY_ALIAS}" > android/key.properties
+          echo "Configured permanent release keystore (alias=${ANDROID_KEY_ALIAS})."
       - run: flutter pub get
-      - name: Build arm64-v8a & universal APKs
+      - name: Build & Verify Signed arm64-v8a & universal APKs
         run: |
           TAG="${{ needs.verify.outputs.tag }}"
           VERSION="${{ needs.verify.outputs.version }}"
+          EXPECTED_SHA256="152c2013bc90aff5d89c65db0ba8ce307c9e5994376e24a575df6738829a2a0b"
           flutter build apk --release --split-per-abi --dart-define="APP_VERSION=${VERSION}"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/fuckuestc-app-${TAG}-android-arm64-v8a.apk"
           flutter build apk --release --dart-define="APP_VERSION=${VERSION}"
           cp build/app/outputs/flutter-apk/app-release.apk "dist/fuckuestc-app-${TAG}-android-universal.apk"
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          for apk in dist/*.apk; do
+            echo "=== Verifying permanent release signature: $apk ==="
+            if [ -n "$APKSIGNER" ]; then
+              CERT_OUT="$("$APKSIGNER" verify --print-certs "$apk")"
+            else
+              CERT_OUT="$(keytool -printcert -jarfile "$apk")"
+            fi
+            echo "$CERT_OUT"
+            if echo "$CERT_OUT" | grep -qi "Android Debug"; then
+              echo "ERROR: Release APK $apk was signed with Android Debug certificate!" >&2
+              exit 1
+            fi
+            NORM_CERT="$(echo "$CERT_OUT" | tr -d ':' | tr 'A-F' 'a-f')"
+            if ! echo "$NORM_CERT" | grep -q "$EXPECTED_SHA256"; then
+              echo "ERROR: Release APK $apk SHA-256 certificate does not match pinned release key $EXPECTED_SHA256!" >&2
+              exit 1
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: release-android

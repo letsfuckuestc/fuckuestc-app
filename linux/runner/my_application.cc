@@ -15,6 +15,7 @@ struct _MyApplication {
   char** dart_entrypoint_arguments;
   GtkWindow* main_window;
   FlMethodChannel* native_share_channel;
+  FlMethodChannel* app_icon_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -93,6 +94,91 @@ static void native_share_method_call_cb(FlMethodChannel* /*channel*/,
   }
 }
 
+// Handles `com.fuckuestc.app/app_icon` calls on Linux: updates the live GTK
+// window / taskbar icon immediately AND writes user-level XDG hicolor icon
+// overrides (`$XDG_DATA_HOME/icons/hicolor/*/apps/fuckuestc-app.png`) so the
+// desktop application launcher reflects the chosen icon too.
+static void app_icon_method_call_cb(FlMethodChannel* /*channel*/,
+                                    FlMethodCall* method_call,
+                                    gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  const gchar* method = fl_method_call_get_name(method_call);
+  FlValue* args = fl_method_call_get_args(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (std::strcmp(method, "setWindowIcon") == 0) {
+    FlValue* bytes_val = nullptr;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      bytes_val = fl_value_lookup_string(args, "bytes");
+    }
+    if (bytes_val == nullptr ||
+        fl_value_get_type(bytes_val) != FL_VALUE_TYPE_UINT8_LIST) {
+      response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+          "INVALID_BYTES", "Icon PNG bytes are required", nullptr));
+    } else {
+      const uint8_t* data = fl_value_get_uint8_list(bytes_val);
+      size_t len = fl_value_get_length(bytes_val);
+      g_autoptr(GError) error = nullptr;
+      g_autoptr(GdkPixbufLoader) loader = gdk_pixbuf_loader_new();
+      if (!gdk_pixbuf_loader_write(loader, data, len, &error) ||
+          !gdk_pixbuf_loader_close(loader, &error)) {
+        response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+            "PIXBUF_DECODE_FAILED",
+            error != nullptr ? error->message : "Failed to decode icon PNG",
+            nullptr));
+      } else {
+        GdkPixbuf* pixbuf = gdk_pixbuf_loader_get_pixbuf(loader);
+        if (pixbuf == nullptr) {
+          response = FL_METHOD_RESPONSE(fl_method_error_response_new(
+              "PIXBUF_NULL", "Decoded icon pixbuf was null", nullptr));
+        } else {
+          if (self->main_window != nullptr) {
+            gtk_window_set_icon(self->main_window, pixbuf);
+          }
+          gtk_window_set_default_icon(pixbuf);
+
+          // Best-effort XDG user hicolor icon override (takes priority over
+          // /usr/share/icons/hicolor per freedesktop Icon Theme spec).
+          const gchar* data_dir = g_get_user_data_dir();
+          if (data_dir != nullptr && data_dir[0] != '\0') {
+            static const int kSizes[] = {48, 96, 192};
+            for (int sz : kSizes) {
+              g_autofree gchar* dir_path = g_strdup_printf(
+                  "%s/icons/hicolor/%dx%d/apps", data_dir, sz, sz);
+              if (g_mkdir_with_parents(dir_path, 0755) == 0) {
+                g_autofree gchar* file_path =
+                    g_build_filename(dir_path, "fuckuestc-app.png", nullptr);
+                g_autoptr(GdkPixbuf) scaled = gdk_pixbuf_scale_simple(
+                    pixbuf, sz, sz, GDK_INTERP_BILINEAR);
+                if (scaled != nullptr) {
+                  gdk_pixbuf_save(scaled, file_path, "png", nullptr, nullptr);
+                }
+              }
+            }
+            g_autofree gchar* hicolor_root =
+                g_build_filename(data_dir, "icons", "hicolor", nullptr);
+            g_autofree gchar* quoted = g_shell_quote(hicolor_root);
+            g_autofree gchar* cmd =
+                g_strdup_printf("gtk-update-icon-cache -f -t %s", quoted);
+            g_spawn_command_line_async(cmd, nullptr);
+          }
+
+          g_autoptr(FlValue) ok = fl_value_new_bool(TRUE);
+          response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+        }
+      }
+    }
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  g_autoptr(GError) respond_error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &respond_error)) {
+    g_warning("Failed to respond to app_icon call '%s': %s", method,
+              respond_error != nullptr ? respond_error->message : "unknown");
+  }
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -151,6 +237,12 @@ static void my_application_activate(GApplication* application) {
         messenger, "com.fuckuestc.app/native_share", FL_METHOD_CODEC(codec));
     fl_method_channel_set_method_call_handler(
         self->native_share_channel, native_share_method_call_cb, self, nullptr);
+
+    g_clear_object(&self->app_icon_channel);
+    self->app_icon_channel = fl_method_channel_new(
+        messenger, "com.fuckuestc.app/app_icon", FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(
+        self->app_icon_channel, app_icon_method_call_cb, self, nullptr);
   }
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
@@ -200,7 +292,12 @@ static void my_application_dispose(GObject* object) {
     fl_method_channel_set_method_call_handler(self->native_share_channel,
                                               nullptr, nullptr, nullptr);
   }
+  if (self->app_icon_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(self->app_icon_channel,
+                                              nullptr, nullptr, nullptr);
+  }
   g_clear_object(&self->native_share_channel);
+  g_clear_object(&self->app_icon_channel);
   self->main_window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

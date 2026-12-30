@@ -645,6 +645,13 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     await _store.write(next);
   }
 
+  Future<void> setEnableClientThreadReport(bool enabled) async {
+    _hasLocalUpdate = true;
+    final next = state.copyWith(enableClientThreadReport: enabled);
+    state = next;
+    await _store.write(next);
+  }
+
   Future<void> resetDefaults() async {
     _hasLocalUpdate = true;
     const next = ReadingPreferences();

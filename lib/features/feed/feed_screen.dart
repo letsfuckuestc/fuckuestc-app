@@ -363,9 +363,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   // P0-4 Web-parity viewport skip/impression tracking:
   // Only cards that become >=50% visible, dwell >=600ms, leave viewport,
   // and were NOT clicked/liked/bookmarked/not-interested are reported as skips.
-  final Set<int> _reportedImpressions = <int>{};
+  Set<int> _reportedImpressions = <int>{};
   final Set<int> _engagedThreadIds = <int>{};
   final Map<int, DateTime> _visibleCardSince = <int, DateTime>{};
+  int _forYouRefreshEpoch = 0;
   final Map<int, int> _visibleCardReplies = <int, int>{};
   final Map<int, Map<String, dynamic>> _pendingSkipPayloads =
       <int, Map<String, dynamic>>{};
@@ -561,10 +562,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         continue;
       }
       final elapsedMs = now.difference(started).inMilliseconds;
-      if (elapsedMs >= 600) {
+      if (elapsedMs >= 350) {
         _pendingSkipPayloads[tid] = <String, dynamic>{
           'tid': tid,
-          'weight': elapsedMs >= 2500 ? 1.0 : 0.6,
+          'weight': elapsedMs >= 1800 ? 1.0 : 0.7,
           'reply_count': rc,
         };
       }
@@ -613,10 +614,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
           continue;
         }
         final elapsedMs = now.difference(entry.value).inMilliseconds;
-        if (elapsedMs >= 600) {
+        if (elapsedMs >= 350) {
           _pendingSkipPayloads[tid] = <String, dynamic>{
             'tid': tid,
-            'weight': elapsedMs >= 2500 ? 1.0 : 0.6,
+            'weight': elapsedMs >= 1800 ? 1.0 : 0.7,
             'reply_count': rc,
           };
         }
@@ -639,9 +640,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
     final batch = batchEntries.map((e) => e.value).toList(growable: false);
     final tids = batchEntries.map((e) => e.key).toList(growable: false);
+    final generationReported = _reportedImpressions;
     unawaited(
       activeClient.sendFeedImpressions(batch).then((_) {
-        _reportedImpressions.addAll(tids);
+        generationReported.addAll(tids);
       }).catchError((_) {
         // Keep unreported on transient failure so valid skips are not lost.
       }),
@@ -670,6 +672,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   }
 
   Future<void> _refreshWithAvatarProbe() async {
+    _collectAndFlushSkips(forceLeaveAll: true);
+    if (widget.kind == _FeedTabKind.forYou) {
+      _forYouRefreshEpoch++;
+    }
     if (ref.read(xNetworkImagesEnabledProvider) && _items.isNotEmpty) {
       final visibleUids = _items
           .take(20)
@@ -743,6 +749,10 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             showRead: f.showRead ? true : null,
             relaxSkips: f.relaxSkips ? true : null,
             stage: f.stage != 'auto' ? f.stage : null,
+            refreshEpoch:
+                (page == 1 && _forYouRefreshEpoch > 0)
+                    ? _forYouRefreshEpoch
+                    : null,
           ),
         _FeedTabKind.following => await client.fetchFollowingFeed(
             page: page,
@@ -777,9 +787,11 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
       if (!mounted || _loadSeq != reqSeq) return;
       if (!append) {
+        _collectAndFlushSkips(forceLeaveAll: true);
         ref.read(mobileChromeCollapseProvider).value = 0.0;
         _visibleCardSince.clear();
         _visibleCardReplies.clear();
+        _reportedImpressions = <int>{};
       }
       final startIdx = append ? _items.length : 0;
       final merged = append

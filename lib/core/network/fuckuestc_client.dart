@@ -381,6 +381,7 @@ class FuckUestcClient {
     bool? relaxSkips,
     String? stage,
     String? window,
+    int? refreshEpoch,
   }) async {
     final cleanStage =
         stage != null && _validFeedStages.contains(stage.trim().toLowerCase())
@@ -399,6 +400,8 @@ class FuckUestcClient {
         if (relaxSkips == true) 'relax_skips': 1,
         'stage': cleanStage,
         'window': window,
+        if (refreshEpoch != null && refreshEpoch > 0)
+          'refresh_epoch': refreshEpoch,
       }),
     );
     return FeedPageResponse.fromJson(json);
@@ -980,6 +983,28 @@ class FuckUestcClient {
         'items': items.take(50).toList(growable: false),
       },
     );
+  }
+
+  /// `POST /api/bbs/thread-report` — uploads a sanitized live thread page
+  /// fetched via the user's own IP so trusted users keep the archive fresh.
+  /// Never carries Qingshuihepan cookies or Authorization headers.
+  Future<bool> reportLiveThreadPage({
+    required int threadId,
+    required int page,
+    Map<String, dynamic>? thread,
+    required List<Map<String, dynamic>> posts,
+  }) async {
+    if (threadId <= 0 || page <= 0 || posts.isEmpty) return false;
+    final resp = await postJsonMap(
+      '/api/bbs/thread-report',
+      body: <String, dynamic>{
+        'thread_id': threadId,
+        'page': page,
+        if (thread != null && thread.isNotEmpty) 'thread': thread,
+        'posts': posts.take(40).toList(growable: false),
+      },
+    );
+    return jsonBool(resp['accepted']);
   }
 
   /// `GET /api/bbs/likes`

@@ -895,8 +895,275 @@ void main() {
           router.routerDelegate.currentConfiguration.last.matchedLocation,
           '/',
         );
+
+        // Let the toast from Back #4 auto-dismiss cleanly before verifying
+        // rapid double back-swipe from /thread/:tid produces zero exit toast.
+        await tester.pump(const Duration(seconds: 4));
+        await tester.pumpAndSettle();
+        expect(find.text('再滑一次退出清水河畔'), findsNothing);
+
+        // Regression test: rapid double back-swipe while leaving /thread/:tid
+        // MUST land cleanly on '/' without exiting or even firing exit toast!
+        unawaited(router.push('/thread/2484012'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ThreadScreen), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(ThreadScreen), findsNothing);
+        expect(
+          router.routerDelegate.currentConfiguration.last.matchedLocation,
+          '/',
+        );
+        expect(find.text('再滑一次退出清水河畔'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Thread reply vertical connector draws strictly between A -> B(replies to A) and never from B to unrelated C',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final mockDio = Dio(BaseOptions(validateStatus: (_) => true));
+        mockDio.httpClientAdapter = _ConnectorTestMockAdapter();
+        final memVault = SecureVault(backing: MemoryKeyValueVault());
+        await memVault.writeOAuthTokens(
+          OAuthTokens(
+            accessToken: 'conn_tok',
+            refreshToken: 'conn_ref',
+            scope: 'read write',
+            expiresAt: DateTime.now().toUtc().add(const Duration(hours: 1)),
+            clientId: 'fuckuestc-app',
+            updatedAt: DateTime.now().toUtc(),
+          ),
+        );
+        final mockOAuth = OAuthService(
+          config: const AppConfig(),
+          vault: memVault,
+          dio: mockDio,
+        );
+
+        final container = ProviderContainer(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(memVault),
+            oauthServiceProvider.overrideWithValue(mockOAuth),
+            readingPreferencesStoreProvider.overrideWithValue(
+              MemoryReadingPreferencesStore(),
+            ),
+            xNetworkImagesEnabledProvider.overrideWithValue(false),
+            fuckUestcClientProvider.overrideWithValue(
+              FuckUestcClient(
+                config: const AppConfig(),
+                oauthService: mockOAuth,
+                dio: mockDio,
+              ),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+
+        final router = buildAppRouter(initialLocation: '/thread/77777');
+        addTearDown(router.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: FuckUestcApp(routerOverride: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Scroll down to ensure #8, #9, #10 are all built inside viewport.
+        final scrollable = find.byType(Scrollable).first;
+        await tester.drag(scrollable, const Offset(0, -180));
+        await tester.pumpAndSettle();
+
+        // Floor #8 (pid=800): standalone A replied to by #9 -> bottom line ONLY!
+        expect(find.byKey(const Key('x_thread_connector_top_800')), findsNothing);
+        expect(find.byKey(const Key('x_thread_connector_800')), findsOneWidget);
+
+        // Floor #9 (pid=900): B replying to #8, followed by unrelated #10 ->
+        // top line ONLY, NO stray bottom line toward #10!
+        expect(
+          find.byKey(const Key('x_thread_connector_top_900')),
+          findsOneWidget,
+        );
+        expect(find.byKey(const Key('x_thread_connector_900')), findsNothing);
+
+        // Floor #10 (pid=1000): unrelated C -> NO top or bottom line!
+        expect(
+          find.byKey(const Key('x_thread_connector_top_1000')),
+          findsNothing,
+        );
+        expect(find.byKey(const Key('x_thread_connector_1000')), findsNothing);
+
+        container.read(reactionSyncWorkerProvider).stop();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'Settings account tab exposes default-ON client thread report toggle and persists changes',
+      (tester) async {
+        tester.view.physicalSize = const Size(420, 860);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final prefsStore = MemoryReadingPreferencesStore();
+        final container = ProviderContainer(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            readingPreferencesStoreProvider.overrideWithValue(prefsStore),
+            xNetworkImagesEnabledProvider.overrideWithValue(false),
+          ],
+        );
+        addTearDown(container.dispose);
+        container.read(authSessionProvider.notifier).enterDemoMode();
+
+        final router = buildAppRouter(initialLocation: '/settings');
+        addTearDown(router.dispose);
+
+        await tester.pumpWidget(
+          UncontrolledProviderScope(
+            container: container,
+            child: FuckUestcApp(routerOverride: router),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        // Switch to Tab 1 ('账号与河畔').
+        await tester.tap(find.text('账号与河畔'));
+        await tester.pumpAndSettle();
+
+        final switchFinder = find.byKey(
+          const Key('x_client_thread_report_switch'),
+        );
+        expect(switchFinder, findsOneWidget);
+        expect(
+          container.read(readingPreferencesProvider).enableClientThreadReport,
+          isTrue,
+        );
+
+        await tester.tap(switchFinder);
+        await tester.pumpAndSettle();
+
+        expect(
+          container.read(readingPreferencesProvider).enableClientThreadReport,
+          isFalse,
+        );
+        expect((await prefsStore.read()).enableClientThreadReport, isFalse);
+
+        container.read(reactionSyncWorkerProvider).stop();
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 3));
         expect(tester.takeException(), isNull);
       },
     );
   });
+}
+
+class _ConnectorTestMockAdapter implements HttpClientAdapter {
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<List<int>>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    final path = options.path;
+    final Map<String, dynamic> body;
+    if (path.contains('/api/app/bootstrap')) {
+      body = <String, dynamic>{
+        'ok': true,
+        'user': <String, dynamic>{'id': 1, 'username': 'Tester'},
+        'client_report_enabled': true,
+        'is_trusted_reporter': true,
+      };
+    } else if (path.contains('/api/threads/77777')) {
+      body = <String, dynamic>{
+        'ok': true,
+        'thread': <String, dynamic>{
+          'thread_id': 77777,
+          'forum_id': 25,
+          'forum_name': '水手之家',
+          'subject': '回复竖线测试主题',
+          'author': '楼主A',
+          'author_id': 10,
+          'created_at': 1798500000,
+          'latest_post_at': 1798600000,
+          'reply_count': 3,
+        },
+        'page': 1,
+        'per_page': 20,
+        'total_pages': 1,
+        'total_posts': 4,
+        'posts': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'source_post_id': '100',
+            'sequence_no': 1,
+            'author': '楼主A',
+            'author_id': 10,
+            'posted_at': 1798500000,
+            'content': '首楼内容',
+            'is_op': true,
+          },
+          <String, dynamic>{
+            'source_post_id': '800',
+            'sequence_no': 8,
+            'author': '阿波罗尼斯球',
+            'author_id': 80,
+            'posted_at': 1798510000,
+            'content': '是在硕丰6旁边的博士组团门口争论的吗？',
+          },
+          <String, dynamic>{
+            'source_post_id': '900',
+            'sequence_no': 9,
+            'author': '楼主A',
+            'author_id': 10,
+            'posted_at': 1798520000,
+            'content': '是的',
+            'reply_to': <String, dynamic>{
+              'pid': '800',
+              'floor': 8,
+              'author': '阿波罗尼斯球',
+              'snippet': '是在硕丰6旁边的博士组团门口争论的吗？',
+            },
+          },
+          <String, dynamic>{
+            'source_post_id': '1000',
+            'sequence_no': 10,
+            'author': '剑御玫瑰',
+            'author_id': 100,
+            'posted_at': 1798530000,
+            'content': '我单独发一条无关回复',
+          },
+        ],
+      };
+    } else {
+      body = <String, dynamic>{'ok': true};
+    }
+    return ResponseBody.fromString(
+      jsonEncode(body),
+      200,
+      headers: <String, List<String>>{
+        Headers.contentTypeHeader: <String>[Headers.jsonContentType],
+      },
+    );
+  }
+
+  @override
+  void close({bool force = false}) {}
 }

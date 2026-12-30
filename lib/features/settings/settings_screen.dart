@@ -218,6 +218,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     }
   }
 
+  static String _clientReportSubtitle({
+    required bool localEnabled,
+    required bool serverEnabled,
+    required bool isTrusted,
+    required bool isAuthenticated,
+  }) {
+    if (!localEnabled) {
+      return '已关闭 · 仅本地展示本机 IP 直连结果，不向归档服务器上报';
+    }
+    if (!isAuthenticated) {
+      return '已开启 · 登录归档账号并开启河畔直连后，可信用户访问帖子会自动更新归档';
+    }
+    if (!serverEnabled) {
+      return '已开启 · 服务端总开关当前已关闭，暂不上报';
+    }
+    if (!isTrusted) {
+      return '服务端已开启 · 当前账号暂未加入可信上报白名单';
+    }
+    return '已开启（可信用户）· 本机 IP 获取帖子详情后自动同步更新归档与赞踩';
+  }
+
   Future<void> _saveProxyConfig(DualProxyConfig current) async {
     final nextC1 = current.fuckuestc.copyWith(
       customUrl: _c1ProxyUrlController.text.trim(),
@@ -246,6 +267,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final palette = context.xPalette;
     final config = ref.watch(appConfigProvider);
     final session = ref.watch(authSessionProvider);
+    final readingPrefs = ref.watch(readingPreferencesProvider);
     final proxy = ref.watch(dualProxyConfigProvider);
     final updateState = ref.watch(appUpdateProvider);
     final forumsAsync = ref.watch(forumsDirectoryProvider);
@@ -423,6 +445,47 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                               onPressed: () => context.push('/hepan-connect'),
                               child: const Text('管理'),
                             ),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          SwitchListTile.adaptive(
+                            key: const Key('x_client_thread_report_switch'),
+                            secondary: Icon(
+                              Icons.cloud_upload_outlined,
+                              color: readingPrefs.enableClientThreadReport &&
+                                      (session.bootstrap?.clientReportEnabled ??
+                                          true) &&
+                                      (session.bootstrap?.isTrustedReporter ??
+                                          false)
+                                  ? palette.accent
+                                  : palette.inkSecondary,
+                            ),
+                            title: const Text('自动上报直连帖子数据'),
+                            subtitle: Text(
+                              _clientReportSubtitle(
+                                localEnabled:
+                                    readingPrefs.enableClientThreadReport,
+                                serverEnabled:
+                                    session.bootstrap?.clientReportEnabled ??
+                                        true,
+                                isTrusted:
+                                    session.bootstrap?.isTrustedReporter ??
+                                        false,
+                                isAuthenticated: session.isAuthenticated &&
+                                    !session.isDemoMode,
+                              ),
+                            ),
+                            value: readingPrefs.enableClientThreadReport,
+                            onChanged: (value) async {
+                              await ref
+                                  .read(readingPreferencesProvider.notifier)
+                                  .setEnableClientThreadReport(value);
+                              if (!context.mounted) return;
+                              ref.read(xToastProvider.notifier).show(
+                                    value
+                                        ? '已开启直连帖子数据自动上报'
+                                        : '已关闭直连帖子数据自动上报',
+                                  );
+                            },
                           ),
                         ],
                       ),

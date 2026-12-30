@@ -166,6 +166,8 @@ class AppBootstrap {
     this.followingCount = 0,
     this.bookmarkCount = 0,
     this.replyEnabled = true,
+    this.clientReportEnabled = true,
+    this.isTrustedReporter = false,
   });
 
   final AppUser user;
@@ -174,6 +176,8 @@ class AppBootstrap {
   final int followingCount;
   final int bookmarkCount;
   final bool replyEnabled;
+  final bool clientReportEnabled;
+  final bool isTrustedReporter;
 
   factory AppBootstrap.fromJson(Map<String, dynamic> json) {
     final userMap = jsonMap(json['user']) ?? const <String, dynamic>{};
@@ -187,6 +191,11 @@ class AppBootstrap {
       followingCount: jsonIntOr(json['following_count'], 0),
       bookmarkCount: jsonIntOr(json['bookmark_count'], 0),
       replyEnabled: jsonBool(json['reply_enabled'], fallback: true),
+      clientReportEnabled:
+          jsonBool(json['client_report_enabled'], fallback: true),
+      isTrustedReporter: jsonBool(
+        json['is_trusted_reporter'] ?? userMap['is_trusted_reporter'],
+      ),
     );
   }
 
@@ -197,6 +206,8 @@ class AppBootstrap {
         'following_count': followingCount,
         'bookmark_count': bookmarkCount,
         'reply_enabled': replyEnabled,
+        'client_report_enabled': clientReportEnabled,
+        'is_trusted_reporter': isTrustedReporter,
       };
 
   AppBootstrap copyWith({
@@ -207,6 +218,8 @@ class AppBootstrap {
     int? followingCount,
     int? bookmarkCount,
     bool? replyEnabled,
+    bool? clientReportEnabled,
+    bool? isTrustedReporter,
   }) {
     return AppBootstrap(
       user: user ?? this.user,
@@ -215,6 +228,8 @@ class AppBootstrap {
       followingCount: followingCount ?? this.followingCount,
       bookmarkCount: bookmarkCount ?? this.bookmarkCount,
       replyEnabled: replyEnabled ?? this.replyEnabled,
+      clientReportEnabled: clientReportEnabled ?? this.clientReportEnabled,
+      isTrustedReporter: isTrustedReporter ?? this.isTrustedReporter,
     );
   }
 
@@ -227,7 +242,9 @@ class AppBootstrap {
             other.likedCount == likedCount &&
             other.followingCount == followingCount &&
             other.bookmarkCount == bookmarkCount &&
-            other.replyEnabled == replyEnabled);
+            other.replyEnabled == replyEnabled &&
+            other.clientReportEnabled == clientReportEnabled &&
+            other.isTrustedReporter == isTrustedReporter);
   }
 
   @override
@@ -238,6 +255,8 @@ class AppBootstrap {
         followingCount,
         bookmarkCount,
         replyEnabled,
+        clientReportEnabled,
+        isTrustedReporter,
       );
 }
 
@@ -1839,6 +1858,7 @@ class ReadingPreferences {
     this.postsPerPage = 20,
     this.siteIconStyle = 'google',
     this.showRecommendationReason = false,
+    this.enableClientThreadReport = true,
   });
 
   static const List<double> fontScaleChoices = <double>[
@@ -1855,6 +1875,7 @@ class ReadingPreferences {
   final int postsPerPage;
   final String siteIconStyle;
   final bool showRecommendationReason;
+  final bool enableClientThreadReport;
 
   factory ReadingPreferences.fromJson(Map<String, dynamic> json) {
     final scale = (jsonDouble(json['font_scale']) ?? 1.0).clamp(0.85, 1.35);
@@ -1870,6 +1891,10 @@ class ReadingPreferences {
       siteIconStyle: rawIcon.isEmpty ? 'google' : rawIcon,
       showRecommendationReason:
           jsonBool(json['show_recommendation_reason']),
+      enableClientThreadReport: jsonBool(
+        json['enable_client_thread_report'],
+        fallback: true,
+      ),
     );
   }
 
@@ -1879,6 +1904,7 @@ class ReadingPreferences {
         'posts_per_page': postsPerPage,
         'site_icon_style': siteIconStyle,
         'show_recommendation_reason': showRecommendationReason,
+        'enable_client_thread_report': enableClientThreadReport,
       };
 
   ReadingPreferences copyWith({
@@ -1887,6 +1913,7 @@ class ReadingPreferences {
     int? postsPerPage,
     String? siteIconStyle,
     bool? showRecommendationReason,
+    bool? enableClientThreadReport,
   }) {
     return ReadingPreferences(
       fontScale: (fontScale ?? this.fontScale).clamp(0.85, 1.35),
@@ -1895,6 +1922,8 @@ class ReadingPreferences {
       siteIconStyle: siteIconStyle ?? this.siteIconStyle,
       showRecommendationReason:
           showRecommendationReason ?? this.showRecommendationReason,
+      enableClientThreadReport:
+          enableClientThreadReport ?? this.enableClientThreadReport,
     );
   }
 
@@ -1906,7 +1935,8 @@ class ReadingPreferences {
           other.cardDensity == cardDensity &&
           other.postsPerPage == postsPerPage &&
           other.siteIconStyle == siteIconStyle &&
-          other.showRecommendationReason == showRecommendationReason);
+          other.showRecommendationReason == showRecommendationReason &&
+          other.enableClientThreadReport == enableClientThreadReport);
 
   @override
   int get hashCode => Object.hash(
@@ -1915,5 +1945,6 @@ class ReadingPreferences {
         postsPerPage,
         siteIconStyle,
         showRecommendationReason,
+        enableClientThreadReport,
       );
 }

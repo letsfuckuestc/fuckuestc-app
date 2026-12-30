@@ -727,6 +727,58 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
     }
   }
 
+  static final Map<String, DateTime> _lastReportedPageAt = <String, DateTime>{};
+
+  static bool _isDirectReplyTo(PostItem reply, PostItem target) {
+    final r = reply.replyTo;
+    if (r == null) return false;
+    if (r.pid.isNotEmpty) {
+      return r.pid == target.sourcePostId;
+    }
+    return r.floor != null &&
+        target.sequenceNo > 0 &&
+        r.floor == target.sequenceNo;
+  }
+
+  void _maybeReportLiveThreadPage(LiveThreadPageSnapshot snapshot) {
+    if (snapshot.fromCache || snapshot.rawPosts.isEmpty) return;
+    final readingPrefs = ref.read(readingPreferencesProvider);
+    if (!readingPrefs.enableClientThreadReport) return;
+    final session = ref.read(authSessionProvider);
+    if (!session.isAuthenticated || session.isDemoMode) return;
+    final boot = session.bootstrap;
+    if (boot != null && (!boot.clientReportEnabled || !boot.isTrustedReporter)) {
+      return;
+    }
+    // Wait until bootstrap confirms trusted reporter status so non-trusted
+    // accounts do not waste bandwidth uploading rejected payloads.
+    if (boot == null) return;
+
+    final key = '${snapshot.threadId}:${snapshot.page}';
+    final now = DateTime.now();
+    final prev = _lastReportedPageAt[key];
+    if (prev != null && now.difference(prev) < const Duration(seconds: 30)) {
+      return;
+    }
+    _lastReportedPageAt[key] = now;
+    if (_lastReportedPageAt.length > 256) {
+      final oldestKey = _lastReportedPageAt.keys.first;
+      _lastReportedPageAt.remove(oldestKey);
+    }
+
+    final client = ref.read(fuckUestcClientProvider);
+    unawaited(
+      client
+          .reportLiveThreadPage(
+            threadId: snapshot.threadId,
+            page: snapshot.page,
+            thread: snapshot.rawThread,
+            posts: snapshot.rawPosts,
+          )
+          .catchError((_) => false),
+    );
+  }
+
   Future<void> _overlayLiveHepanPage({required bool forceRefresh}) async {
     final detail = _detail;
     if (detail == null) return;
@@ -799,6 +851,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         _hasLiveOverlay = true;
         _liveRefreshing = false;
       });
+      _maybeReportLiveThreadPage(snapshot);
       if (forceRefresh) {
         ref.read(xToastProvider.notifier).show(
               '已直连河畔刷新实时数据',
@@ -1849,14 +1902,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                                       final next = index + 1 < replyPosts.length
                                           ? replyPosts[index + 1]
                                           : null;
-                                      final hasTopConnector =
-                                          post.replyTo != null &&
-                                              prev != null &&
-                                              post.replyTo!.pid ==
-                                                  prev.sourcePostId;
+                                      final hasTopConnector = prev != null &&
+                                          _isDirectReplyTo(post, prev);
                                       final hasBottomConnector = next != null &&
-                                          next.replyTo?.pid ==
-                                              post.sourcePostId;
+                                          _isDirectReplyTo(next, post);
 
                                       return KeyedSubtree(
                                         key: _keyForFloor(post.sourcePostId),
@@ -2852,8 +2901,6 @@ class _ReplyPostTile extends ConsumerWidget {
     final timeStr = formatRelativeTime(post.postedAt);
     final isAnon = post.isAnonymous ||
         isAnonymousAuthor(name: post.author, authorId: post.authorId);
-    final showThreadConnector =
-        hasTopConnector || hasBottomConnector || post.replyTo != null;
     final sharePayload = XSharePayload(
       threadId: thread.threadId,
       subject: thread.subject,
@@ -2922,16 +2969,14 @@ class _ReplyPostTile extends ConsumerWidget {
                         ? () => context.push('/author/${post.authorId}')
                         : null,
                   ),
-                  if (showThreadConnector)
+                  if (hasBottomConnector)
                     Expanded(
                       child: Container(
                         key: Key('x_thread_connector_${post.sourcePostId}'),
                         width: 2,
                         margin: const EdgeInsets.only(top: 4),
                         decoration: BoxDecoration(
-                          color: hasBottomConnector
-                              ? palette.threadLine
-                              : palette.threadLine.withValues(alpha: 0.55),
+                          color: palette.threadLine,
                           borderRadius: BorderRadius.circular(1),
                         ),
                       ),

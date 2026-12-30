@@ -52,8 +52,10 @@ bool isOAuthCallbackLocation(Uri uri) {
 }
 
 /// Route transition tailored per platform:
-/// - Android / iOS: native [CupertinoPage] enabling interactive edge
-///   right-swipe back gesture (`CupertinoPageTransitionsBuilder`).
+/// - iOS: native [CupertinoPage] enabling interactive edge right-swipe back.
+/// - Android: native [MaterialPage] so Android OS system edge-back is the sole
+///   back trigger (avoids racing Cupertino's left-edge swipe recognizer with
+///   Android system back, which caused intermittent double-pop app exits).
 /// - Desktop: crisp `200ms kEaseOut` subtle center-column horizontal glide
 ///   (`Offset(0.04, 0) -> zero`) + fade so the persistent outer shell never
 ///   jumps; degrades to fade-only under reduced motion.
@@ -61,8 +63,14 @@ Page<void> _xRoutePage({
   required GoRouterState state,
   required Widget child,
 }) {
-  if (!kIsWeb && (Platform.isAndroid || Platform.isIOS)) {
+  if (!kIsWeb && Platform.isIOS) {
     return CupertinoPage<void>(
+      key: state.pageKey,
+      child: child,
+    );
+  }
+  if (!kIsWeb && Platform.isAndroid) {
+    return MaterialPage<void>(
       key: state.pageKey,
       child: child,
     );

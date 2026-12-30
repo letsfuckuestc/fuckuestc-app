@@ -708,5 +708,198 @@ key=fuk_abcdef123456&code_verifier=VERIFIER999&token=newbbs_secret_tok
       expect(third.counts['41912102']?.support, 12);
       expect(networkHits, 2);
     });
+
+    test(
+        'fetchLiveThreadPage extracts anonymized rawThread/rawPosts and FuckUestcClient reports cleanly',
+        () async {
+      final vault = await vaultWithSession();
+      final dio = Dio(BaseOptions(validateStatus: (_) => true));
+      dio.httpClientAdapter = _MockAdapter((options) async {
+        return _jsonResponse(<String, dynamic>{
+          'code': 0,
+          'data': <String, dynamic>{
+            'thread': <String, dynamic>{
+              'thread_id': 2484012,
+              'forum_id': 25,
+              'subject': '测试实时上报主题',
+              'author': 'OPAuthor',
+              'author_id': 1001,
+              'replies': 10,
+              'views': 500,
+              'dateline': 1798500000,
+              'last_post': 1798600000,
+            },
+            'forum': <String, dynamic>{
+              'forum_id': 25,
+              'name': '水手之家',
+            },
+            'rows': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'post_id': 41912102,
+                'position': 2,
+                'author': 'NormalUser',
+                'author_id': 2002,
+                'dateline': 1798550000,
+                'message': '实名回复内容',
+                'support': 9,
+                'oppose': 1,
+              },
+              <String, dynamic>{
+                'post_id': 41912103,
+                'position': 3,
+                'author': 'LeakedSelfName',
+                'author_id': 309110,
+                'is_anonymous': 1,
+                'dateline': 1798560000,
+                'message': '匿名回复内容',
+                'support': 4,
+                'oppose': 0,
+              },
+            ],
+          },
+        });
+      });
+
+      final direct = HepanDirectClient(
+        config: const AppConfig(),
+        vault: vault,
+        dio: dio,
+      );
+      final snap = await direct.fetchLiveThreadPage(threadId: 2484012);
+      expect(snap.rawThread, isNotNull);
+      expect(snap.rawThread!['forum_id'], 25);
+      expect(snap.rawThread!['subject'], '测试实时上报主题');
+      expect(snap.rawPosts.length, 2);
+      expect(snap.rawPosts[0]['author'], 'NormalUser');
+      expect(snap.rawPosts[0]['support'], 9);
+      // Anonymous row MUST have real author/uid stripped in report payload too!
+      expect(snap.rawPosts[1]['is_anonymous'], 1);
+      expect(snap.rawPosts[1]['author'], '匿名');
+      expect(snap.rawPosts[1]['author_id'], 0);
+      expect(snap.rawPosts[1].toString(), isNot(contains('LeakedSelfName')));
+
+      // Verify FuckUestcClient sends POST /api/bbs/thread-report & refresh_epoch
+      Map<String, dynamic>? sentReportBody;
+      Map<String, dynamic>? sentForYouQuery;
+      final c1Dio = Dio(BaseOptions(validateStatus: (_) => true));
+      c1Dio.httpClientAdapter = _MockAdapter((options) async {
+        expect(options.headers['Cookie'], isNull);
+        if (options.path == '/api/bbs/thread-report') {
+          sentReportBody = Map<String, dynamic>.from(options.data as Map);
+          return _jsonResponse(<String, dynamic>{
+            'ok': true,
+            'accepted': true,
+            'posts_accepted': 2,
+          });
+        }
+        if (options.path == '/api/feed/for-you') {
+          sentForYouQuery = Map<String, dynamic>.from(options.queryParameters);
+          return _jsonResponse(<String, dynamic>{
+            'ok': true,
+            'page': 1,
+            'has_more': false,
+            'items': const <dynamic>[],
+          });
+        }
+        return _jsonResponse(<String, dynamic>{'ok': true});
+      });
+
+      final c1Vault = SecureVault(backing: MemoryKeyValueVault());
+      await c1Vault.writeOAuthTokens(
+        OAuthTokens(
+          accessToken: 'c1_tok',
+          refreshToken: 'c1_ref',
+          scope: 'read write',
+          expiresAt: DateTime.now().toUtc().add(const Duration(hours: 1)),
+          clientId: 'fuckuestc-app',
+          updatedAt: DateTime.now().toUtc(),
+        ),
+      );
+      final c1OAuth = OAuthService(
+        config: const AppConfig(),
+        vault: c1Vault,
+        dio: c1Dio,
+      );
+      final c1 = FuckUestcClient(
+        config: const AppConfig(),
+        oauthService: c1OAuth,
+        dio: c1Dio,
+      );
+      final accepted = await c1.reportLiveThreadPage(
+        threadId: snap.threadId,
+        page: snap.page,
+        thread: snap.rawThread,
+        posts: snap.rawPosts,
+      );
+      expect(accepted, isTrue);
+      expect(sentReportBody?['thread_id'], 2484012);
+      expect((sentReportBody?['posts'] as List).length, 2);
+
+      await c1.fetchForYouFeed(refreshEpoch: 3);
+      expect(sentForYouQuery?['refresh_epoch'], 3);
+
+      // Verify AppBootstrap & ReadingPreferences defaults and serialization
+      final boot = AppBootstrap.fromJson(<String, dynamic>{
+        'user': <String, dynamic>{'id': 1, 'username': 'Admin'},
+        'client_report_enabled': true,
+        'is_trusted_reporter': true,
+      });
+      expect(boot.clientReportEnabled, isTrue);
+      expect(boot.isTrustedReporter, isTrue);
+
+      const defaultPrefs = ReadingPreferences();
+      expect(defaultPrefs.enableClientThreadReport, isTrue);
+      final toggledPrefs = ReadingPreferences.fromJson(
+        defaultPrefs.copyWith(enableClientThreadReport: false).toJson(),
+      );
+      expect(toggledPrefs.enableClientThreadReport, isFalse);
+
+      // P1 cross-reconciliation: OP marked anonymous on first post MUST strip
+      // real OP identity from `rawThread` too, and vice versa.
+      final reconDio = Dio(BaseOptions(validateStatus: (_) => true));
+      reconDio.httpClientAdapter = _MockAdapter((options) async {
+        return _jsonResponse(<String, dynamic>{
+          'code': 0,
+          'data': <String, dynamic>{
+            'thread': <String, dynamic>{
+              'thread_id': 2484099,
+              'forum_id': 305,
+              'subject': '匿名主帖交叉清洗测试',
+              'author': 'RealOpShouldNotLeak',
+              'author_id': 309110,
+            },
+            'rows': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'post_id': 41999901,
+                'position': 1,
+                'is_first': 1,
+                'is_anonymous': 1,
+                'author': 'RealOpShouldNotLeak',
+                'author_id': 309110,
+                'message': '匿名首楼正文',
+              },
+            ],
+          },
+        });
+      });
+      final reconClient = HepanDirectClient(
+        config: const AppConfig(),
+        vault: vault,
+        dio: reconDio,
+      );
+      final reconSnap =
+          await reconClient.fetchLiveThreadPage(threadId: 2484099);
+      expect(reconSnap.rawThread?['is_anonymous'], 1);
+      expect(reconSnap.rawThread?['author'], '匿名');
+      expect(reconSnap.rawThread?['author_id'], 0);
+      expect(
+        reconSnap.rawThread.toString(),
+        isNot(contains('RealOpShouldNotLeak')),
+      );
+      expect(
+        reconSnap.rawPosts.first.toString(),
+        isNot(contains('RealOpShouldNotLeak')),
+      );
+    });
   });
 }

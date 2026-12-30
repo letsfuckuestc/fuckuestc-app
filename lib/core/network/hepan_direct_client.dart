@@ -61,6 +61,8 @@ class LiveThreadPageSnapshot {
     required this.fetchedAt,
     required this.counts,
     required this.posts,
+    this.rawThread,
+    this.rawPosts = const <Map<String, dynamic>>[],
     this.fromCache = false,
   });
 
@@ -69,6 +71,14 @@ class LiveThreadPageSnapshot {
   final DateTime fetchedAt;
   final Map<String, ReactionCounts> counts;
   final List<PostItem> posts;
+
+  /// Sanitized (anonymity-stripped) thread metadata suitable for trusted
+  /// client crowdsourced reporting to `POST /api/bbs/thread-report`.
+  final Map<String, dynamic>? rawThread;
+
+  /// Sanitized (anonymity-stripped) raw post rows suitable for trusted
+  /// client crowdsourced reporting to `POST /api/bbs/thread-report`.
+  final List<Map<String, dynamic>> rawPosts;
   final bool fromCache;
 
   LiveThreadPageSnapshot asCacheHit() => LiveThreadPageSnapshot(
@@ -77,6 +87,8 @@ class LiveThreadPageSnapshot {
         fetchedAt: fetchedAt,
         counts: counts,
         posts: posts,
+        rawThread: rawThread,
+        rawPosts: rawPosts,
         fromCache: true,
       );
 }
@@ -365,6 +377,8 @@ class HepanDirectClient {
     }
 
     final data = jsonMap(payload['data']) ?? payload;
+    final rawThreadSource = jsonMap(data['thread']);
+    final rawForumSource = jsonMap(data['forum']);
     final rawRows = jsonList(
       data['rows'] ??
           data['posts'] ??
@@ -373,8 +387,102 @@ class HepanDirectClient {
           data['postlist'] ??
           data['post_data'],
     );
+
+    bool isRowAnon(Map<String, dynamic> map) =>
+        jsonBool(map['is_anonymous']) ||
+        jsonBool(map['anonymous']) ||
+        jsonIntOr(map['is_anonymous'], 0) == 1 ||
+        jsonIntOr(map['anonymous'], 0) == 1;
+
+    // P1 security reconciliation: upstream `/_/post/list` may flag anonymity on
+    // only `data.thread` OR only the first post (`position == 1` / `is_first`).
+    // Unify both before serializing either UI PostItem or crowdsourced report.
+    var opIsAnonymous =
+        rawThreadSource != null && isRowAnon(rawThreadSource);
+    if (!opIsAnonymous) {
+      for (final raw in rawRows) {
+        final outer = jsonMap(raw);
+        if (outer == null) continue;
+        final row = jsonMap(outer['post']) ?? outer;
+        final pos = jsonInt(
+          row['position'] ?? row['sequence_no'] ?? row['floor'] ?? row['number'],
+        );
+        final isFirst = jsonBool(row['is_first']) || pos == 1;
+        if (isFirst && isRowAnon(row)) {
+          opIsAnonymous = true;
+          break;
+        }
+      }
+    }
+
+    Map<String, dynamic>? reportThread;
+    if (rawThreadSource != null) {
+      final fid = jsonInt(
+        rawThreadSource['forum_id'] ??
+            rawThreadSource['fid'] ??
+            rawForumSource?['forum_id'] ??
+            rawForumSource?['fid'],
+      );
+      final subject = jsonString(
+        rawThreadSource['subject'] ?? rawThreadSource['title'],
+      )?.trim();
+      final forumName = jsonString(
+        rawThreadSource['forum_name'] ?? rawForumSource?['name'],
+      )?.trim();
+      final dateline = jsonInt(
+        rawThreadSource['dateline'] ?? rawThreadSource['created_at'],
+      );
+      final lastPost = jsonInt(
+        rawThreadSource['last_post'] ??
+            rawThreadSource['lastpost_time'] ??
+            rawThreadSource['lastpost'],
+      );
+      final replies = jsonInt(
+        rawThreadSource['replies'] ??
+            rawThreadSource['replies_count'] ??
+            rawThreadSource['reply_count'],
+      );
+      final views = jsonInt(rawThreadSource['views']);
+      final maxPos = jsonInt(rawThreadSource['max_position']);
+      final typeId = jsonInt(rawThreadSource['type_id']);
+      reportThread = Map<String, dynamic>.unmodifiable(<String, dynamic>{
+        'thread_id': threadId,
+        if (fid != null && fid > 0) 'forum_id': fid,
+        if (typeId != null && typeId >= 0) 'type_id': typeId,
+        if (subject != null && subject.isNotEmpty) 'subject': subject,
+        if (forumName != null && forumName.isNotEmpty) 'forum_name': forumName,
+        if (dateline != null && dateline > 0) 'dateline': dateline,
+        if (lastPost != null && lastPost > 0) 'last_post': lastPost,
+        if (replies != null && replies >= 0) 'replies': replies,
+        if (views != null && views >= 0) 'views': views,
+        if (maxPos != null && maxPos > 0) 'max_position': maxPos,
+        if (opIsAnonymous) ...<String, dynamic>{
+          'is_anonymous': 1,
+          'author': '匿名',
+          'author_id': 0,
+        } else ...<String, dynamic>{
+          if (jsonString(rawThreadSource['author'] ?? rawThreadSource['username'])
+                  ?.trim()
+                  .isNotEmpty ==
+              true)
+            'author': jsonString(
+              rawThreadSource['author'] ?? rawThreadSource['username'],
+            )!
+                .trim(),
+          if (jsonInt(rawThreadSource['author_id'] ??
+                  rawThreadSource['authorid'] ??
+                  rawThreadSource['uid']) !=
+              null)
+            'author_id': jsonInt(rawThreadSource['author_id'] ??
+                rawThreadSource['authorid'] ??
+                rawThreadSource['uid']),
+        },
+      });
+    }
+
     final counts = <String, ReactionCounts>{};
     final posts = <PostItem>[];
+    final reportPosts = <Map<String, dynamic>>[];
 
     for (final raw in rawRows) {
       final outer = jsonMap(raw);
@@ -391,14 +499,16 @@ class HepanDirectClient {
         oppose: opp < 0 ? 0 : opp,
       );
 
-      // P0-1 security sanitization: Qingshuihepan `/_/post/list` returns the
-      // logged-in user's own real `author` & `author_id` alongside
-      // `is_anonymous: 1` / `anonymous: 1`. Strip all identity fields before
-      // constructing [PostItem] so real names never leak in UI or screenshots.
-      final isAnon = jsonBool(row['is_anonymous']) ||
-          jsonBool(row['anonymous']) ||
-          jsonIntOr(row['anonymous'], 0) == 1 ||
-          jsonIntOr(row['is_anonymous'], 0) == 1;
+      final posInt = jsonInt(
+        row['position'] ?? row['sequence_no'] ?? row['floor'] ?? row['number'],
+      );
+      final isFirstPost = jsonBool(row['is_first']) || posInt == 1;
+
+      // P0-1 / P1 security sanitization: Qingshuihepan `/_/post/list` returns
+      // the logged-in user's own real `author` & `author_id` alongside
+      // `is_anonymous: 1` / `anonymous: 1` (and may flag only thread or only OP).
+      // Strip all identity fields before constructing [PostItem] or report payload.
+      final isAnon = isRowAnon(row) || (isFirstPost && opIsAnonymous);
       final sanitizedRow = <String, dynamic>{
         ...row,
         'source_post_id': pidStr,
@@ -419,6 +529,46 @@ class HepanDirectClient {
         sanitizedRow.remove('editor_id');
       }
       posts.add(PostItem.fromJson(sanitizedRow));
+
+      final pidInt = int.tryParse(pidStr);
+      if (pidInt != null && pidInt > 0 && posInt != null && posInt > 0) {
+        final rawMsg = jsonString(
+          row['message'] ?? row['content'] ?? row['text'],
+        );
+        final rawDateline = jsonInt(
+          row['dateline'] ?? row['posted_at'] ?? row['timestamp'],
+        );
+        final rawAuthor =
+            jsonString(row['author'] ?? row['username'] ?? row['author_name'])
+                ?.trim();
+        final rawAuthorId =
+            jsonInt(row['author_id'] ?? row['authorid'] ?? row['uid']);
+        final hasSupportField =
+            row.containsKey('support') || row.containsKey('support_count');
+        final hasOpposeField =
+            row.containsKey('oppose') || row.containsKey('oppose_count');
+        reportPosts.add(
+          Map<String, dynamic>.unmodifiable(<String, dynamic>{
+            'post_id': pidInt,
+            'position': posInt,
+            'message': rawMsg ?? '',
+            if (rawDateline != null && rawDateline > 0) 'dateline': rawDateline,
+            if (isFirstPost) 'is_first': 1,
+            if (hasSupportField) 'support': sup < 0 ? 0 : sup,
+            if (hasOpposeField) 'oppose': opp < 0 ? 0 : opp,
+            if (isAnon) ...<String, dynamic>{
+              'is_anonymous': 1,
+              'author': '匿名',
+              'author_id': 0,
+            } else ...<String, dynamic>{
+              if (rawAuthor != null && rawAuthor.isNotEmpty)
+                'author': rawAuthor,
+              if (rawAuthorId != null && rawAuthorId >= 0)
+                'author_id': rawAuthorId,
+            },
+          }),
+        );
+      }
     }
 
     final snapshot = LiveThreadPageSnapshot(
@@ -427,6 +577,8 @@ class HepanDirectClient {
       fetchedAt: now,
       counts: Map<String, ReactionCounts>.unmodifiable(counts),
       posts: List<PostItem>.unmodifiable(posts),
+      rawThread: reportThread,
+      rawPosts: List<Map<String, dynamic>>.unmodifiable(reportPosts),
     );
     _livePageCache[cacheKey] = snapshot;
     return snapshot;

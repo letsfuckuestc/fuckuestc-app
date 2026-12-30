@@ -184,6 +184,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   final List<int> _branchHistory = <int>[0];
   bool _poppingBranchHistory = false;
   DateTime? _lastBackExitPromptAt;
+  DateTime? _lastDetailPopAt;
   int _navSeq = 0;
   int _actionSeq = 0;
 
@@ -260,6 +261,29 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
       return;
     }
 
+    // 1b. Never exit the app while a detail route (e.g. /thread/:tid) is still
+    //     active — pop cleanly off the shell navigator or fall back to Home.
+    if (widget.isDetailRoute) {
+      _lastDetailPopAt = DateTime.now();
+      _lastBackExitPromptAt = null;
+      _resetMobileChrome();
+      if (context.canPop()) {
+        context.pop();
+      } else {
+        context.go('/');
+      }
+      return;
+    }
+
+    // 1c. Absorb duplicate bounce-back system events arriving right after
+    //     popping a detail route (Android rapid edge-swipe / transition race).
+    final recentDetailPop = _lastDetailPopAt;
+    if (recentDetailPop != null &&
+        DateTime.now().difference(recentDetailPop) <
+            const Duration(milliseconds: 500)) {
+      return;
+    }
+
     // 2. Allow the active branch's nested sub-view (e.g. Forums single board
     //    or Explore search results) to step back to its own landing root.
     final handlers = ref.read(mobileBranchBackHandlersProvider);
@@ -307,6 +331,10 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   @override
   void didUpdateWidget(covariant XAdaptiveShell oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.isDetailRoute && !widget.isDetailRoute) {
+      _lastDetailPopAt = DateTime.now();
+      _lastBackExitPromptAt = null;
+    }
     if (oldWidget.selectedBranchIndex != widget.selectedBranchIndex ||
         oldWidget.isDetailRoute != widget.isDetailRoute) {
       _resetMobileChrome();
@@ -652,8 +680,12 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
           !widget.isDetailRoute && mq.viewInsets.bottom == 0.0;
       final bottomBarTotalHeight = kMobileBottomBarHeight + mq.padding.bottom;
 
+      // Always keep canPop=false on the root ShellRoute so a rapid double edge
+      // swipe while leaving /thread/:tid can NEVER pop the root shell and kill
+      // the app. Child detail pages on shellNavigatorKey still pop normally
+      // via GoRouterDelegate.popRoute() before this PopScope is ever consulted.
       content = PopScope(
-        canPop: widget.isDetailRoute,
+        canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
           _handleMobileSystemBack();

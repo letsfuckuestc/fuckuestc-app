@@ -237,6 +237,15 @@ void main() {
         findsOneWidget,
       );
 
+      // Reply composer starts collapsed in reading mode (zero mounted TextField
+      // so Android IME / focus restoration can never spuriously pop open input).
+      expect(find.byKey(const Key('x_reply_collapsed_trigger')), findsOneWidget);
+      expect(find.byKey(const Key('x_borderless_reply_field')), findsNothing);
+
+      // Tap reply icon on #2楼 -> expands borderless reply bar with quote chip
+      await tester.tap(find.bySemanticsLabel('回复 #2楼'));
+      await tester.pumpAndSettle();
+
       // X borderless sticky bottom reply bar (transparent InputBorder.none)
       final replyField = tester.widget<TextField>(
         find.byKey(const Key('x_borderless_reply_field')),
@@ -248,11 +257,14 @@ void main() {
       // Secret-forum anonymous toggle present for forum 371
       expect(find.text('匿名发布'), findsOneWidget);
 
-      // Tap reply icon on #2楼 -> quote chip appears in borderless reply bar
-      await tester.tap(find.bySemanticsLabel('回复 #2楼'));
-      await tester.pumpAndSettle();
       expect(find.byKey(const Key('x_reply_quote_pill')), findsOneWidget);
       expect(find.text('回复 @bob · #2楼'), findsOneWidget);
+
+      // Collapse button returns cleanly to single-line pill without TextField
+      await tester.tap(find.byKey(const Key('x_reply_collapse_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('x_borderless_reply_field')), findsNothing);
+      expect(find.byKey(const Key('x_reply_collapsed_trigger')), findsOneWidget);
 
       expect(tester.takeException(), isNull);
     });

@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/core.dart';
 import 'x_avatar.dart';
 import 'x_lightbox.dart';
+import 'x_media_grid.dart';
 import 'x_toast.dart';
 
 /// Native Flutter [Text.rich] / [WidgetSpan] renderer for [BbDocument] AST:
@@ -35,6 +36,7 @@ class XBbCodeView extends ConsumerStatefulWidget {
     this.onMediaAttachmentTap,
     this.highlightQuery,
     this.isShareCard = false,
+    this.extraGalleryItems = const <XMediaItem>[],
   });
 
   factory XBbCodeView.fromRaw(
@@ -49,6 +51,7 @@ class XBbCodeView extends ConsumerStatefulWidget {
     void Function(String url)? onMediaAttachmentTap,
     String? highlightQuery,
     bool isShareCard = false,
+    List<XMediaItem> extraGalleryItems = const <XMediaItem>[],
   }) {
     return XBbCodeView(
       key: key,
@@ -62,6 +65,7 @@ class XBbCodeView extends ConsumerStatefulWidget {
       onMediaAttachmentTap: onMediaAttachmentTap,
       highlightQuery: highlightQuery,
       isShareCard: isShareCard,
+      extraGalleryItems: extraGalleryItems,
     );
   }
 
@@ -79,17 +83,262 @@ class XBbCodeView extends ConsumerStatefulWidget {
   /// tags, no copy buttons on code blocks, collapsed spoilers expand neatly).
   final bool isShareCard;
 
+  /// Optional trailing attachment images appended to the post's unified
+  /// [XLightbox] gallery so swiping crosses inline + attachment images cleanly.
+  final List<XMediaItem> extraGalleryItems;
+
+  /// Extracts all inline image nodes from [document] in reading order so callers
+  /// (like ThreadScreen) can merge inline + trailing attachment galleries.
+  static List<XMediaItem> collectInlineMedia(
+    BbDocument document, {
+    required String scopeTag,
+    required List<AttachmentItem> attachments,
+    required AppConfig config,
+  }) {
+    final out = <XMediaItem>[];
+    void walkInlines(List<BbInlineNode> nodes) {
+      for (final node in nodes) {
+        switch (node) {
+          case BbAttachmentNode():
+            final matched = attachments
+                .where((a) => a.attachmentId == node.attachmentId)
+                .firstOrNull;
+            final previewUrl = matched?.previewUrl ??
+                config.attachmentPreviewUrl(node.attachmentId);
+            final originalUrl = matched?.originalUrl ??
+                config.attachmentOriginalUrl(node.attachmentId);
+            out.add(
+              XMediaItem(
+                heroTag: '$scopeTag:inline:${node.attachmentId}:${out.length}',
+                previewUrl: previewUrl,
+                originalUrl: originalUrl,
+                caption: node.alt ?? matched?.filename,
+                width: matched?.width,
+                height: matched?.height,
+              ),
+            );
+          case BbExternalImageNode():
+            out.add(
+              XMediaItem(
+                heroTag: '$scopeTag:ext:${node.url.hashCode}:${out.length}',
+                previewUrl: node.url,
+                originalUrl: node.url,
+                caption: node.alt,
+              ),
+            );
+          case BbStyledNode():
+            walkInlines(node.children);
+          case BbLinkNode():
+            walkInlines(node.children);
+          default:
+            break;
+        }
+      }
+    }
+
+    void walkBlocks(List<BbBlockNode> blocks) {
+      for (final block in blocks) {
+        switch (block) {
+          case BbParagraphNode():
+            walkInlines(block.children);
+          case BbHeadingNode():
+            walkInlines(block.children);
+          case BbQuoteNode():
+            walkBlocks(block.children);
+          case BbSpoilerNode():
+            walkBlocks(block.children);
+          case BbListNode():
+            for (final item in block.items) {
+              walkInlines(item);
+            }
+          case BbTableNode():
+            for (final cell in block.headers) {
+              walkInlines(cell);
+            }
+            for (final row in block.rows) {
+              for (final cell in row) {
+                walkInlines(cell);
+              }
+            }
+          default:
+            break;
+        }
+      }
+    }
+
+    walkBlocks(document.blocks);
+    return out;
+  }
+
   @override
   ConsumerState<XBbCodeView> createState() => _XBbCodeViewState();
 }
 
 class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
   final List<GestureRecognizer> _recognizers = <GestureRecognizer>[];
+  List<XMediaItem> _galleryItems = const <XMediaItem>[];
+  final Map<BbInlineNode, int> _mediaNodeIndex = Map<BbInlineNode, int>.identity();
 
   @override
   void dispose() {
     _disposeRecognizers();
     super.dispose();
+  }
+
+  void _rebuildGalleryIndex(AppConfig config) {
+    _mediaNodeIndex.clear();
+    final collected = <XMediaItem>[];
+    void walkInlines(List<BbInlineNode> nodes) {
+      for (final node in nodes) {
+        switch (node) {
+          case BbAttachmentNode():
+            final matched = widget.attachments
+                .where((a) => a.attachmentId == node.attachmentId)
+                .firstOrNull;
+            final previewUrl = matched?.previewUrl ??
+                config.attachmentPreviewUrl(node.attachmentId);
+            final originalUrl = matched?.originalUrl ??
+                config.attachmentOriginalUrl(node.attachmentId);
+            _mediaNodeIndex[node] = collected.length;
+            collected.add(
+              XMediaItem(
+                heroTag:
+                    '${widget.scopeTag}:inline:${node.attachmentId}:${collected.length}',
+                previewUrl: previewUrl,
+                originalUrl: originalUrl,
+                caption: node.alt ?? matched?.filename,
+                width: matched?.width,
+                height: matched?.height,
+              ),
+            );
+          case BbExternalImageNode():
+            _mediaNodeIndex[node] = collected.length;
+            collected.add(
+              XMediaItem(
+                heroTag:
+                    '${widget.scopeTag}:ext:${node.url.hashCode}:${collected.length}',
+                previewUrl: node.url,
+                originalUrl: node.url,
+                caption: node.alt,
+              ),
+            );
+          case BbStyledNode():
+            walkInlines(node.children);
+          case BbLinkNode():
+            walkInlines(node.children);
+          default:
+            break;
+        }
+      }
+    }
+
+    void walkBlocks(List<BbBlockNode> blocks) {
+      for (final block in blocks) {
+        switch (block) {
+          case BbParagraphNode():
+            walkInlines(block.children);
+          case BbHeadingNode():
+            walkInlines(block.children);
+          case BbQuoteNode():
+            walkBlocks(block.children);
+          case BbSpoilerNode():
+            walkBlocks(block.children);
+          case BbListNode():
+            for (final item in block.items) {
+              walkInlines(item);
+            }
+          case BbTableNode():
+            for (final cell in block.headers) {
+              walkInlines(cell);
+            }
+            for (final row in block.rows) {
+              for (final cell in row) {
+                walkInlines(cell);
+              }
+            }
+          default:
+            break;
+        }
+      }
+    }
+
+    walkBlocks(widget.document.blocks);
+    if (widget.extraGalleryItems.isNotEmpty) {
+      collected.addAll(widget.extraGalleryItems);
+    }
+    _galleryItems = collected;
+  }
+
+  /// Splits a [BbParagraphNode] into alternating non-empty text runs and
+  /// consecutive image-node runs (ignoring whitespace-only text between images).
+  List<Object> _splitParagraphSegments(BbParagraphNode para) {
+    final segments = <Object>[];
+    var textBuf = <BbInlineNode>[];
+    var imgBuf = <BbInlineNode>[];
+    final pendingWs = <BbTextNode>[];
+
+    void flushText() {
+      if (textBuf.isEmpty) return;
+      // Trim boundary newlines directly adjacent to image blocks so there are
+      // no double-blank gaps above/below XMediaGrid carousels.
+      final trimmed = List<BbInlineNode>.from(textBuf);
+      if (trimmed.first is BbTextNode) {
+        final t = (trimmed.first as BbTextNode).text
+            .replaceFirst(RegExp(r'^\s*\n+'), '');
+        if (t.isEmpty) {
+          trimmed.removeAt(0);
+        } else {
+          trimmed[0] = BbTextNode(t);
+        }
+      }
+      if (trimmed.isNotEmpty && trimmed.last is BbTextNode) {
+        final t = (trimmed.last as BbTextNode).text
+            .replaceFirst(RegExp(r'\n+\s*$'), '');
+        if (t.isEmpty) {
+          trimmed.removeLast();
+        } else {
+          trimmed[trimmed.length - 1] = BbTextNode(t);
+        }
+      }
+      final hasNonWs = trimmed.any(
+        (n) => n is! BbTextNode || n.text.trim().isNotEmpty,
+      );
+      if (hasNonWs) {
+        segments.add(BbParagraphNode(trimmed));
+      }
+      textBuf = <BbInlineNode>[];
+    }
+
+    void flushImages() {
+      if (imgBuf.isEmpty) return;
+      segments.add(List<BbInlineNode>.from(imgBuf));
+      imgBuf = <BbInlineNode>[];
+    }
+
+    for (final child in para.children) {
+      if (child is BbAttachmentNode || child is BbExternalImageNode) {
+        flushText();
+        pendingWs.clear();
+        imgBuf.add(child);
+      } else if (child is BbTextNode && child.text.trim().isEmpty) {
+        if (imgBuf.isNotEmpty) {
+          pendingWs.add(child);
+        } else {
+          textBuf.add(child);
+        }
+      } else {
+        if (imgBuf.isNotEmpty) {
+          flushImages();
+          textBuf.addAll(pendingWs);
+          pendingWs.clear();
+        }
+        textBuf.add(child);
+      }
+    }
+    flushImages();
+    pendingWs.clear();
+    flushText();
+    return segments;
   }
 
   void _disposeRecognizers() {
@@ -190,6 +439,8 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
       return const SizedBox.shrink();
     }
     final palette = context.xPalette;
+    final config = ref.read(appConfigProvider);
+    _rebuildGalleryIndex(config);
     final defaultStyle = widget.baseStyle ??
         TextStyle(
           fontSize: 15,
@@ -213,9 +464,66 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
     TextStyle defaultStyle,
   ) {
     final out = <Widget>[];
-    for (var i = 0; i < blocks.length; i++) {
-      if (i > 0) out.add(const SizedBox(height: 10));
-      out.add(_buildBlock(context, blocks[i], defaultStyle));
+    if (widget.isShareCard) {
+      for (var i = 0; i < blocks.length; i++) {
+        if (i > 0) out.add(const SizedBox(height: 10));
+        out.add(_buildBlock(context, blocks[i], defaultStyle));
+      }
+      return out;
+    }
+
+    // Flatten paragraphs with inline images into alternating text & image runs,
+    // merging consecutive image runs across adjacent paragraphs into one
+    // unified XMediaGrid carousel!
+    final merged = <Object>[];
+    for (final block in blocks) {
+      if (block is BbParagraphNode) {
+        final hasInlineMedia = block.children.any(
+          (c) => c is BbAttachmentNode || c is BbExternalImageNode,
+        );
+        if (hasInlineMedia) {
+          for (final seg in _splitParagraphSegments(block)) {
+            if (seg is List<BbInlineNode> &&
+                merged.isNotEmpty &&
+                merged.last is List<BbInlineNode>) {
+              (merged.last as List<BbInlineNode>).addAll(seg);
+            } else {
+              merged.add(seg);
+            }
+          }
+          continue;
+        }
+      }
+      merged.add(block);
+    }
+
+    for (final item in merged) {
+      if (out.isNotEmpty) out.add(const SizedBox(height: 8));
+      if (item is List<BbInlineNode>) {
+        final firstGalleryIdx = _mediaNodeIndex[item.first];
+        final groupItems = <XMediaItem>[
+          for (final n in item)
+            if (_mediaNodeIndex[n] != null &&
+                _mediaNodeIndex[n]! < _galleryItems.length)
+              _galleryItems[_mediaNodeIndex[n]!],
+        ];
+        if (groupItems.isNotEmpty && firstGalleryIdx != null) {
+          out.add(
+            SelectionContainer.disabled(
+              child: XMediaGrid(
+                items: groupItems,
+                minSingleAspect: 1.0,
+                maxSingleHeight: 300.0,
+                maxCarouselHeight: 250.0,
+                lightboxItems: _galleryItems,
+                lightboxIndexOffset: firstGalleryIdx,
+              ),
+            ),
+          );
+        }
+      } else if (item is BbBlockNode) {
+        out.add(_buildBlock(context, item, defaultStyle));
+      }
     }
     return out;
   }
@@ -666,15 +974,21 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
               config.attachmentPreviewUrl(node.attachmentId);
           final originalUrl = matched?.originalUrl ??
               config.attachmentOriginalUrl(node.attachmentId);
-          final mediaItem = XMediaItem(
-            heroTag: '${widget.scopeTag}:inline:${node.attachmentId}',
-            previewUrl: previewUrl,
-            originalUrl: originalUrl,
-            caption: node.alt ?? matched?.filename,
-          );
+          final galleryIdx = _mediaNodeIndex[node];
+          final mediaItem = (galleryIdx != null &&
+                  galleryIdx < _galleryItems.length)
+              ? _galleryItems[galleryIdx]
+              : XMediaItem(
+                  heroTag: '${widget.scopeTag}:inline:${node.attachmentId}',
+                  previewUrl: previewUrl,
+                  originalUrl: originalUrl,
+                  caption: node.alt ?? matched?.filename,
+                  width: matched?.width,
+                  height: matched?.height,
+                );
           final imageChild = XNetworkImage(
             url: previewUrl,
-            height: widget.isShareCard ? 180 : 200,
+            height: widget.isShareCard ? 180 : 210,
             width: double.infinity,
             errorWidget: SizedBox(
               height: 96,
@@ -704,11 +1018,13 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
             borderRadius: BorderRadius.circular(14),
             child: Container(
               constraints: const BoxConstraints(
-                maxHeight: 320,
-                maxWidth: 520,
+                maxHeight: 300,
               ),
               decoration: BoxDecoration(
                 color: palette.surfaceElevated,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              foregroundDecoration: BoxDecoration(
                 border: Border.all(color: palette.divider),
                 borderRadius: BorderRadius.circular(14),
               ),
@@ -720,7 +1036,7 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
           spans.add(
             WidgetSpan(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
+                padding: const EdgeInsets.symmetric(vertical: 6),
                 child: widget.isShareCard
                     ? framed
                     : MouseRegion(
@@ -728,7 +1044,10 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                         child: GestureDetector(
                           onTap: () => XLightbox.show(
                             context,
-                            items: <XMediaItem>[mediaItem],
+                            items: _galleryItems.isNotEmpty
+                                ? _galleryItems
+                                : <XMediaItem>[mediaItem],
+                            initialIndex: galleryIdx ?? 0,
                           ),
                           child: framed,
                         ),
@@ -738,24 +1057,28 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
           );
 
         case BbExternalImageNode():
-          final mediaItem = XMediaItem(
-            heroTag: '${widget.scopeTag}:ext:${node.url.hashCode}',
-            previewUrl: node.url,
-            originalUrl: node.url,
-            caption: node.alt,
-          );
+          final galleryIdx = _mediaNodeIndex[node];
+          final mediaItem = (galleryIdx != null &&
+                  galleryIdx < _galleryItems.length)
+              ? _galleryItems[galleryIdx]
+              : XMediaItem(
+                  heroTag: '${widget.scopeTag}:ext:${node.url.hashCode}',
+                  previewUrl: node.url,
+                  originalUrl: node.url,
+                  caption: node.alt,
+                );
           final extImg = ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: XNetworkImage(
               url: node.url,
-              height: widget.isShareCard ? 180 : 200,
+              height: widget.isShareCard ? 180 : 210,
               width: double.infinity,
             ),
           );
           spans.add(
             WidgetSpan(
               child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 8),
+                padding: const EdgeInsets.symmetric(vertical: 6),
                 child: widget.isShareCard
                     ? extImg
                     : MouseRegion(
@@ -763,7 +1086,10 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                         child: GestureDetector(
                           onTap: () => XLightbox.show(
                             context,
-                            items: <XMediaItem>[mediaItem],
+                            items: _galleryItems.isNotEmpty
+                                ? _galleryItems
+                                : <XMediaItem>[mediaItem],
+                            initialIndex: galleryIdx ?? 0,
                           ),
                           child: extImg,
                         ),

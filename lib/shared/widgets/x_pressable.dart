@@ -158,6 +158,7 @@ class XActionIconButton extends StatefulWidget {
     this.countLabel,
     this.active = false,
     this.iconSize = 18.5,
+    this.compact = false,
     this.tooltip,
     this.semanticLabel,
     this.alignEnd = false,
@@ -171,6 +172,7 @@ class XActionIconButton extends StatefulWidget {
   final String? countLabel;
   final bool active;
   final double iconSize;
+  final bool compact;
   final String? tooltip;
   final String? semanticLabel;
   final bool alignEnd;
@@ -351,6 +353,8 @@ class _XActionIconButtonState extends State<XActionIconButton>
         final fgColor =
             isHighlighted ? widget.activeColor : palette.inkSecondary;
 
+        final circleSize = widget.compact ? 28.0 : 32.0;
+
         Widget row = Row(
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
@@ -362,8 +366,8 @@ class _XActionIconButtonState extends State<XActionIconButton>
                 shape: BoxShape.circle,
               ),
               child: SizedBox(
-                width: 32,
-                height: 32,
+                width: circleSize,
+                height: circleSize,
                 child: Center(child: _buildAnimatedGlyph(fgColor, reduced)),
               ),
             ),
@@ -373,7 +377,7 @@ class _XActionIconButtonState extends State<XActionIconButton>
                 child: Text(
                   label,
                   style: TextStyle(
-                    fontSize: 13,
+                    fontSize: widget.compact ? 12.5 : 13,
                     fontWeight:
                         widget.active ? FontWeight.w600 : FontWeight.w400,
                     color: fgColor,
@@ -410,7 +414,10 @@ class _XActionIconButtonState extends State<XActionIconButton>
           onTapCancel: widget.onTap != null ? () => _setPressed(false) : null,
           onTap: widget.onTap != null ? _handleTap : null,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+            constraints: BoxConstraints(
+              minWidth: 44,
+              minHeight: widget.compact ? 32 : 44,
+            ),
             child: Align(
               alignment: widget.alignEnd
                   ? Alignment.centerRight

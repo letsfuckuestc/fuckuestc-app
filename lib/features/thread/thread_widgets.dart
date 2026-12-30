@@ -1307,6 +1307,10 @@ class ThreadReplyComposer extends ConsumerStatefulWidget {
     required this.sending,
     required this.hasDirectSession,
     required this.hasCloudRelay,
+    this.expanded = false,
+    required this.onExpand,
+    required this.onCollapse,
+    this.onEmojiPanelChanged,
     required this.onClearReplyTarget,
     required this.onToggleAnonymous,
     required this.onSubmit,
@@ -1323,6 +1327,14 @@ class ThreadReplyComposer extends ConsumerStatefulWidget {
   final bool sending;
   final bool hasDirectSession;
   final bool hasCloudRelay;
+
+  /// When `false` (default reading state), renders a slim single-line X pill
+  /// with NO live [TextField] mounted so Android IME / focus restoration /
+  /// Lightbox dismissal / closing search can NEVER spuriously pop open input.
+  final bool expanded;
+  final VoidCallback onExpand;
+  final VoidCallback onCollapse;
+  final ValueChanged<bool>? onEmojiPanelChanged;
   final VoidCallback onClearReplyTarget;
   final ValueChanged<bool> onToggleAnonymous;
   final VoidCallback onSubmit;
@@ -1340,10 +1352,49 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
   List<(String, String)> _emojiCategories = const <(String, String)>[];
   bool _loadedEmojis = false;
 
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onReplyFocusChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant ThreadReplyComposer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onReplyFocusChanged);
+      widget.focusNode.addListener(_onReplyFocusChanged);
+    }
+    if (oldWidget.expanded && !widget.expanded && _showEmojiPanel) {
+      _showEmojiPanel = false;
+      widget.onEmojiPanelChanged?.call(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onReplyFocusChanged);
+    super.dispose();
+  }
+
+  void _onReplyFocusChanged() {
+    if (widget.focusNode.hasFocus && _showEmojiPanel) {
+      setState(() => _showEmojiPanel = false);
+      widget.onEmojiPanelChanged?.call(false);
+    }
+  }
+
   void _toggleEmojiPanel() {
-    setState(() => _showEmojiPanel = !_showEmojiPanel);
-    if (_showEmojiPanel && !_loadedEmojis) {
-      unawaited(_loadEmojis());
+    final next = !_showEmojiPanel;
+    setState(() => _showEmojiPanel = next);
+    widget.onEmojiPanelChanged?.call(next);
+    if (next) {
+      widget.focusNode.unfocus();
+      if (!_loadedEmojis) {
+        unawaited(_loadEmojis());
+      }
+    } else if (widget.expanded) {
+      widget.focusNode.requestFocus();
     }
   }
 
@@ -1427,7 +1478,49 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
       text: nextText,
       selection: TextSelection.collapsed(offset: cursorOffset),
     );
-    widget.focusNode.requestFocus();
+    if (widget.expanded && !_showEmojiPanel) {
+      widget.focusNode.requestFocus();
+    }
+  }
+
+  Widget _buildChannelBadge(
+    BuildContext context, {
+    required Color channelColor,
+    required IconData channelIcon,
+    required String channelLabel,
+  }) {
+    return InkWell(
+      key: const Key('x_reply_channel_badge'),
+      borderRadius: BorderRadius.circular(999),
+      onTap: (!widget.hasDirectSession && !widget.hasCloudRelay)
+          ? () => context.push('/hepan-connect')
+          : null,
+      child: Container(
+        padding: const EdgeInsets.symmetric(
+          horizontal: 8,
+          vertical: 3,
+        ),
+        decoration: BoxDecoration(
+          color: channelColor.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(channelIcon, size: 12.5, color: channelColor),
+            const SizedBox(width: 4),
+            Text(
+              channelLabel,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: channelColor,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   @override
@@ -1441,6 +1534,95 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
             : widget.hasCloudRelay
                 ? (palette.accent, Icons.cloud_done_outlined, '云端河畔代发')
                 : (palette.statusWarning, Icons.link_off_rounded, '未绑定河畔');
+
+    final channelBadge = _buildChannelBadge(
+      context,
+      channelColor: channelColor,
+      channelIcon: channelIcon,
+      channelLabel: channelLabel,
+    );
+
+    // Collapsed reading-mode X pill: zero mounted TextField -> immune to
+    // spurious Android IME popups, focus restoration, and thumb scroll touches.
+    if (!widget.expanded) {
+      return Container(
+        key: const Key('x_borderless_reply_bar'),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          border: Border(top: BorderSide(color: palette.divider)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 7, 12, 7),
+            child: Row(
+              children: <Widget>[
+                XAvatar(
+                  name: widget.userName,
+                  authorId: widget.userUid,
+                  avatarUrl: widget.avatarUrl,
+                  size: 28,
+                  isAnonymous: widget.allowAnonymous && widget.isAnonymous,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: widget.controller,
+                    builder: (context, value, _) {
+                      final draft = value.text.trim();
+                      final hasDraft = draft.isNotEmpty;
+                      final targetPrefix = widget.replyTarget != null
+                          ? '回复 @${widget.replyTarget!.author} · '
+                          : '';
+                      final pillLabel = hasDraft
+                          ? '$targetPrefix草稿：$draft'
+                          : (widget.replyTarget != null
+                              ? '回复 @${widget.replyTarget!.author} (#${widget.replyTarget!.sequenceNo}楼)'
+                              : '发布你的回复');
+                      return MouseRegion(
+                        cursor: SystemMouseCursors.text,
+                        child: GestureDetector(
+                          key: const Key('x_reply_collapsed_trigger'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: widget.onExpand,
+                          child: Container(
+                            height: 36,
+                            alignment: Alignment.centerLeft,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: palette.surfaceElevated,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: hasDraft
+                                    ? palette.accent.withValues(alpha: 0.45)
+                                    : palette.divider,
+                              ),
+                            ),
+                            child: Text(
+                              pillLabel,
+                              style: TextStyle(
+                                fontSize: 14,
+                                color: hasDraft
+                                    ? palette.inkPrimary
+                                    : palette.inkSecondary,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(width: 8),
+                channelBadge,
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Container(
       key: const Key('x_borderless_reply_bar'),
@@ -1622,8 +1804,10 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
               ),
 
               // Compact formatting toolbar + send-channel badge
+              // Aligned cleanly below avatar with 8px breathing room so mobile
+              // cursor selection handles never obscure the emoji toggle button.
               Padding(
-                padding: const EdgeInsets.only(left: 36, top: 2),
+                padding: const EdgeInsets.only(left: 2, top: 8),
                 child: Row(
                   children: <Widget>[
                     _FormatIconBtn(
@@ -1655,39 +1839,14 @@ class _ThreadReplyComposerState extends ConsumerState<ThreadReplyComposer> {
                       tooltip: '插入链接',
                       onTap: () => _insertText('[url=https://]', '[/url]'),
                     ),
-                    const Spacer(),
-                    InkWell(
-                      key: const Key('x_reply_channel_badge'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: (!widget.hasDirectSession && !widget.hasCloudRelay)
-                          ? () => context.push('/hepan-connect')
-                          : null,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: channelColor.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(channelIcon, size: 12.5, color: channelColor),
-                            const SizedBox(width: 4),
-                            Text(
-                              channelLabel,
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                                color: channelColor,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                    _FormatIconBtn(
+                      key: const Key('x_reply_collapse_btn'),
+                      icon: Icons.keyboard_hide_outlined,
+                      tooltip: '收起回复栏',
+                      onTap: widget.onCollapse,
                     ),
+                    const Spacer(),
+                    channelBadge,
                   ],
                 ),
               ),

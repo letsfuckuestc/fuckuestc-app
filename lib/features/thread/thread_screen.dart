@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -57,7 +58,8 @@ class ThreadScreen extends ConsumerStatefulWidget {
   ConsumerState<ThreadScreen> createState() => _ThreadScreenState();
 }
 
-class _ThreadScreenState extends ConsumerState<ThreadScreen> {
+class _ThreadScreenState extends ConsumerState<ThreadScreen>
+    with WidgetsBindingObserver {
   static const int _maxMultiSelectFloors = 18;
 
   final TextEditingController _replyController = TextEditingController();
@@ -75,6 +77,9 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   bool _hasLiveOverlay = false;
   bool _sendingReply = false;
   bool _isAnonymous = false;
+  bool _composerExpanded = false;
+  bool _replyEmojiPanelOpen = false;
+  bool _keyboardWasVisible = false;
   String? _error;
   late int _page;
   ThreadFilterState _filter = const ThreadFilterState();
@@ -115,6 +120,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _page = widget.initialPage;
     _activeHighlightPid = widget.highlightPid;
     _activeHighlightFloor = widget.targetFloor;
@@ -141,7 +147,77 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   }
 
   @override
+  void didChangeMetrics() {
+    super.didChangeMetrics();
+    if (!mounted) return;
+    final view = View.maybeOf(context);
+    final bottomInset = view != null
+        ? view.viewInsets.bottom / view.devicePixelRatio
+        : 0.0;
+    // Latch keyboard-open across multi-frame Android IME animations
+    // (e.g. 300 -> 150 -> 60 -> 10 -> 0) so dismissing via OS Back/hide always
+    // clears Flutter's FocusNode and prevents zombie keyboard resurrection.
+    if (bottomInset > 80.0) {
+      _keyboardWasVisible = true;
+      return;
+    }
+    if (_keyboardWasVisible && bottomInset < 20.0) {
+      _keyboardWasVisible = false;
+      if (_replyFocusNode.hasFocus) {
+        _replyFocusNode.unfocus();
+        if (!_replyEmojiPanelOpen && _composerExpanded) {
+          setState(() => _composerExpanded = false);
+        }
+      }
+    }
+  }
+
+  void _expandComposer({PostItem? quoteTarget}) {
+    if (_searchVisible) {
+      _closeInThreadSearch();
+    }
+    setState(() {
+      if (quoteTarget != null) {
+        _replyTarget = quoteTarget;
+      }
+      _composerExpanded = true;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _composerExpanded && !_replyEmojiPanelOpen) {
+        _replyFocusNode.requestFocus();
+      }
+    });
+  }
+
+  void _collapseComposer() {
+    _keyboardWasVisible = false;
+    _replyFocusNode.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_composerExpanded || _replyEmojiPanelOpen) {
+      setState(() {
+        _composerExpanded = false;
+        _replyEmojiPanelOpen = false;
+      });
+    }
+  }
+
+  void _closeInThreadSearch() {
+    _searchFocusNode.unfocus();
+    FocusManager.instance.primaryFocus?.unfocus();
+    if (_searchVisible) {
+      setState(() {
+        _searchVisible = false;
+        _searchQuery = '';
+        _searchController.clear();
+        _remoteSearchHits = const <SearchHit>[];
+        _remoteSearchHasMore = false;
+      });
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _scrollMeasureThrottleTimer?.cancel();
     _readSyncTimer?.cancel();
     _flushPendingReadWatermarkOnExit();
@@ -1046,8 +1122,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   }
 
   void _quoteFloor(PostItem post) {
-    setState(() => _replyTarget = post);
-    _replyFocusNode.requestFocus();
+    _expandComposer(quoteTarget: post);
   }
 
   Future<void> _submitReply({bool allowDirectOnlyOnMismatch = false}) async {
@@ -1187,11 +1262,18 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
       );
 
       // P1-5: Only clear editor if user hasn't typed a new draft while awaiting.
-      if (_replyController.text == submittedRaw) {
+      final clearedDraft = _replyController.text == submittedRaw;
+      if (clearedDraft) {
         _replyController.clear();
       }
+      _replyFocusNode.unfocus();
+      FocusManager.instance.primaryFocus?.unfocus();
       setState(() {
         _sendingReply = false;
+        if (clearedDraft) {
+          _composerExpanded = false;
+          _replyEmojiPanelOpen = false;
+        }
         if (_replyTarget == quoted) {
           _replyTarget = null;
         }
@@ -1250,6 +1332,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
   }
 
   Future<void> _showQuotedPostModal(ReplyToInfo replyTo) async {
+    _collapseComposer();
     final detail = _detail;
     PostItem? localMatch = detail?.posts
         .where((p) => p.sourcePostId == replyTo.pid)
@@ -1505,9 +1588,13 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
         : _activeLocalMatchIndex.clamp(0, localMatches.length - 1);
 
     return PopScope(
-      canPop: !_multiSelectMode && !_searchVisible,
+      canPop: !_multiSelectMode && !_searchVisible && !_composerExpanded,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
+        if (_composerExpanded) {
+          _collapseComposer();
+          return;
+        }
         if (_multiSelectMode) {
           setState(() {
             _multiSelectMode = false;
@@ -1516,12 +1603,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
           return;
         }
         if (_searchVisible) {
-          setState(() {
-            _searchVisible = false;
-            _searchQuery = '';
-            _searchController.clear();
-            _remoteSearchHits = const <SearchHit>[];
-          });
+          _closeInThreadSearch();
         }
       },
       child: Scaffold(
@@ -1606,16 +1688,16 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                     key: const Key('x_thread_search_toggle_btn'),
                     tooltip: '帖内搜索',
                     onPressed: () {
-                      setState(() {
-                        _searchVisible = !_searchVisible;
-                        if (!_searchVisible) {
-                          _searchQuery = '';
-                          _searchController.clear();
-                          _remoteSearchHits = const <SearchHit>[];
-                        }
-                      });
                       if (_searchVisible) {
-                        _searchFocusNode.requestFocus();
+                        _closeInThreadSearch();
+                      } else {
+                        _collapseComposer();
+                        setState(() => _searchVisible = true);
+                        WidgetsBinding.instance.addPostFrameCallback((_) {
+                          if (mounted && _searchVisible) {
+                            _searchFocusNode.requestFocus();
+                          }
+                        });
                       }
                     },
                     icon: Icon(
@@ -1631,6 +1713,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                     onPressed: detail == null
                         ? null
                         : () async {
+                            _collapseComposer();
                             final req = await showThreadJumpDialog(
                               context,
                               totalPosts: detail.totalPosts,
@@ -1714,15 +1797,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                   ),
                 );
               },
-              onClose: () {
-                setState(() {
-                  _searchVisible = false;
-                  _searchQuery = '';
-                  _searchController.clear();
-                  _remoteSearchHits = const <SearchHit>[];
-                  _remoteSearchHasMore = false;
-                });
-              },
+              onClose: _closeInThreadSearch,
             ),
 
           // Main Scrollable Conversation
@@ -1756,9 +1831,20 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                                 await _overlayLiveHepanPage(forceRefresh: true);
                               }
                             },
-                            child: CustomScrollView(
-                              controller: _scrollController,
-                              slivers: <Widget>[
+                            child: NotificationListener<UserScrollNotification>(
+                              onNotification: (notification) {
+                                if (_composerExpanded &&
+                                    notification.direction !=
+                                        ScrollDirection.idle) {
+                                  _collapseComposer();
+                                }
+                                return false;
+                              },
+                              child: CustomScrollView(
+                                controller: _scrollController,
+                                keyboardDismissBehavior:
+                                    ScrollViewKeyboardDismissBehavior.onDrag,
+                                slivers: <Widget>[
                                 // OP Post Section
                                 if (opPost != null)
                                   SliverToBoxAdapter(
@@ -2044,6 +2130,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
                                 ),
                               ],
                             ),
+                            ),
                           ),
           ),
 
@@ -2070,6 +2157,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen> {
               sending: _sendingReply,
               hasDirectSession: hasDirectSession,
               hasCloudRelay: hasCloudRelay,
+              expanded: _composerExpanded,
+              onExpand: _expandComposer,
+              onCollapse: _collapseComposer,
+              onEmojiPanelChanged: (open) => _replyEmojiPanelOpen = open,
               onClearReplyTarget: () => setState(() => _replyTarget = null),
               onToggleAnonymous: (val) => setState(() => _isAnonymous = val),
               onSubmit: _submitReply,
@@ -2434,17 +2525,26 @@ class _OpPostBlock extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.xPalette;
+    final config = ref.watch(appConfigProvider);
     final parsed = BbCodeParser.parse(post.content);
     final inlineIds = parsed.referencedAttachmentIds.toSet();
+    final scopeTag = 'op:${post.sourcePostId}';
     final extraImages = post.attachments
         .where((a) => a.isImage && !inlineIds.contains(a.attachmentId))
         .map(
           (a) => XMediaItem.fromAttachment(
             a,
-            scopeTag: 'op:${post.sourcePostId}',
+            scopeTag: scopeTag,
           ),
         )
         .toList(growable: false);
+    final inlineMedia = XBbCodeView.collectInlineMedia(
+      parsed,
+      scopeTag: scopeTag,
+      attachments: post.attachments,
+      config: config,
+    );
+    final fullGallery = <XMediaItem>[...inlineMedia, ...extraImages];
     final nonImageFiles =
         post.attachments.where((a) => !a.isImage).toList(growable: false);
     final fullTime = formatFullTimestamp(post.postedAt ?? thread.createdAt);
@@ -2611,14 +2711,15 @@ class _OpPostBlock extends ConsumerWidget {
                 const SizedBox(height: 12),
                 XBbCodeView(
                   document: parsed,
-                  scopeTag: 'op:${post.sourcePostId}',
+                  scopeTag: scopeTag,
                   attachments: post.attachments,
+                  extraGalleryItems: extraImages,
                   highlightQuery: highlightQuery,
                   onQuoteJump: onQuoteJump,
                   onMentionNameTap: onMentionNameTap,
                   baseStyle: TextStyle(
                     fontSize: 15.5,
-                    height: 1.58,
+                    height: 1.54,
                     color: palette.inkPrimary,
                   ),
                 ),
@@ -2627,8 +2728,15 @@ class _OpPostBlock extends ConsumerWidget {
           ),
 
           if (extraImages.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 12),
-            XMediaGrid(items: extraImages),
+            const SizedBox(height: 10),
+            XMediaGrid(
+              items: extraImages,
+              minSingleAspect: 1.0,
+              maxSingleHeight: 300.0,
+              maxCarouselHeight: 250.0,
+              lightboxItems: fullGallery,
+              lightboxIndexOffset: inlineMedia.length,
+            ),
           ],
 
           if (nonImageFiles.isNotEmpty) ...<Widget>[
@@ -2887,15 +2995,23 @@ class _ReplyPostTile extends ConsumerWidget {
         : parsedRaw;
     final showReplyToChip = post.replyTo != null && !hasDupQuote;
     final inlineIds = parsed.referencedAttachmentIds.toSet();
+    final scopeTag = 'reply:${post.sourcePostId}';
     final extraImages = post.attachments
         .where((a) => a.isImage && !inlineIds.contains(a.attachmentId))
         .map(
           (a) => XMediaItem.fromAttachment(
             a,
-            scopeTag: 'reply:${post.sourcePostId}',
+            scopeTag: scopeTag,
           ),
         )
         .toList(growable: false);
+    final inlineMedia = XBbCodeView.collectInlineMedia(
+      parsed,
+      scopeTag: scopeTag,
+      attachments: post.attachments,
+      config: config,
+    );
+    final fullGallery = <XMediaItem>[...inlineMedia, ...extraImages];
     final nonImageFiles =
         post.attachments.where((a) => !a.isImage).toList(growable: false);
     final timeStr = formatRelativeTime(post.postedAt);
@@ -2929,7 +3045,7 @@ class _ReplyPostTile extends ConsumerWidget {
                 : null),
         border: Border(bottom: BorderSide(color: palette.divider)),
       ),
-      padding: const EdgeInsets.fromLTRB(16, 12, 14, 6),
+      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2984,7 +3100,7 @@ class _ReplyPostTile extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 12),
+            const SizedBox(width: 10),
 
             // Right body column
             Expanded(
@@ -3158,14 +3274,15 @@ class _ReplyPostTile extends ConsumerWidget {
                     ),
                   ],
 
-                  const SizedBox(height: 6),
+                  const SizedBox(height: 3),
 
                   // Floor body (fully selectable & copyable via SelectionArea!)
                   SelectionArea(
                     child: XBbCodeView(
                       document: parsed,
-                      scopeTag: 'reply:${post.sourcePostId}',
+                      scopeTag: scopeTag,
                       attachments: post.attachments,
+                      extraGalleryItems: extraImages,
                       highlightQuery: highlightQuery,
                       onQuoteJump: onQuoteJump,
                       onMentionNameTap: onMentionNameTap,
@@ -3173,24 +3290,30 @@ class _ReplyPostTile extends ConsumerWidget {
                   ),
 
                   if (extraImages.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 8),
-                    XMediaGrid(items: extraImages),
+                    const SizedBox(height: 7),
+                    XMediaGrid(
+                      items: extraImages,
+                      minSingleAspect: 1.0,
+                      maxSingleHeight: 280.0,
+                      lightboxItems: fullGallery,
+                      lightboxIndexOffset: inlineMedia.length,
+                    ),
                   ],
 
                   // BUG-5 fix: render non-image attachment cards on reply floors too!
                   if (nonImageFiles.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 7),
                     ThreadAttachmentChips(attachments: nonImageFiles),
                   ],
 
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 2),
 
                   // Full-width edge-to-edge X 5-slot reply action bar
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: <Widget>[
                       Transform.translate(
-                        offset: const Offset(-7, 0),
+                        offset: const Offset(-5, 0),
                         child: XActionIconButton(
                           icon: Icons.chat_bubble_outline_rounded,
                           activeColor: palette.actionReply,
@@ -3198,6 +3321,7 @@ class _ReplyPostTile extends ConsumerWidget {
                               ? post.crossReplyCount
                               : null,
                           iconSize: 17,
+                          compact: true,
                           tooltip: '回复此楼层',
                           semanticLabel: '回复 #${post.sequenceNo}楼',
                           onTap: onReplyTap,
@@ -3210,6 +3334,7 @@ class _ReplyPostTile extends ConsumerWidget {
                         count: post.supportCount,
                         active: post.userReaction == 'support',
                         iconSize: 17,
+                        compact: true,
                         tooltip: '赞',
                         semanticLabel: '赞 ${post.supportCount}',
                         onTap: onLikeTap,
@@ -3221,6 +3346,7 @@ class _ReplyPostTile extends ConsumerWidget {
                         count: post.opposeCount,
                         active: post.userReaction == 'against',
                         iconSize: 17,
+                        compact: true,
                         tooltip: '踩',
                         semanticLabel: '踩 ${post.opposeCount}',
                         onTap: onDislikeTap,
@@ -3231,16 +3357,18 @@ class _ReplyPostTile extends ConsumerWidget {
                         activeColor: palette.actionBookmark,
                         active: post.bookmarked,
                         iconSize: 17,
+                        compact: true,
                         tooltip: post.bookmarked ? '取消收藏楼层' : '收藏楼层',
                         semanticLabel: '收藏楼层',
                         onTap: onBookmarkTap,
                       ),
                       Transform.translate(
-                        offset: const Offset(7, 0),
+                        offset: const Offset(5, 0),
                         child: XActionIconButton(
                           icon: Icons.ios_share_rounded,
                           activeColor: palette.actionShare,
                           iconSize: 16.5,
+                          compact: true,
                           alignEnd: true,
                           tooltip: '图片分享 / 导出',
                           semanticLabel: '分享 #${post.sequenceNo}楼',
@@ -3290,23 +3418,25 @@ class _PostMoreMenu extends ConsumerWidget {
     final palette = context.xPalette;
     final config = ref.watch(appConfigProvider);
 
-    return SizedBox(
-      width: 28,
-      height: 28,
-      child: PopupMenuButton<String>(
-        tooltip: '更多操作',
-        padding: EdgeInsets.zero,
-        iconSize: 17,
-        icon: Icon(
-          Icons.more_horiz_rounded,
-          size: 17,
-          color: palette.inkSecondary,
+    return PopupMenuButton<String>(
+      tooltip: '更多操作',
+      padding: EdgeInsets.zero,
+      color: palette.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(color: palette.divider),
+      ),
+      child: SizedBox(
+        width: 26,
+        height: 20,
+        child: Center(
+          child: Icon(
+            Icons.more_horiz_rounded,
+            size: 17,
+            color: palette.inkSecondary,
+          ),
         ),
-        color: palette.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(14),
-          side: BorderSide(color: palette.divider),
-        ),
+      ),
         onSelected: (value) async {
           switch (value) {
             case 'share_image':
@@ -3468,7 +3598,6 @@ class _PostMoreMenu extends ConsumerWidget {
             ),
           ],
         ],
-      ),
     );
   }
 }

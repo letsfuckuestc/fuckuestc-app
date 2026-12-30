@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
@@ -63,6 +64,19 @@ class XMediaItem {
   }
 }
 
+class _LightboxScrollBehavior extends MaterialScrollBehavior {
+  const _LightboxScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const <PointerDeviceKind>{
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
+}
+
 /// Full-screen X Lightbox implementing Emil Kowalski `/gestures`:
 /// - **Zoom guard**: tracks each page's [TransformationController] and ONLY
 ///   enables vertical drag-to-dismiss and horizontal page swiping when
@@ -94,6 +108,9 @@ class XLightbox extends ConsumerStatefulWidget {
     int initialIndex = 0,
   }) {
     if (items.isEmpty) return Future<void>.value();
+    // Drop any lingering text focus before pushing the lightbox so popping back
+    // to ThreadScreen NEVER resurrects an unwanted Android soft keyboard.
+    FocusManager.instance.primaryFocus?.unfocus();
     final reduced = kReducedMotionGate(context);
     return Navigator.of(context, rootNavigator: true).push<void>(
       PageRouteBuilder<void>(
@@ -302,6 +319,22 @@ class _XLightboxState extends ConsumerState<XLightbox>
     }
   }
 
+  void _stepPage(int delta) {
+    final target = (_currentIndex + delta).clamp(0, widget.items.length - 1);
+    if (target == _currentIndex) return;
+    if (kReducedMotionGate(context)) {
+      _pageController.jumpToPage(target);
+    } else {
+      unawaited(
+        _pageController.animateToPage(
+          target,
+          duration: kStandardDuration,
+          curve: kEaseOut,
+        ),
+      );
+    }
+  }
+
   Future<void> _copyOriginalLink(XMediaItem item) async {
     final resolved = ref.read(appConfigProvider).resolveBbsUrl(item.originalUrl);
     await Clipboard.setData(ClipboardData(text: resolved));
@@ -379,103 +412,150 @@ class _XLightboxState extends ConsumerState<XLightbox>
                       offset: Offset(0, offsetY),
                       child: Transform.scale(
                         scale: dragScale,
-                        child: PageView.builder(
-                          controller: _pageController,
-                          physics: _isZoomed
-                              ? const NeverScrollableScrollPhysics()
-                              : null,
-                          itemCount: widget.items.length,
-                          onPageChanged: (idx) {
-                            final prev = _transformControllers[_currentIndex];
-                            if (prev != null &&
-                                prev.value.getMaxScaleOnAxis() >
-                                    _kZoomGuardThreshold) {
-                              prev.value = Matrix4.identity();
-                            }
-                            setState(() {
-                              _currentIndex = idx;
-                              _isZoomed = _controllerForPage(idx)
-                                      .value
-                                      .getMaxScaleOnAxis() >
-                                  _kZoomGuardThreshold;
-                            });
-                          },
-                          itemBuilder: (context, index) {
-                            final item = widget.items[index];
-                            final transformCtrl = _controllerForPage(index);
-                            final hasPreviewPlaceholder =
-                                item.previewUrl.isNotEmpty &&
-                                    item.originalUrl.isNotEmpty &&
-                                    item.previewUrl != item.originalUrl;
-                            final previewFallback = hasPreviewPlaceholder
-                                ? XNetworkImage(
-                                    url: item.previewUrl,
-                                    fit: BoxFit.contain,
-                                    placeholder: const SizedBox.shrink(),
-                                    errorWidget: const SizedBox.shrink(),
-                                  )
-                                : null;
-
-                            return GestureDetector(
-                              behavior: HitTestBehavior.translucent,
-                              onDoubleTapDown: (details) {
-                                _doubleTapLocalPosition = details.localPosition;
-                              },
-                              onDoubleTap: () => _handleDoubleTap(index),
-                              child: Center(
-                                child: InteractiveViewer(
-                                  transformationController: transformCtrl,
-                                  minScale: 1.0,
-                                  maxScale: 4.0,
-                                  panEnabled: _isZoomed,
-                                  child: Hero(
-                                    tag: item.heroTag,
-                                    child: XNetworkImage(
-                                      url: item.originalUrl.isNotEmpty
-                                          ? item.originalUrl
-                                          : item.previewUrl,
-                                      fallbackUrls: hasPreviewPlaceholder
-                                          ? <String>[item.previewUrl]
-                                          : const <String>[],
+                        child: ScrollConfiguration(
+                          behavior: const _LightboxScrollBehavior(),
+                          child: PageView.builder(
+                            key: const Key('x_lightbox_pageview'),
+                            controller: _pageController,
+                            physics: _isZoomed
+                                ? const NeverScrollableScrollPhysics()
+                                : const BouncingScrollPhysics(
+                                    parent: PageScrollPhysics(),
+                                  ),
+                            itemCount: widget.items.length,
+                            onPageChanged: (idx) {
+                              final prev = _transformControllers[_currentIndex];
+                              if (prev != null &&
+                                  prev.value.getMaxScaleOnAxis() >
+                                      _kZoomGuardThreshold) {
+                                prev.value = Matrix4.identity();
+                              }
+                              setState(() {
+                                _currentIndex = idx;
+                                _isZoomed = _controllerForPage(idx)
+                                        .value
+                                        .getMaxScaleOnAxis() >
+                                    _kZoomGuardThreshold;
+                              });
+                            },
+                            itemBuilder: (context, index) {
+                              final item = widget.items[index];
+                              final transformCtrl = _controllerForPage(index);
+                              final hasPreviewPlaceholder =
+                                  item.previewUrl.isNotEmpty &&
+                                      item.originalUrl.isNotEmpty &&
+                                      item.previewUrl != item.originalUrl;
+                              final previewFallback = hasPreviewPlaceholder
+                                  ? XNetworkImage(
+                                      url: item.previewUrl,
                                       fit: BoxFit.contain,
-                                      useOldImageOnUrlChange: true,
-                                      placeholder: previewFallback,
-                                      errorWidget: Container(
-                                        padding: const EdgeInsets.all(24),
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF16181C),
-                                          borderRadius:
-                                              BorderRadius.circular(16),
-                                        ),
-                                        child: const Column(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: <Widget>[
-                                            Icon(
-                                              Icons.broken_image_outlined,
-                                              color: Colors.white70,
-                                              size: 40,
-                                            ),
-                                            SizedBox(height: 8),
-                                            Text(
-                                              '图片暂无法加载',
-                                              style: TextStyle(
+                                      placeholder: const SizedBox.shrink(),
+                                      errorWidget: const SizedBox.shrink(),
+                                    )
+                                  : null;
+
+                              return GestureDetector(
+                                behavior: HitTestBehavior.translucent,
+                                onDoubleTapDown: (details) {
+                                  _doubleTapLocalPosition =
+                                      details.localPosition;
+                                },
+                                onDoubleTap: () => _handleDoubleTap(index),
+                                child: Center(
+                                  child: InteractiveViewer(
+                                    transformationController: transformCtrl,
+                                    minScale: 1.0,
+                                    maxScale: 4.0,
+                                    panEnabled: _isZoomed,
+                                    child: Hero(
+                                      tag: item.heroTag,
+                                      child: XNetworkImage(
+                                        url: item.originalUrl.isNotEmpty
+                                            ? item.originalUrl
+                                            : item.previewUrl,
+                                        fallbackUrls: hasPreviewPlaceholder
+                                            ? <String>[item.previewUrl]
+                                            : const <String>[],
+                                        fit: BoxFit.contain,
+                                        useOldImageOnUrlChange: true,
+                                        placeholder: previewFallback,
+                                        errorWidget: Container(
+                                          padding: const EdgeInsets.all(24),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFF16181C),
+                                            borderRadius:
+                                                BorderRadius.circular(16),
+                                          ),
+                                          child: const Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: <Widget>[
+                                              Icon(
+                                                Icons.broken_image_outlined,
                                                 color: Colors.white70,
-                                                fontSize: 13,
+                                                size: 40,
                                               ),
-                                            ),
-                                          ],
+                                              SizedBox(height: 8),
+                                              Text(
+                                                '图片暂无法加载',
+                                                style: TextStyle(
+                                                  color: Colors.white70,
+                                                  fontSize: 13,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
-                              ),
-                            );
-                          },
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
                   ),
+
+                  // Desktop left/right arrows when viewing multi-image galleries
+                  if (_showChrome &&
+                      !_isTouchPlatform &&
+                      widget.items.length > 1 &&
+                      _currentIndex > 0)
+                    Positioned(
+                      left: 16,
+                      top: 0,
+                      bottom: 0,
+                      child: Opacity(
+                        opacity: (1.0 - progress * 2.0).clamp(0.0, 1.0),
+                        child: Center(
+                          child: _LightboxCircleButton(
+                            icon: Icons.chevron_left_rounded,
+                            tooltip: '上一张 (←)',
+                            onTap: () => _stepPage(-1),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (_showChrome &&
+                      !_isTouchPlatform &&
+                      widget.items.length > 1 &&
+                      _currentIndex < widget.items.length - 1)
+                    Positioned(
+                      right: 16,
+                      top: 0,
+                      bottom: 0,
+                      child: Opacity(
+                        opacity: (1.0 - progress * 2.0).clamp(0.0, 1.0),
+                        child: Center(
+                          child: _LightboxCircleButton(
+                            icon: Icons.chevron_right_rounded,
+                            tooltip: '下一张 (→)',
+                            onTap: () => _stepPage(1),
+                          ),
+                        ),
+                      ),
+                    ),
 
                   // Top & bottom translucent chrome (fades out cleanly during drag).
                   if (_showChrome)

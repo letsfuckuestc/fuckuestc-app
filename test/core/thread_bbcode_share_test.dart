@@ -691,8 +691,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('被屏蔽作者的回复正文'), findsOneWidget);
 
-      // Reply composer channel badge & emoji panel
+      // Reply composer starts collapsed with channel badge; tapping pill expands
+      // borderless editor & emoji panel cleanly.
       expect(find.byKey(const Key('x_reply_channel_badge')), findsOneWidget);
+      expect(find.byKey(const Key('x_reply_collapsed_trigger')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('x_reply_collapsed_trigger')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('x_reply_emoji_toggle')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('x_reply_emoji_panel')), findsOneWidget);

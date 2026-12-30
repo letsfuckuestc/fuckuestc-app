@@ -57,13 +57,22 @@ class XFeedCard extends ConsumerWidget {
     final showRecommendationReason = ref.watch(
       showRecommendationReasonProvider,
     );
+    final isWide = MediaQuery.sizeOf(context).width >= 720.0;
     final (topPad, bottomPad) = switch (density) {
-      CardDensity.compact => (8.0, 4.0),
-      CardDensity.standard => (11.0, 6.0),
-      CardDensity.comfortable => (14.0, 9.0),
+      CardDensity.compact => (isWide ? 9.0 : 7.0, isWide ? 4.0 : 2.0),
+      CardDensity.standard => (isWide ? 12.0 : 10.0, isWide ? 6.0 : 4.0),
+      CardDensity.comfortable => (isWide ? 14.0 : 13.0, isWide ? 8.0 : 7.0),
     };
+    final sidePad = isWide ? 16.0 : 12.0;
+    final avatarGutter = isWide ? 12.0 : 10.0;
     final isAnon = isAnonymousAuthor(name: item.author, authorId: item.authorId);
     final timeStr = formatRelativeTime(item.latestPostAt ?? item.createdAt);
+    final cleanSubject = item.subject.trim();
+    final cleanExcerpt = item.excerpt.trim();
+    final showExcerpt = cleanExcerpt.isNotEmpty && cleanExcerpt != cleanSubject;
+    final bodyInk = palette.isDark
+        ? palette.inkPrimary.withValues(alpha: 0.88)
+        : const Color(0xFF1F2933);
 
     final mediaItems = item.images
         .map(
@@ -91,9 +100,9 @@ class XFeedCard extends ConsumerWidget {
             ),
           ),
           padding: EdgeInsets.fromLTRB(
-            highlighted ? 9 : 12,
+            highlighted ? sidePad - 3 : sidePad,
             topPad,
-            14,
+            sidePad,
             bottomPad,
           ),
           child: Column(
@@ -119,7 +128,7 @@ class XFeedCard extends ConsumerWidget {
                           ),
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      SizedBox(width: avatarGutter),
                       Expanded(
                         child: Text(
                           item.whyShown!,
@@ -152,12 +161,13 @@ class XFeedCard extends ConsumerWidget {
                             () => context.push('/author/${item.authorId}'))
                         : null,
                   ),
-                  const SizedBox(width: 10),
+                  SizedBox(width: avatarGutter),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: <Widget>[
                         // Single-line compact X header: Bold Name + muted Forum · Time + flush-right ···
+                        // Height strictly matches text line (~20dp) so author aligns flush-top with avatar!
                         Row(
                           children: <Widget>[
                             Expanded(
@@ -183,7 +193,7 @@ class XFeedCard extends ConsumerWidget {
                                           style: TextStyle(
                                             fontSize: 15,
                                             fontWeight: FontWeight.w700,
-                                            height: 1.25,
+                                            height: 1.2,
                                             color: palette.inkPrimary,
                                           ),
                                           maxLines: 1,
@@ -197,7 +207,7 @@ class XFeedCard extends ConsumerWidget {
                                       ' · ',
                                       style: TextStyle(
                                         fontSize: 13.5,
-                                        height: 1.25,
+                                        height: 1.2,
                                         color: palette.inkSecondary,
                                       ),
                                     ),
@@ -215,7 +225,7 @@ class XFeedCard extends ConsumerWidget {
                                             style: TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w400,
-                                              height: 1.25,
+                                              height: 1.2,
                                               color: palette.inkSecondary,
                                             ),
                                             maxLines: 1,
@@ -232,7 +242,7 @@ class XFeedCard extends ConsumerWidget {
                                         ' · $timeStr',
                                         style: TextStyle(
                                           fontSize: 13.5,
-                                          height: 1.25,
+                                          height: 1.2,
                                           color: palette.inkSecondary,
                                           fontFeatures: XTheme.tabularFigures,
                                         ),
@@ -245,7 +255,7 @@ class XFeedCard extends ConsumerWidget {
                               ),
                             ),
                             Transform.translate(
-                              offset: const Offset(6, 0),
+                              offset: const Offset(4, 0),
                               child: _FeedMoreMenu(
                                 item: item,
                                 hepanUrl:
@@ -258,42 +268,42 @@ class XFeedCard extends ConsumerWidget {
 
                         const SizedBox(height: 2),
 
-                        // Crisp title + tight 2-line excerpt (no double-pill bloat)
+                        // Crisp title + high-contrast tight excerpt (deduped if identical to title)
                         Text(
                           item.subject,
                           style: TextStyle(
                             fontSize: 15,
-                            fontWeight: FontWeight.w600,
-                            height: 1.35,
+                            fontWeight: FontWeight.w700,
+                            height: 1.3,
                             color: palette.inkPrimary,
                           ),
                           maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
-                        if (item.excerpt.trim().isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 3),
+                        if (showExcerpt) ...<Widget>[
+                          const SizedBox(height: 2),
                           Text(
-                            item.excerpt.trim(),
+                            cleanExcerpt,
                             style: TextStyle(
-                              fontSize: 14.2,
-                              height: 1.38,
-                              color: palette.inkSecondary,
+                              fontSize: 14.5,
+                              height: 1.36,
+                              color: bodyInk,
                             ),
-                            maxLines: 2,
+                            maxLines: mediaItems.isEmpty ? 3 : 2,
                             overflow: TextOverflow.ellipsis,
                           ),
                         ],
 
-                        // Media Grid (1/2/3/4 rounded 16px)
+                        // Full-width wide single image OR horizontal swipeable carousel
                         if (mediaItems.isNotEmpty) ...<Widget>[
-                          const SizedBox(height: 8),
+                          const SizedBox(height: 7),
                           XMediaGrid(items: mediaItems),
                         ],
 
                         // Unread progress indicator (minimal inline accent text)
                         if (item.readProgress != null &&
                             item.readProgress!.unreadReplies > 0) ...<Widget>[
-                          const SizedBox(height: 5),
+                          const SizedBox(height: 4),
                           Text(
                             '读到 #${item.readProgress!.lastFloor} · '
                             '${item.readProgress!.unreadReplies} 条新回复',
@@ -308,16 +318,18 @@ class XFeedCard extends ConsumerWidget {
 
                         const SizedBox(height: 2),
 
-                        // Bottom 5-slot X action row spanning 100% edge-to-edge
+                        // Bottom 5-slot X action row spanning 100% edge-to-edge (compact X height)
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: <Widget>[
                             Transform.translate(
-                              offset: const Offset(-7, 0),
+                              offset: const Offset(-5, 0),
                               child: XActionIconButton(
                                 icon: Icons.chat_bubble_outline_rounded,
                                 activeColor: palette.actionReply,
                                 count: item.replyCount,
+                                iconSize: 17.5,
+                                compact: true,
                                 tooltip: '回复',
                                 semanticLabel: '回复 ${item.replyCount}',
                                 onTap: onReplyTap ??
@@ -329,6 +341,8 @@ class XFeedCard extends ConsumerWidget {
                             XActionIconButton(
                               icon: Icons.share_outlined,
                               activeColor: palette.actionShare,
+                              iconSize: 17.5,
+                              compact: true,
                               tooltip: '复制河畔链接',
                               semanticLabel: '分享',
                               onTap: () async {
@@ -349,6 +363,8 @@ class XFeedCard extends ConsumerWidget {
                               activeColor: palette.actionLike,
                               count: item.supportCount,
                               active: item.userReaction == 'support',
+                              iconSize: 17.5,
+                              compact: true,
                               tooltip: '赞',
                               semanticLabel: '赞 ${item.supportCount}',
                               onTap: onLikeTap,
@@ -359,17 +375,21 @@ class XFeedCard extends ConsumerWidget {
                               activeColor: palette.actionDislike,
                               count: item.opposeCount,
                               active: item.userReaction == 'against',
+                              iconSize: 17.5,
+                              compact: true,
                               tooltip: '踩',
                               semanticLabel: '踩 ${item.opposeCount}',
                               onTap: onDislikeTap,
                             ),
                             Transform.translate(
-                              offset: const Offset(7, 0),
+                              offset: const Offset(5, 0),
                               child: XActionIconButton(
                                 icon: Icons.bookmark_border_rounded,
                                 activeIcon: Icons.bookmark_rounded,
                                 activeColor: palette.actionBookmark,
                                 active: item.bookmarked,
+                                iconSize: 17.5,
+                                compact: true,
                                 alignEnd: true,
                                 tooltip: item.bookmarked ? '取消收藏' : '收藏',
                                 semanticLabel: item.bookmarked ? '已收藏' : '收藏',
@@ -408,16 +428,21 @@ class _FeedMoreMenu extends ConsumerWidget {
     return PopupMenuButton<String>(
       tooltip: '更多操作',
       padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-      icon: Icon(
-        Icons.more_horiz_rounded,
-        size: 18,
-        color: palette.inkSecondary,
-      ),
       color: palette.surface,
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(14),
         side: BorderSide(color: palette.divider),
+      ),
+      child: SizedBox(
+        width: 28,
+        height: 20,
+        child: Center(
+          child: Icon(
+            Icons.more_horiz_rounded,
+            size: 17,
+            color: palette.inkSecondary,
+          ),
+        ),
       ),
       onSelected: (value) async {
         switch (value) {

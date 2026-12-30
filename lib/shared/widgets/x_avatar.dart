@@ -98,6 +98,7 @@ class XNetworkImage extends ConsumerWidget {
     required this.url,
     this.fallbackUrls = const <String>[],
     this.fit = BoxFit.cover,
+    this.alignment = Alignment.center,
     this.width,
     this.height,
     this.placeholder,
@@ -114,6 +115,7 @@ class XNetworkImage extends ConsumerWidget {
   final String url;
   final List<String> fallbackUrls;
   final BoxFit fit;
+  final Alignment alignment;
   final double? width;
   final double? height;
   final Widget? placeholder;
@@ -158,6 +160,7 @@ class XNetworkImage extends ConsumerWidget {
             ? remainingFallbacks.sublist(1)
             : const <String>[],
         fit: fit,
+        alignment: alignment,
         width: width,
         height: height,
         placeholder: placeholder,
@@ -211,6 +214,7 @@ class XNetworkImage extends ConsumerWidget {
       cacheManager: effectiveManager,
       httpHeaders: safeHeaders,
       fit: fit,
+      alignment: alignment,
       width: width,
       height: height,
       memCacheWidth: memCacheWidth,

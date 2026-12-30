@@ -14,9 +14,9 @@ import 'x_pressable.dart';
 import 'x_toast.dart';
 
 /// Responsive breakpoint thresholds (aligned with official X desktop proportions):
-/// - Desktop 3-column (`>=1240px`): `260px` left nav + `640px` main + `350px` right sidebar (in `maxWidth: 1256`)
-/// - Desktop 2-column (`960–1239px`): `260px` left nav + `640px` main (in `maxWidth: 904`)
-/// - Tablet (`720–959px`): `76px` icon rail with tooltips + `640px` main
+/// - Desktop 3-column (`>=1240px`): `275px` left nav + `600px` main + `28px` gap + `350px` right sidebar (`maxWidth: 1255`)
+/// - Desktop 2-column (`960–1239px`): `275px` left nav + `600px` main (`maxWidth: 877`)
+/// - Tablet (`720–959px`): `76px` icon rail with tooltips + `600px` main
 /// - Mobile (`<720px`): icon-only 5-slot bottom bar (center Quick-Jump) + slide-in X Drawer (no floating FAB)
 const double kDesktopShellBreakpoint = 1240.0;
 const double kDesktopLeftNavBreakpoint = 960.0;
@@ -280,7 +280,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     final recentDetailPop = _lastDetailPopAt;
     if (recentDetailPop != null &&
         DateTime.now().difference(recentDetailPop) <
-            const Duration(milliseconds: 500)) {
+            const Duration(milliseconds: 750)) {
       return;
     }
 
@@ -589,14 +589,14 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
         body: Center(
           child: ConstrainedBox(
             constraints: BoxConstraints(
-              maxWidth: isDesktopThreeCol ? 1256 : 904,
+              maxWidth: isDesktopThreeCol ? 1255 : 877,
             ),
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 RepaintBoundary(
                   child: SizedBox(
-                    width: 260,
+                    width: 275,
                     child: _DesktopLeftNav(
                       selectedIndex: widget.selectedBranchIndex,
                       onSelect: _handleBranchSelection,
@@ -611,7 +611,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                 ),
                 Expanded(
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
+                    constraints: const BoxConstraints(maxWidth: 600),
                     child: widget.body,
                   ),
                 ),
@@ -623,7 +623,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                 if (isDesktopThreeCol)
                   RepaintBoundary(
                     child: SizedBox(
-                      width: 350,
+                      width: 378,
                       child: _DesktopRightSidebar(
                         searchController: _rightSearchController,
                         searchFocusNode: _rightSearchFocusNode,
@@ -658,10 +658,11 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
             Expanded(
               child: Center(
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 640),
+                  constraints: const BoxConstraints(maxWidth: 600),
                   child: Container(
                     decoration: BoxDecoration(
                       border: Border(
+                        left: BorderSide(color: palette.divider),
                         right: BorderSide(color: palette.divider),
                       ),
                     ),
@@ -886,45 +887,52 @@ class _DesktopLeftNav extends ConsumerWidget {
 
                     const SizedBox(height: 16),
 
-                    // Primary CTA capsule button with `/` shortcut hint
-                    SizedBox(
-                      height: 48,
-                      child: FilledButton(
-                        onPressed: onQuickJump,
-                        style: FilledButton.styleFrom(
-                          shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(horizontal: 18),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: <Widget>[
-                            const Text(
-                              '直达 / 快捷搜索',
-                              style: TextStyle(
-                                fontSize: 15.5,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: const Text(
-                                '/',
+                    // Primary X monochrome ink pill CTA with `/` shortcut hint
+                    Padding(
+                      padding: const EdgeInsets.only(right: 12),
+                      child: SizedBox(
+                        height: 48,
+                        child: FilledButton(
+                          onPressed: onQuickJump,
+                          style: FilledButton.styleFrom(
+                            backgroundColor: palette.inkPrimary,
+                            foregroundColor: palette.surface,
+                            shape: const StadiumBorder(),
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                          ),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              const Text(
+                                '直达 / 快捷搜索',
                                 style: TextStyle(
-                                  fontSize: 12,
+                                  fontSize: 15.5,
                                   fontWeight: FontWeight.w700,
-                                  fontFeatures: XTheme.tabularFigures,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color:
+                                      palette.surface.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '/',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.surface,
+                                    fontFeatures: XTheme.tabularFigures,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
@@ -932,11 +940,9 @@ class _DesktopLeftNav extends ConsumerWidget {
                     const Spacer(),
                     const SizedBox(height: 16),
 
-                    // Bottom Current Account Card -> navigates to /profile
+                    // Bottom Current Account Pill (transparent at rest like X & Web)
                     XHoverSurface(
                       borderRadius: BorderRadius.circular(999),
-                      normalColor:
-                          palette.surfaceElevated.withValues(alpha: 0.55),
                       hoverColor: palette.surfaceHover,
                       onTap: () {
                         if (!session.isAuthenticated && !session.isDemoMode) {
@@ -1159,6 +1165,8 @@ class _TabletIconRail extends ConsumerWidget {
               child: FilledButton(
                 onPressed: onQuickJump,
                 style: FilledButton.styleFrom(
+                  backgroundColor: palette.inkPrimary,
+                  foregroundColor: palette.surface,
                   padding: EdgeInsets.zero,
                   minimumSize: const Size(48, 48),
                   shape: const CircleBorder(),
@@ -1271,21 +1279,44 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
 
     return SafeArea(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(20, 12, 12, 24),
+        padding: const EdgeInsets.fromLTRB(28, 10, 8, 24),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
-            // Explore / Quick-Jump Search Box
+            // X-style Crisp Bordered Search Pill
             TextField(
               controller: widget.searchController,
               focusNode: widget.searchFocusNode,
               textInputAction: TextInputAction.search,
               onSubmitted: (_) => _submit(),
+              style: TextStyle(fontSize: 14.5, color: palette.inkPrimary),
               decoration: InputDecoration(
+                filled: true,
+                fillColor: palette.surface,
                 hintText: '搜索帖子或粘贴河畔链接 (/)',
+                hintStyle: TextStyle(
+                  fontSize: 14.5,
+                  color: palette.inkSecondary,
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide(color: palette.borderStrong),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide(color: palette.borderStrong),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(999),
+                  borderSide: BorderSide(color: palette.accent, width: 1.5),
+                ),
                 prefixIcon: Icon(
                   Icons.search_rounded,
-                  size: 20,
+                  size: 19,
                   color: palette.inkSecondary,
                 ),
                 suffixIcon: _query.isNotEmpty
@@ -1341,114 +1372,10 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
 
             const SizedBox(height: 16),
 
-            // 河畔直连快捷状态卡
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: palette.surfaceElevated,
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: palette.divider),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Row(
-                    children: <Widget>[
-                      Container(
-                        width: 9,
-                        height: 9,
-                        decoration: BoxDecoration(
-                          color: dotColor,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          '河畔直连状态',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w800,
-                            color: palette.inkPrimary,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '外观显示',
-                        visualDensity: VisualDensity.compact,
-                        onPressed: () => showXDisplayDialog(context),
-                        icon: Icon(
-                          Icons.palette_outlined,
-                          size: 18,
-                          color: palette.inkSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  if (session.hepanSession == null && cloudSavedReady)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.statusConnected.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          '云端河畔已就绪',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w700,
-                            color: palette.statusConnected,
-                          ),
-                        ),
-                      ),
-                    ),
-                  Text(
-                    session.hepanSession != null
-                        ? '本机 IP 直连：@${session.hepanSession!.bbsUsername} · UID ${session.hepanSession!.bbsUid}'
-                        : (cloudSavedReady
-                            ? '云端河畔已就绪：@${binding!.bbsUsername} · UID ${binding.bbsUid}（已保存密码，可直接赞踩/回复）'
-                            : (binding != null
-                                ? '服务端已绑定 @${binding.bbsUsername} · UID ${binding.bbsUid}'
-                                : '赞 / 踩 / 回复优先由本机 IP 直发 bbs.uestc.edu.cn，亦可在云端保存密码。')),
-                    style: TextStyle(
-                      fontSize: 13,
-                      height: 1.4,
-                      color: palette.inkSecondary,
-                      fontFeatures: XTheme.tabularFigures,
-                    ),
-                  ),
-                  const SizedBox(height: 10),
-                  SizedBox(
-                    width: double.infinity,
-                    child: OutlinedButton(
-                      onPressed: () => context.push('/hepan-connect'),
-                      child: Text(
-                        session.hepanSession != null
-                            ? '管理河畔直连'
-                            : (cloudSavedReady
-                                ? '管理云端绑定 / 直连'
-                                : (binding != null
-                                    ? '升级本机直连 / 保存密码'
-                                    : '连接清水河畔')),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            const SizedBox(height: 16),
-
-            // 今日热榜 Card
+            // Card 1: 今日热榜 (pure surface + 1px divider + 20px X title)
             Container(
               decoration: BoxDecoration(
-                color: palette.surfaceElevated,
+                color: palette.surface,
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: palette.divider),
               ),
@@ -1456,12 +1383,13 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: <Widget>[
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
                     child: Text(
                       '今日热榜',
                       style: TextStyle(
-                        fontSize: 16,
+                        fontSize: 20,
                         fontWeight: FontWeight.w800,
+                        height: 1.2,
                         color: palette.inkPrimary,
                       ),
                     ),
@@ -1474,7 +1402,7 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                           child: Text(
                             '登录后实时查看清水河畔今日热榜',
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 13.5,
                               color: palette.inkSecondary,
                             ),
                           ),
@@ -1495,39 +1423,35 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: <Widget>[
-                                    Row(
-                                      children: <Widget>[
-                                        Text(
-                                          item.forumName.isEmpty
-                                              ? '热议'
-                                              : item.forumName,
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: palette.inkSecondary,
-                                          ),
-                                        ),
-                                        const Spacer(),
-                                        Text(
-                                          '${item.replyCount} 回复',
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: palette.inkSecondary,
-                                            fontFeatures: XTheme.tabularFigures,
-                                          ),
-                                        ),
-                                      ],
+                                    Text(
+                                      item.forumName.isEmpty
+                                          ? '热议趋势'
+                                          : '${item.forumName} · 趋势',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: palette.inkSecondary,
+                                      ),
                                     ),
-                                    const SizedBox(height: 3),
+                                    const SizedBox(height: 2),
                                     Text(
                                       item.subject,
                                       style: TextStyle(
-                                        fontSize: 14,
+                                        fontSize: 15,
                                         fontWeight: FontWeight.w700,
                                         color: palette.inkPrimary,
                                         height: 1.32,
                                       ),
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      '${item.replyCount} 条回复',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: palette.inkSecondary,
+                                        fontFeatures: XTheme.tabularFigures,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -1539,14 +1463,14 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                             ),
                             onTap: () => context.go('/explore'),
                             child: Padding(
-                              padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
                               child: Align(
                                 alignment: Alignment.centerLeft,
                                 child: Text(
-                                  '查看更多热榜',
+                                  '显示更多',
                                   style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                                    fontSize: 14.5,
+                                    fontWeight: FontWeight.w500,
                                     color: palette.accent,
                                   ),
                                 ),
@@ -1571,10 +1495,162 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                       child: Text(
                         '热榜加载失败，请稍后刷新',
                         style: TextStyle(
-                          fontSize: 13,
+                          fontSize: 13.5,
                           color: palette.inkSecondary,
                         ),
                       ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 16),
+
+            // Card 2: 河畔直连状态 (pure surface + X monochrome black pill CTA)
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+              decoration: BoxDecoration(
+                color: palette.surface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: palette.divider),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Container(
+                        width: 8,
+                        height: 8,
+                        decoration: BoxDecoration(
+                          color: dotColor,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '河畔直连状态',
+                          style: TextStyle(
+                            fontSize: 19,
+                            fontWeight: FontWeight.w800,
+                            height: 1.2,
+                            color: palette.inkPrimary,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '外观显示',
+                        visualDensity: VisualDensity.compact,
+                        onPressed: () => showXDisplayDialog(context),
+                        icon: Icon(
+                          Icons.palette_outlined,
+                          size: 18,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (session.hepanSession == null && cloudSavedReady)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: palette.statusConnected.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          '云端河畔已就绪',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.statusConnected,
+                          ),
+                        ),
+                      ),
+                    ),
+                  Text(
+                    session.hepanSession != null
+                        ? '本机 IP 直连：@${session.hepanSession!.bbsUsername} · UID ${session.hepanSession!.bbsUid}'
+                        : (cloudSavedReady
+                            ? '云端河畔已就绪：@${binding!.bbsUsername} · UID ${binding.bbsUid}'
+                            : (binding != null
+                                ? '已绑定 @${binding.bbsUsername} · UID ${binding.bbsUid}'
+                                : '赞 / 踩 / 回复优先由本机 IP 直发原站。')),
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      height: 1.4,
+                      color: palette.inkSecondary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: FilledButton(
+                      onPressed: () => context.push('/hepan-connect'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.inkPrimary,
+                        foregroundColor: palette.surface,
+                        shape: const StadiumBorder(),
+                        minimumSize: const Size(0, 36),
+                        padding: const EdgeInsets.symmetric(horizontal: 18),
+                        textStyle: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      child: Text(
+                        session.hepanSession != null
+                            ? '管理直连'
+                            : (cloudSavedReady
+                                ? '管理绑定'
+                                : (binding != null ? '开启直连' : '连接河畔')),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            const SizedBox(height: 14),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 4,
+                children: <Widget>[
+                  GestureDetector(
+                    onTap: () => context.push('/changelog'),
+                    child: Text(
+                      '版本记录',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
+                    onTap: () => showXDisplayDialog(context),
+                    child: Text(
+                      '外观显示',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  Text(
+                    '© 清水河畔',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: palette.inkTertiary,
                     ),
                   ),
                 ],

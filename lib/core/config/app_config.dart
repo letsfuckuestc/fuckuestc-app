@@ -20,6 +20,7 @@ class AppConfig {
   });
 
   static const String defaultBbsOrigin = 'https://bbs.fuckuestc.com';
+  static const String defaultDownloadOrigin = 'https://download.fuckuestc.com';
   static const String defaultAccountOrigin = 'https://account.fuckuestc.com';
   static const String defaultHepanOrigin = 'https://bbs.uestc.edu.cn';
   static const String defaultOAuthClientId = 'fuckuestc-app';
@@ -30,7 +31,7 @@ class AppConfig {
   static const String defaultUserAgent = 'FuckUESTC-App/$defaultAppVersion';
   static const String defaultGithubRepo = 'letsfuckuestc/fuckuestc-app';
   static const String defaultUpdateManifestUrl =
-      '$defaultBbsOrigin/app/releases/latest.json';
+      '$defaultDownloadOrigin/app/releases/latest.json';
 
   /// Qingshuihepan "Secret Garden" forum ID where anonymous replies are allowed.
   static const int secretGardenForumId = 371;
@@ -81,6 +82,12 @@ class AppConfig {
         defaultBbsOrigin,
       ),
     );
+    final downloadOrigin = _trimTrailingSlash(
+      envOr(
+        const String.fromEnvironment('DOWNLOAD_ORIGIN'),
+        bbsOrigin == defaultBbsOrigin ? defaultDownloadOrigin : bbsOrigin,
+      ),
+    );
     return AppConfig(
       bbsOrigin: bbsOrigin,
       accountOrigin: _trimTrailingSlash(
@@ -115,11 +122,13 @@ class AppConfig {
       githubRepo: githubRepo,
       updateManifestUrl: envOr(
         const String.fromEnvironment('UPDATE_MANIFEST_URL'),
-        '$bbsOrigin/app/releases/latest.json',
+        '$downloadOrigin/app/releases/latest.json',
       ),
     );
   }
 
+  String get bbsFallbackManifestUrl =>
+      '$normalizedBbsOrigin/app/releases/latest.json';
   String get githubLatestManifestUrl =>
       'https://github.com/$githubRepo/releases/latest/download/latest.json';
   String get githubLatestReleaseApiUrl =>

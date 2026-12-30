@@ -388,12 +388,17 @@ void main() {
     });
 
     test(
-        'defaults to self-hosted bbs.fuckuestc.com manifest, accelerates via 4-way Range slices, supports 206 resume & mirror fallback',
+        'defaults to direct-TCP download.fuckuestc.com manifest, accelerates via 4-way Range slices, supports 206 resume & mirror fallback',
         () async {
-      // 1. Default AppConfig points primary update manifest to self-hosted mirror.
+      // 1. Default AppConfig points primary update manifest to direct-TCP origin
+      //    with bbs.fuckuestc.com and GitHub as fallbacks.
       const defaultCfg = AppConfig();
       expect(
         defaultCfg.updateManifestUrl,
+        'https://download.fuckuestc.com/app/releases/latest.json',
+      );
+      expect(
+        defaultCfg.bbsFallbackManifestUrl,
         'https://bbs.fuckuestc.com/app/releases/latest.json',
       );
       expect(

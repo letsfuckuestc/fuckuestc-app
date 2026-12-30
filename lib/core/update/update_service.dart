@@ -26,9 +26,10 @@ class UpdateSecurityException implements Exception {
 /// Cross-platform in-app updater service (Android / Windows / Linux).
 ///
 /// Features:
-/// - Prefers our self-hosted release mirror (`bbs.fuckuestc.com/app/releases/latest.json`)
-///   and falls back cleanly to GitHub Releases `latest.json` and GitHub Releases API
-///   + `SHA256SUMS.txt`.
+/// - Prefers our direct-TCP self-hosted release origin
+///   (`download.fuckuestc.com/app/releases/latest.json`), falling back cleanly
+///   to `bbs.fuckuestc.com/app/releases/latest.json`, GitHub Releases
+///   `latest.json`, and GitHub Releases API + `SHA256SUMS.txt`.
 /// - Accelerates large package downloads with 4-way parallel HTTP `Range` slices
 ///   when supported by the server, plus HTTP `Range` + `If-Range` resumable
 ///   downloads (preserving `.part` across transient drops) and automatic mirror ->
@@ -179,8 +180,8 @@ class AppUpdateService {
     return null;
   }
 
-  /// Fetches `latest.json` from the self-hosted mirror first, then GitHub
-  /// `latest.json`, then GitHub Releases API + `SHA256SUMS.txt`.
+  /// Fetches `latest.json` from the direct-TCP release origin first, then the
+  /// BBS mirror, then GitHub `latest.json`, then GitHub Releases API + `SHA256SUMS.txt`.
   Future<UpdateManifest> fetchManifest({CancelToken? cancelToken}) async {
     Object? primaryError;
     final manifestUrls = <String>[];
@@ -188,11 +189,15 @@ class AppUpdateService {
     if (primaryUrl.isNotEmpty) {
       manifestUrls.add(primaryUrl);
     }
-    final ghManifestUrl = _config.githubLatestManifestUrl.trim();
-    if (ghManifestUrl.isNotEmpty &&
-        ghManifestUrl != primaryUrl &&
-        !allowLoopbackHttpForTest) {
-      manifestUrls.add(ghManifestUrl);
+    if (!allowLoopbackHttpForTest) {
+      final bbsMirrorUrl = _config.bbsFallbackManifestUrl.trim();
+      if (bbsMirrorUrl.isNotEmpty && !manifestUrls.contains(bbsMirrorUrl)) {
+        manifestUrls.add(bbsMirrorUrl);
+      }
+      final ghManifestUrl = _config.githubLatestManifestUrl.trim();
+      if (ghManifestUrl.isNotEmpty && !manifestUrls.contains(ghManifestUrl)) {
+        manifestUrls.add(ghManifestUrl);
+      }
     }
 
     for (final url in manifestUrls) {

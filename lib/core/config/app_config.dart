@@ -30,7 +30,7 @@ class AppConfig {
   static const String defaultUserAgent = 'FuckUESTC-App/$defaultAppVersion';
   static const String defaultGithubRepo = 'letsfuckuestc/fuckuestc-app';
   static const String defaultUpdateManifestUrl =
-      'https://github.com/$defaultGithubRepo/releases/latest/download/latest.json';
+      '$defaultBbsOrigin/app/releases/latest.json';
 
   /// Qingshuihepan "Secret Garden" forum ID where anonymous replies are allowed.
   static const int secretGardenForumId = 371;
@@ -75,13 +75,14 @@ class AppConfig {
       const String.fromEnvironment('APP_VERSION'),
       defaultAppVersion,
     );
-    return AppConfig(
-      bbsOrigin: _trimTrailingSlash(
-        envOr(
-          const String.fromEnvironment('BBS_ORIGIN'),
-          defaultBbsOrigin,
-        ),
+    final bbsOrigin = _trimTrailingSlash(
+      envOr(
+        const String.fromEnvironment('BBS_ORIGIN'),
+        defaultBbsOrigin,
       ),
+    );
+    return AppConfig(
+      bbsOrigin: bbsOrigin,
       accountOrigin: _trimTrailingSlash(
         envOr(
           const String.fromEnvironment('ACCOUNT_ORIGIN'),
@@ -114,11 +115,13 @@ class AppConfig {
       githubRepo: githubRepo,
       updateManifestUrl: envOr(
         const String.fromEnvironment('UPDATE_MANIFEST_URL'),
-        'https://github.com/$githubRepo/releases/latest/download/latest.json',
+        '$bbsOrigin/app/releases/latest.json',
       ),
     );
   }
 
+  String get githubLatestManifestUrl =>
+      'https://github.com/$githubRepo/releases/latest/download/latest.json';
   String get githubLatestReleaseApiUrl =>
       'https://api.github.com/repos/$githubRepo/releases/latest';
   String get githubReleasesPageUrl => 'https://github.com/$githubRepo/releases';

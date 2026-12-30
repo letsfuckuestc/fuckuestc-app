@@ -186,7 +186,9 @@ class XUpdateDialog extends ConsumerWidget {
                         const SizedBox(width: 6),
                         Expanded(
                           child: Text(
-                            '${asset.kind.label}${asset.hasSha256 ? ' · SHA-256 校验' : ''}',
+                            '${asset.kind.label}'
+                            '${asset.url.contains('fuckuestc.com') ? ' · 本机高速分发' : ''}'
+                            '${asset.hasSha256 ? ' · SHA-256 校验' : ''}',
                             style: TextStyle(
                               fontSize: 12,
                               color: palette.inkSecondary,
@@ -242,10 +244,22 @@ class XUpdateDialog extends ConsumerWidget {
                   const SizedBox(height: 6),
                   Text(
                     switch (update.status) {
-                      AppUpdateStatus.downloading => update.totalBytes > 0
-                          ? '正在下载 ${_formatBytes(update.receivedBytes)} / ${_formatBytes(update.totalBytes)}'
-                              ' (${((update.downloadProgress ?? 0) * 100).toStringAsFixed(0)}%)'
-                          : '正在下载 ${_formatBytes(update.receivedBytes)}…',
+                      AppUpdateStatus.downloading => () {
+                          final src =
+                              (update.downloadSourceLabel ?? '').isNotEmpty
+                                  ? '${update.downloadSourceLabel} · '
+                                  : '';
+                          final speed = update.bytesPerSecond > 0
+                              ? ' · ${_formatBytes(update.bytesPerSecond)}/s'
+                              : '';
+                          if (update.totalBytes > 0) {
+                            final pct = ((update.downloadProgress ?? 0) * 100)
+                                .toStringAsFixed(0);
+                            return '$src正在下载 ${_formatBytes(update.receivedBytes)} / '
+                                '${_formatBytes(update.totalBytes)} ($pct%)$speed';
+                          }
+                          return '$src正在下载 ${_formatBytes(update.receivedBytes)}…$speed';
+                        }(),
                       AppUpdateStatus.verifying => '下载完成，正在进行 SHA-256 完整性校验…',
                       AppUpdateStatus.installing => '校验通过，正在拉起系统安装升级…',
                       _ => '',

@@ -135,6 +135,8 @@ class ReleaseAsset {
     required this.kind,
     required this.filename,
     required this.url,
+    this.fallbackUrl,
+    this.mirrorCached = false,
     this.sha256,
     this.sizeBytes = 0,
   });
@@ -142,6 +144,8 @@ class ReleaseAsset {
   final UpdateAssetKind kind;
   final String filename;
   final String url;
+  final String? fallbackUrl;
+  final bool mirrorCached;
   final String? sha256;
   final int sizeBytes;
 
@@ -152,10 +156,14 @@ class ReleaseAsset {
     Map<String, dynamic> json,
   ) {
     final rawSha = jsonString(json['sha256'])?.trim().toLowerCase();
+    final rawFallback = jsonString(json['fallback_url'])?.trim();
     return ReleaseAsset(
       kind: kind,
       filename: jsonStringOr(json['filename']),
       url: jsonStringOr(json['url']),
+      fallbackUrl:
+          (rawFallback != null && rawFallback.isNotEmpty) ? rawFallback : null,
+      mirrorCached: jsonBool(json['mirror_cached']),
       sha256: (rawSha != null && rawSha.isNotEmpty) ? rawSha : null,
       sizeBytes: jsonIntOr(json['size'], 0),
     );
@@ -342,6 +350,8 @@ class AppUpdateState {
     this.result,
     this.receivedBytes = 0,
     this.totalBytes = 0,
+    this.bytesPerSecond = 0,
+    this.downloadSourceLabel,
     this.downloadedFilePath,
     this.manualInstruction,
     this.manualCommand,
@@ -353,6 +363,8 @@ class AppUpdateState {
   final UpdateCheckResult? result;
   final int receivedBytes;
   final int totalBytes;
+  final int bytesPerSecond;
+  final String? downloadSourceLabel;
   final String? downloadedFilePath;
   final String? manualInstruction;
   final String? manualCommand;
@@ -375,6 +387,9 @@ class AppUpdateState {
     UpdateCheckResult? result,
     int? receivedBytes,
     int? totalBytes,
+    int? bytesPerSecond,
+    String? downloadSourceLabel,
+    bool clearDownloadSourceLabel = false,
     String? downloadedFilePath,
     bool clearDownloadedFilePath = false,
     String? manualInstruction,
@@ -390,6 +405,10 @@ class AppUpdateState {
       result: result ?? this.result,
       receivedBytes: receivedBytes ?? this.receivedBytes,
       totalBytes: totalBytes ?? this.totalBytes,
+      bytesPerSecond: bytesPerSecond ?? this.bytesPerSecond,
+      downloadSourceLabel: clearDownloadSourceLabel
+          ? null
+          : (downloadSourceLabel ?? this.downloadSourceLabel),
       downloadedFilePath: clearDownloadedFilePath
           ? null
           : (downloadedFilePath ?? this.downloadedFilePath),

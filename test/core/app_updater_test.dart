@@ -386,5 +386,192 @@ void main() {
         isFalse,
       );
     });
+
+    test(
+        'defaults to self-hosted bbs.fuckuestc.com manifest, accelerates via 4-way Range slices, supports 206 resume & mirror fallback',
+        () async {
+      // 1. Default AppConfig points primary update manifest to self-hosted mirror.
+      const defaultCfg = AppConfig();
+      expect(
+        defaultCfg.updateManifestUrl,
+        'https://bbs.fuckuestc.com/app/releases/latest.json',
+      );
+      expect(
+        defaultCfg.githubLatestManifestUrl,
+        'https://github.com/letsfuckuestc/fuckuestc-app/releases/latest/download/latest.json',
+      );
+
+      // 2. Build a 128 KiB synthetic release package.
+      final payload = List<int>.generate(128 * 1024, (i) => (i * 31 + 7) & 0xff);
+      final goodSha = sha256.convert(payload).toString();
+
+      var rangeRequests = 0;
+      var resumeRequests = 0;
+      var failPrimaryMirror = false;
+      var truncatePrimaryMirror = false;
+      var fallbackHits = 0;
+      const cdnEtag = '"cdn-opaque-etag-99"';
+
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(server.close);
+      final baseUrl = 'http://127.0.0.1:${server.port}';
+
+      server.listen((req) async {
+        final path = req.uri.path;
+        if (path == '/mirror/pkg.apk' || path == '/fallback/pkg.apk') {
+          if (path == '/mirror/pkg.apk' && failPrimaryMirror) {
+            req.response.statusCode = 503;
+            await req.response.close();
+            return;
+          }
+          if (path == '/mirror/pkg.apk' && truncatePrimaryMirror) {
+            if (req.method == 'HEAD') {
+              // Simulate no Range support so single-stream runs and truncates early.
+              req.response.headers.contentLength = payload.length;
+              await req.response.close();
+              return;
+            }
+            // Send only first 20 KiB cleanly (chunked) without full payload.
+            req.response.add(payload.sublist(0, 20 * 1024));
+            await req.response.close();
+            return;
+          }
+          if (path == '/fallback/pkg.apk') {
+            fallbackHits += 1;
+          }
+          req.response.headers.set('accept-ranges', 'bytes');
+          req.response.headers.set('etag', cdnEtag);
+          if (req.method == 'HEAD') {
+            req.response.headers.contentLength = payload.length;
+            await req.response.close();
+            return;
+          }
+          final ifRange = req.headers.value('if-range');
+          final range = req.headers.value('range');
+          final ifRangeOk = ifRange == null || ifRange == cdnEtag;
+          if (range != null && range.startsWith('bytes=') && ifRangeOk) {
+            final spec = range.substring(6).split('-');
+            final start = int.parse(spec[0]);
+            final end = spec[1].isEmpty ? payload.length - 1 : int.parse(spec[1]);
+            if (spec[1].isEmpty && start > 0) {
+              resumeRequests += 1;
+            } else {
+              rangeRequests += 1;
+            }
+            final slice = payload.sublist(start, end + 1);
+            req.response.statusCode = 206;
+            req.response.headers.set(
+              'content-range',
+              'bytes $start-$end/${payload.length}',
+            );
+            req.response.headers.contentLength = slice.length;
+            req.response.add(slice);
+            await req.response.close();
+            return;
+          }
+          req.response.headers.contentLength = payload.length;
+          req.response.add(payload);
+          await req.response.close();
+          return;
+        }
+        req.response.statusCode = 404;
+        await req.response.close();
+      });
+
+      final tempDir = await Directory.systemTemp.createTemp('fu_updater_opt_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final service = AppUpdateService(
+        config: AppConfig(
+          appVersion: '0.2.0',
+          updateManifestUrl: '$baseUrl/app/releases/latest.json',
+        ),
+        installer: _FakeInstaller(
+          platform: const UpdatePlatformInfo(
+            isAndroid: true,
+            isWindows: false,
+            isLinux: false,
+            androidAbis: <String>['arm64-v8a'],
+          ),
+        ),
+        proxyConfig: ProxyEndpointConfig.direct,
+        updatesDirectoryProvider: () async => tempDir,
+        allowLoopbackHttpForTest: true,
+        parallelChunkThresholdBytes: 32 * 1024,
+      );
+
+      // A. Fresh large download triggers 4 parallel Range requests & verifies SHA-256.
+      final sourcesA = <String>[];
+      final parallelFile = await service.downloadAndVerify(
+        asset: ReleaseAsset(
+          kind: UpdateAssetKind.androidArm64,
+          filename: 'parallel-v0.2.7.apk',
+          url: '$baseUrl/mirror/pkg.apk',
+          fallbackUrl: '$baseUrl/fallback/pkg.apk',
+          sha256: goodSha,
+          sizeBytes: payload.length,
+        ),
+        onSourceChanged: sourcesA.add,
+        onProgress: (_, __) {},
+      );
+      expect(rangeRequests, 4);
+      expect(sourcesA, <String>['本机加速源']);
+      expect(await AppUpdateService.computeFileSha256(parallelFile), goodSha);
+
+      // B. Pre-existing .part + matching .sha256 resumes cleanly via HTTP 206 Range.
+      final resumePart = File('${tempDir.path}/resume-v0.2.7.apk.part');
+      final resumeSha = File('${tempDir.path}/resume-v0.2.7.apk.part.sha256');
+      await resumePart.writeAsBytes(payload.sublist(0, 40 * 1024));
+      await resumeSha.writeAsString('$goodSha\n');
+
+      final resumedFile = await service.downloadAndVerify(
+        asset: ReleaseAsset(
+          kind: UpdateAssetKind.androidArm64,
+          filename: 'resume-v0.2.7.apk',
+          url: '$baseUrl/mirror/pkg.apk',
+          sha256: goodSha,
+          sizeBytes: payload.length,
+        ),
+        onProgress: (_, __) {},
+      );
+      expect(resumeRequests, 1);
+      expect(await AppUpdateService.computeFileSha256(resumedFile), goodSha);
+
+      // C. Primary mirror 503 automatically falls back to fallbackUrl.
+      failPrimaryMirror = true;
+      final fallbackFile = await service.downloadAndVerify(
+        asset: ReleaseAsset(
+          kind: UpdateAssetKind.androidArm64,
+          filename: 'fallback-v0.2.7.apk',
+          url: '$baseUrl/mirror/pkg.apk',
+          fallbackUrl: '$baseUrl/fallback/pkg.apk',
+          sha256: goodSha,
+          sizeBytes: payload.length,
+        ),
+        onProgress: (_, __) {},
+      );
+      expect(fallbackHits, greaterThanOrEqualTo(1));
+      expect(await AppUpdateService.computeFileSha256(fallbackFile), goodSha);
+
+      // D. Cleanly truncated primary response recovers via fallback instead of deleting .part.
+      failPrimaryMirror = false;
+      truncatePrimaryMirror = true;
+      final hitsBeforeTrunc = fallbackHits;
+      final recoveredFile = await service.downloadAndVerify(
+        asset: ReleaseAsset(
+          kind: UpdateAssetKind.androidArm64,
+          filename: 'truncated-v0.2.7.apk',
+          url: '$baseUrl/mirror/pkg.apk',
+          fallbackUrl: '$baseUrl/fallback/pkg.apk',
+          sha256: goodSha,
+          sizeBytes: payload.length,
+        ),
+        onProgress: (_, __) {},
+      );
+      expect(fallbackHits, greaterThan(hitsBeforeTrunc));
+      expect(await AppUpdateService.computeFileSha256(recoveredFile), goodSha);
+    });
   });
 }

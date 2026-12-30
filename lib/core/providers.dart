@@ -462,31 +462,73 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
       status: AppUpdateStatus.downloading,
       receivedBytes: 0,
       totalBytes: asset.sizeBytes,
+      bytesPerSecond: 0,
+      downloadSourceLabel: _service.describeDownloadSource(asset.url),
       clearErrorMessage: true,
       clearManualInstruction: true,
       clearManualCommand: true,
     );
 
+    final speedWatch = Stopwatch()..start();
+    var lastSampleMs = 0;
+    int? lastSampleBytes;
+    var smoothedBps = 0.0;
+
     try {
       final verifiedFile = await _service.downloadAndVerify(
         asset: asset,
         cancelToken: token,
+        onSourceChanged: (label) {
+          if (!mounted) return;
+          lastSampleMs = speedWatch.elapsedMilliseconds;
+          lastSampleBytes = null;
+          smoothedBps = 0.0;
+          state = state.copyWith(
+            downloadSourceLabel: label,
+            bytesPerSecond: 0,
+          );
+        },
         onProgress: (received, total) {
           if (!mounted) return;
+          final nowMs = speedWatch.elapsedMilliseconds;
+          if (lastSampleBytes == null) {
+            // Seed baseline from first callback so resumed .part bytes do not
+            // create an artificial speed spike.
+            lastSampleBytes = received;
+            lastSampleMs = nowMs;
+          } else {
+            final dtMs = nowMs - lastSampleMs;
+            if (dtMs >= 250) {
+              final deltaBytes = received - lastSampleBytes!;
+              if (deltaBytes >= 0) {
+                final instBps = deltaBytes * 1000.0 / dtMs;
+                smoothedBps = smoothedBps <= 0
+                    ? instBps
+                    : (smoothedBps * 0.65 + instBps * 0.35);
+              }
+              lastSampleMs = nowMs;
+              lastSampleBytes = received;
+            }
+          }
           state = state.copyWith(
             status: AppUpdateStatus.downloading,
             receivedBytes: received,
             totalBytes: total,
+            bytesPerSecond: smoothedBps.round(),
           );
         },
         onVerifying: () {
           if (!mounted) return;
-          state = state.copyWith(status: AppUpdateStatus.verifying);
+          state = state.copyWith(
+            status: AppUpdateStatus.verifying,
+            bytesPerSecond: 0,
+          );
         },
       );
       if (!mounted) return;
       state = state.copyWith(
         status: AppUpdateStatus.readyToInstall,
+        bytesPerSecond: 0,
         downloadedFilePath: verifiedFile.path,
       );
       await _runInstaller(asset: asset, verifiedFile: verifiedFile);
@@ -496,21 +538,25 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
         state = state.copyWith(
           status: AppUpdateStatus.available,
           receivedBytes: 0,
+          bytesPerSecond: 0,
           clearErrorMessage: true,
         );
         return;
       }
       state = state.copyWith(
         status: AppUpdateStatus.error,
-        errorMessage: '下载更新包失败，请检查网络连接或代理设置后重试。',
+        bytesPerSecond: 0,
+        errorMessage: '下载更新包失败，已保留已下载进度，点击重试可断点续传。',
       );
     } catch (err) {
       if (!mounted) return;
       state = state.copyWith(
         status: AppUpdateStatus.error,
+        bytesPerSecond: 0,
         errorMessage: _cleanError(err),
       );
     } finally {
+      speedWatch.stop();
       if (identical(_downloadCancelToken, token)) {
         _downloadCancelToken = null;
       }

@@ -128,9 +128,9 @@ void main() {
       expect(heartIcon.color, const Color(0xFFF91880));
 
       // Tap Dislike -> optimistic switch to oppose=1, support back to 42
-      await tester.tap(find.byIcon(Icons.thumb_down_outlined));
+      await tester.tap(find.byIcon(Icons.thumb_down_off_alt_outlined));
       await tester.pumpAndSettle();
-      expect(find.byIcon(Icons.thumb_down_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.thumb_down_alt_rounded), findsOneWidget);
       expect(find.text('42'), findsOneWidget);
       expect(find.text('1'), findsOneWidget);
     });

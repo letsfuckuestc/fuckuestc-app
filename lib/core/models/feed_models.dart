@@ -163,6 +163,7 @@ class FeedCardItem {
     required this.forumName,
     required this.subject,
     this.excerpt = '',
+    this.excerptTruncated = false,
     required this.author,
     this.authorId,
     this.avatarUrl,
@@ -186,6 +187,7 @@ class FeedCardItem {
   final String forumName;
   final String subject;
   final String excerpt;
+  final bool excerptTruncated;
   final String author;
   final int? authorId;
   final String? avatarUrl;
@@ -219,6 +221,7 @@ class FeedCardItem {
       forumName: jsonStringOr(json['forum_name']),
       subject: jsonStringOr(json['subject']),
       excerpt: jsonStringOr(json['excerpt']),
+      excerptTruncated: jsonBool(json['excerpt_truncated']),
       author: jsonStringOr(json['author']),
       authorId: jsonInt(json['author_id']),
       avatarUrl: jsonString(json['avatar_url']),
@@ -248,6 +251,7 @@ class FeedCardItem {
         'forum_name': forumName,
         'subject': subject,
         'excerpt': excerpt,
+        if (excerptTruncated) 'excerpt_truncated': true,
         'author': author,
         'author_id': authorId,
         'avatar_url': avatarUrl,
@@ -272,6 +276,7 @@ class FeedCardItem {
     String? forumName,
     String? subject,
     String? excerpt,
+    bool? excerptTruncated,
     String? author,
     int? authorId,
     String? avatarUrl,
@@ -296,6 +301,7 @@ class FeedCardItem {
       forumName: forumName ?? this.forumName,
       subject: subject ?? this.subject,
       excerpt: excerpt ?? this.excerpt,
+      excerptTruncated: excerptTruncated ?? this.excerptTruncated,
       author: author ?? this.author,
       authorId: authorId ?? this.authorId,
       avatarUrl: avatarUrl ?? this.avatarUrl,
@@ -325,6 +331,7 @@ class FeedCardItem {
             other.forumName == forumName &&
             other.subject == subject &&
             other.excerpt == excerpt &&
+            other.excerptTruncated == excerptTruncated &&
             other.author == author &&
             other.authorId == authorId &&
             other.avatarUrl == avatarUrl &&
@@ -350,6 +357,7 @@ class FeedCardItem {
         forumName,
         subject,
         excerpt,
+        excerptTruncated,
         author,
         authorId,
         avatarUrl,

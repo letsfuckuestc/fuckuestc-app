@@ -24,17 +24,21 @@ class _MediaCarouselScrollBehavior extends MaterialScrollBehavior {
       };
 }
 
-/// X-style full-width landscape media display & horizontal swipeable multi-image
-/// carousel:
+/// X-style full-width media display, 2-up portrait split, & horizontal
+/// swipeable multi-image carousel:
 /// - **Single image (`count == 1`)**: always spans 100% of the content column
 ///   width (never shrinks horizontally narrower than text), clamps aspect ratio
-///   to a wide landscape band (`[minSingleAspect, 2.0]`, default `1.33..2.0`)
-///   and caps height cleanly (`maxSingleHeight`, default `245px`) with top-biased
-///   crop for tall portrait screenshots so headers/tables stay legible.
-/// - **Multi-image (`count >= 2`)**: X-inspired horizontal swipeable carousel
-///   (`PageView.builder` with `padEnds: false`, right-edge peek of the next
-///   photo, 1:1 finger drag + velocity snap, subtle `1 / N` counter badge, and
-///   mouse hover prev/next arrows on desktop).
+///   to `[minSingleAspect, 2.05]` (default `1.05..2.05`) and caps height cleanly
+///   (`maxSingleHeight`, default `275px` mobile / `350px` desktop) with strict
+///   top alignment (`Alignment.topCenter`) and a subtle `长图` badge for tall
+///   screenshots so headers/tables stay legible.
+/// - **2-up portrait split (`count == 2`, both portrait)**: renders X-style
+///   side-by-side 50/50 cards (`4px` gap, top-aligned) so paired mobile
+///   screenshots are readable immediately without swiping.
+/// - **Multi-image carousel (`count >= 3` or landscape/mixed pair)**: horizontal
+///   swipeable carousel (`PageView.builder` with `padEnds: false`, right-edge
+///   peek of the next photo, 1:1 finger drag + velocity snap, left-anchored
+///   `1 / N` badge on the active card, and desktop hover prev/next arrows).
 /// - Tapping any image launches [XLightbox] at that exact index with zero-flicker
 ///   Hero transition and swipe across all images in the group.
 class XMediaGrid extends StatefulWidget {
@@ -42,9 +46,9 @@ class XMediaGrid extends StatefulWidget {
     super.key,
     required this.items,
     this.borderRadius = 14.0,
-    this.maxSingleHeight = 245.0,
-    this.minSingleAspect = 4 / 3,
-    this.maxCarouselHeight = 235.0,
+    this.maxSingleHeight = 275.0,
+    this.minSingleAspect = 1.05,
+    this.maxCarouselHeight = 240.0,
     this.lightboxItems,
     this.lightboxIndexOffset = 0,
   });
@@ -54,8 +58,8 @@ class XMediaGrid extends StatefulWidget {
   final double maxSingleHeight;
 
   /// Lower bound for single-image aspect ratio (`width / height`).
-  /// Defaults to `4 / 3` (`1.333`) so vertical screenshots display as wide,
-  /// X-style landscape cards in the feed instead of tall narrow pillars.
+  /// Defaults to `1.05` so vertical screenshots display generously from the top
+  /// without turning into tall narrow pillars.
   final double minSingleAspect;
 
   /// Upper height cap for multi-image carousel cards.
@@ -96,8 +100,13 @@ class _XMediaGridState extends State<XMediaGrid> {
     }
   }
 
+  bool get _useTwoUpPortraitSplit =>
+      widget.items.length == 2 &&
+      _isPortraitLike(widget.items[0]) &&
+      _isPortraitLike(widget.items[1]);
+
   void _syncPageController() {
-    if (widget.items.length >= 2) {
+    if (widget.items.length >= 2 && !_useTwoUpPortraitSplit) {
       _pageController ??= PageController(
         viewportFraction: _carouselViewportFraction,
       );
@@ -150,7 +159,7 @@ class _XMediaGridState extends State<XMediaGrid> {
         item.height! > 0) {
       return item.width! / item.height!;
     }
-    if (item.aspectMode.startsWith('portra')) {
+    if (item.aspectMode == 'portrait') {
       return 3 / 4;
     }
     if (item.aspectMode == 'square') {
@@ -166,7 +175,9 @@ class _XMediaGridState extends State<XMediaGrid> {
         item.height! > 0) {
       return item.width! < item.height! * 0.92;
     }
-    return item.aspectMode.startsWith('portra');
+    // Note: backend legacy default `'portra'` means cover-fit photo, NOT
+    // portrait orientation; require exact `'portrait'` when dims are absent.
+    return item.aspectMode == 'portrait';
   }
 
   @override
@@ -175,29 +186,35 @@ class _XMediaGridState extends State<XMediaGrid> {
     if (widget.items.length == 1) {
       return _buildSingleImage(context, widget.items.first);
     }
+    if (_useTwoUpPortraitSplit) {
+      return _buildTwoUpPortraitSplit(context);
+    }
     return _buildMultiImageCarousel(context);
   }
 
   double _estimateColumnWidth(BuildContext context) {
     final screenW = MediaQuery.sizeOf(context).width;
     // Center column caps at 600px on tablet/desktop; subtract card horizontal
-    // padding + 40px avatar + gutter so heights match real column proportions
+    // padding + avatar + gutter so heights match real column proportions
     // while keeping O(1) intrinsic sizing (safe inside IntrinsicHeight!).
-    final colW = (screenW >= 720.0 ? 600.0 : screenW) - 74.0;
-    return colW.clamp(220.0, 526.0);
+    final colW = (screenW >= 720.0 ? 600.0 : screenW) - 78.0;
+    return colW.clamp(220.0, 522.0);
   }
 
   Widget _buildSingleImage(BuildContext context, XMediaItem item) {
     final palette = context.xPalette;
     final naturalAspect = _resolveNaturalAspect(item);
     final clampedAspect = naturalAspect.clamp(widget.minSingleAspect, 2.05);
-    final cropAlignment =
-        _isPortraitLike(item) ? const Alignment(0, -0.35) : Alignment.center;
+    final isPortrait = _isPortraitLike(item);
+    final isTallScreenshot = isPortrait && naturalAspect < 0.65;
+    final cropAlignment = (isPortrait || item.aspectMode == 'contain-plate')
+        ? Alignment.topCenter
+        : Alignment.center;
     final estW = _estimateColumnWidth(context);
     final responsiveMaxH = estW >= 440.0
-        ? (widget.maxSingleHeight < 340.0 ? 340.0 : widget.maxSingleHeight)
+        ? (widget.maxSingleHeight < 350.0 ? 350.0 : widget.maxSingleHeight)
         : widget.maxSingleHeight;
-    final targetHeight = (estW / clampedAspect).clamp(135.0, responsiveMaxH);
+    final targetHeight = (estW / clampedAspect).clamp(140.0, responsiveMaxH);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
@@ -220,7 +237,49 @@ class _XMediaGridState extends State<XMediaGrid> {
           alignment: cropAlignment,
           borderRadius: widget.borderRadius,
           drawBorder: false,
+          showLongBadge: isTallScreenshot,
         ),
+      ),
+    );
+  }
+
+  Widget _buildTwoUpPortraitSplit(BuildContext context) {
+    const gap = 4.0;
+    final estW = _estimateColumnWidth(context);
+    final tileW = (estW - gap) / 2.0;
+    final height = estW >= 440.0 ? 330.0 : (estW * 0.92).clamp(240.0, 295.0);
+
+    return SizedBox(
+      key: const Key('x_media_two_up_portrait'),
+      width: double.infinity,
+      height: height,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Expanded(
+            child: _buildTile(
+              context,
+              index: 0,
+              tileWidth: tileW,
+              alignment: Alignment.topCenter,
+              borderRadius: 12.0,
+              drawBorder: true,
+              showLongBadge: _resolveNaturalAspect(widget.items[0]) < 0.55,
+            ),
+          ),
+          const SizedBox(width: gap),
+          Expanded(
+            child: _buildTile(
+              context,
+              index: 1,
+              tileWidth: tileW,
+              alignment: Alignment.topCenter,
+              borderRadius: 12.0,
+              drawBorder: true,
+              showLongBadge: _resolveNaturalAspect(widget.items[1]) < 0.55,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -230,10 +289,10 @@ class _XMediaGridState extends State<XMediaGrid> {
     final ctrl = _pageController!;
     final estW = _estimateColumnWidth(context);
     final responsiveMaxCarouselH = estW >= 440.0
-        ? (widget.maxCarouselHeight < 275.0 ? 275.0 : widget.maxCarouselHeight)
+        ? (widget.maxCarouselHeight < 280.0 ? 280.0 : widget.maxCarouselHeight)
         : widget.maxCarouselHeight;
     final cardW = estW * _carouselViewportFraction - _carouselGap;
-    final height = (cardW / 1.32).clamp(155.0, responsiveMaxCarouselH);
+    final height = (cardW / 1.3).clamp(160.0, responsiveMaxCarouselH);
 
     return MouseRegion(
       onEnter: (e) {
@@ -268,9 +327,9 @@ class _XMediaGridState extends State<XMediaGrid> {
                 itemBuilder: (context, index) {
                   final isLast = index == count - 1;
                   final item = widget.items[index];
-                  final align = _isPortraitLike(item)
-                      ? const Alignment(0, -0.35)
-                      : Alignment.center;
+                  final isPortrait = _isPortraitLike(item);
+                  final align =
+                      isPortrait ? Alignment.topCenter : Alignment.center;
 
                   return Padding(
                     padding: EdgeInsets.only(
@@ -283,16 +342,18 @@ class _XMediaGridState extends State<XMediaGrid> {
                       alignment: align,
                       borderRadius: 12.0,
                       drawBorder: true,
+                      showLongBadge:
+                          isPortrait && _resolveNaturalAspect(item) < 0.55,
                     ),
                   );
                 },
               ),
             ),
 
-            // Compact tabular 1 / N indicator pill
+            // Compact tabular 1 / N indicator pill anchored to active card left
             Positioned(
               top: 8,
-              right: 8,
+              left: 8,
               child: IgnorePointer(
                 child: Container(
                   key: const Key('x_media_carousel_counter'),
@@ -301,7 +362,7 @@ class _XMediaGridState extends State<XMediaGrid> {
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.black.withValues(alpha: 0.62),
+                    color: Colors.black.withValues(alpha: 0.56),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
@@ -309,7 +370,7 @@ class _XMediaGridState extends State<XMediaGrid> {
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 11.5,
-                      fontWeight: FontWeight.w700,
+                      fontWeight: FontWeight.w600,
                       height: 1.15,
                       fontFeatures: XTheme.tabularFigures,
                     ),
@@ -360,6 +421,7 @@ class _XMediaGridState extends State<XMediaGrid> {
     required Alignment alignment,
     required double borderRadius,
     required bool drawBorder,
+    bool showLongBadge = false,
   }) {
     final palette = context.xPalette;
     final item = widget.items[index];
@@ -386,6 +448,37 @@ class _XMediaGridState extends State<XMediaGrid> {
         memCacheWidth: memWidth,
       ),
     );
+
+    if (showLongBadge) {
+      content = Stack(
+        fit: StackFit.expand,
+        children: <Widget>[
+          content,
+          Positioned(
+            right: 8,
+            bottom: 8,
+            child: IgnorePointer(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: Colors.black.withValues(alpha: 0.56),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text(
+                  '长图',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    }
 
     if (drawBorder) {
       content = ClipRRect(

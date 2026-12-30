@@ -2573,7 +2573,7 @@ class _OpPostBlock extends ConsumerWidget {
 
     return AnimatedContainer(
       duration: xMotionDuration(context, const Duration(milliseconds: 350)),
-      padding: const EdgeInsets.fromLTRB(16, 14, 14, 4),
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
       decoration: BoxDecoration(
         color: highlighted
             ? palette.accentSoft.withValues(alpha: 0.38)
@@ -2702,9 +2702,9 @@ class _OpPostBlock extends ConsumerWidget {
                 Text(
                   thread.subject,
                   style: TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
-                    height: 1.32,
+                    fontSize: 18.5,
+                    fontWeight: FontWeight.w700,
+                    height: 1.38,
                     color: palette.inkPrimary,
                   ),
                 ),
@@ -2719,7 +2719,7 @@ class _OpPostBlock extends ConsumerWidget {
                   onMentionNameTap: onMentionNameTap,
                   baseStyle: TextStyle(
                     fontSize: 15.5,
-                    height: 1.54,
+                    height: 1.62,
                     color: palette.inkPrimary,
                   ),
                 ),
@@ -3045,7 +3045,7 @@ class _ReplyPostTile extends ConsumerWidget {
                 : null),
         border: Border(bottom: BorderSide(color: palette.divider)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 4),
+      padding: const EdgeInsets.fromLTRB(15, 13, 15, 6),
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3100,7 +3100,7 @@ class _ReplyPostTile extends ConsumerWidget {
                 ],
               ),
             ),
-            const SizedBox(width: 10),
+            const SizedBox(width: 12),
 
             // Right body column
             Expanded(
@@ -3274,7 +3274,7 @@ class _ReplyPostTile extends ConsumerWidget {
                     ),
                   ],
 
-                  const SizedBox(height: 3),
+                  const SizedBox(height: 5),
 
                   // Floor body (fully selectable & copyable via SelectionArea!)
                   SelectionArea(
@@ -3286,11 +3286,16 @@ class _ReplyPostTile extends ConsumerWidget {
                       highlightQuery: highlightQuery,
                       onQuoteJump: onQuoteJump,
                       onMentionNameTap: onMentionNameTap,
+                      baseStyle: TextStyle(
+                        fontSize: 15,
+                        height: 1.58,
+                        color: palette.inkPrimary,
+                      ),
                     ),
                   ),
 
                   if (extraImages.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 9),
                     XMediaGrid(
                       items: extraImages,
                       minSingleAspect: 1.0,
@@ -3302,11 +3307,11 @@ class _ReplyPostTile extends ConsumerWidget {
 
                   // BUG-5 fix: render non-image attachment cards on reply floors too!
                   if (nonImageFiles.isNotEmpty) ...<Widget>[
-                    const SizedBox(height: 7),
+                    const SizedBox(height: 8),
                     ThreadAttachmentChips(attachments: nonImageFiles),
                   ],
 
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 5),
 
                   // Full-width edge-to-edge X 5-slot reply action bar
                   Row(

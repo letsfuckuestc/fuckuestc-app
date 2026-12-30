@@ -350,8 +350,12 @@ class _XActionIconButtonState extends State<XActionIconButton>
         final hovered = (bits & 1) != 0;
         final pressed = (bits & 2) != 0;
         final isHighlighted = widget.active || hovered;
-        final fgColor =
-            isHighlighted ? widget.activeColor : palette.inkSecondary;
+        final idleColor = widget.compact
+            ? (palette.isDark
+                ? palette.inkSecondary.withValues(alpha: 0.9)
+                : palette.inkTertiary)
+            : palette.inkSecondary;
+        final fgColor = isHighlighted ? widget.activeColor : idleColor;
 
         final circleSize = widget.compact ? 28.0 : 32.0;
 

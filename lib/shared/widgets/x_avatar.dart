@@ -357,21 +357,24 @@ class XAvatar extends ConsumerWidget {
             width: 0.5,
           ),
         ),
-        child: Image.asset(
-          assetPath,
-          key: Key(
-            effectiveAnon
-                ? 'x_avatar_anonymous_asset'
-                : 'x_avatar_default_asset',
-          ),
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => Center(
-            child: Icon(
-              Icons.person_rounded,
-              size: (size * 0.56).clamp(14.0, 42.0),
-              color: palette.inkSecondary,
+        child: Opacity(
+          opacity: 0.84,
+          child: Image.asset(
+            assetPath,
+            key: Key(
+              effectiveAnon
+                  ? 'x_avatar_anonymous_asset'
+                  : 'x_avatar_default_asset',
+            ),
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            errorBuilder: (_, __, ___) => Center(
+              child: Icon(
+                Icons.person_rounded,
+                size: (size * 0.56).clamp(14.0, 42.0),
+                color: palette.inkSecondary,
+              ),
             ),
           ),
         ),

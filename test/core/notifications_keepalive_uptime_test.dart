@@ -659,6 +659,76 @@ void main() {
       expect(status.lastStreakSeen, 9);
       expect(status.statusLabel, '9连保护跳过');
       expect(status.isActiveHealthy, isTrue);
+
+      // Uncapped server (max_daily_limit: null) supports both high limits (>500) and 0 (unlimited)
+      final highStatus = CloudWaterStatus.fromJson(<String, dynamic>{
+        'ok': true,
+        'limits': <String, dynamic>{'max_daily_limit': null},
+        'water': <String, dynamic>{'daily_limit': 10000, 'today_sent_count': 600},
+      });
+      expect(highStatus.maxDailyLimit, isNull);
+      expect(highStatus.dailyLimit, 10000);
+
+      final unlimitedStatus = CloudWaterStatus.fromJson(<String, dynamic>{
+        'ok': true,
+        'limits': <String, dynamic>{'max_daily_limit': null},
+        'water': <String, dynamic>{'daily_limit': 0, 'today_sent_count': 12},
+      });
+      expect(unlimitedStatus.maxDailyLimit, isNull);
+      expect(unlimitedStatus.dailyLimit, 0);
+    });
+
+    testWidgets(
+        'NotificationsScreen renders unlimited daily limit (0) without upper cap',
+        (tester) async {
+      const unlimitedWater = CloudWaterStatus(
+        whitelisted: true,
+        bbsBound: true,
+        credValid: true,
+        savedPasswordEnabled: true,
+        allowedThreads: <WaterAllowedThread>[
+          WaterAllowedThread(threadId: 2234791, label: '官方 16 号大红楼'),
+        ],
+        enabled: true,
+        threadId: 2234791,
+        dailyLimit: 0,
+        todaySentCount: 12,
+        lastStatus: 'ok',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            cloudWaterProvider.overrideWith((ref) async => unlimitedWater),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('12 条 · 不限'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
+      await tester.pumpAndSettle();
+      expect(find.text('单日上限 (0=不限)'), findsOneWidget);
+
+      // Clearing daily limit must NOT silently submit 0 (unlimited)
+      await tester.enterText(
+        find.byKey(const Key('notif_water_daily_input')),
+        '',
+      );
+      await tester.ensureVisible(find.text('保存参数'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存参数'));
+      await tester.pumpAndSettle();
+      expect(find.text('请输入有效的单日上限整数（显式填 0 表示不限）。'), findsOneWidget);
+      expect(tester.takeException(), isNull);
     });
 
     testWidgets(

@@ -502,7 +502,7 @@ class CloudWaterStatus {
     this.minIntervalSeconds = 30,
     this.maxIntervalSeconds = 86400,
     this.maxBurstCount = 9,
-    this.maxDailyLimit = 200,
+    this.maxDailyLimit,
     this.hardStreakLimit = 9,
     this.circuitBreakerRemaining = 0,
     this.enabled = false,
@@ -537,7 +537,7 @@ class CloudWaterStatus {
   final int minIntervalSeconds;
   final int maxIntervalSeconds;
   final int maxBurstCount;
-  final int maxDailyLimit;
+  final int? maxDailyLimit;
   final int hardStreakLimit;
   final int circuitBreakerRemaining;
   final bool enabled;
@@ -608,6 +608,16 @@ class CloudWaterStatus {
     final resolvedTid = rawTid > 0
         ? rawTid
         : (threads.isNotEmpty ? threads.first.threadId : 0);
+    final rawMaxDaily = jsonInt(lim['max_daily_limit']);
+    final resolvedMaxDaily =
+        (rawMaxDaily != null && rawMaxDaily > 0) ? rawMaxDaily : null;
+    final rawDaily = jsonInt(wa['daily_limit']);
+    var resolvedDaily =
+        (rawDaily == null || rawDaily < 0) ? 50 : rawDaily;
+    if (resolvedMaxDaily != null &&
+        (resolvedDaily == 0 || resolvedDaily > resolvedMaxDaily)) {
+      resolvedDaily = resolvedMaxDaily;
+    }
     return CloudWaterStatus(
       featureEnabled: jsonBool(json['feature_enabled'], fallback: true),
       whitelisted: jsonBool(json['whitelisted']),
@@ -618,14 +628,14 @@ class CloudWaterStatus {
       minIntervalSeconds: jsonIntOr(lim['min_interval_seconds'], 30),
       maxIntervalSeconds: jsonIntOr(lim['max_interval_seconds'], 86400),
       maxBurstCount: jsonIntOr(lim['max_burst_count'], 9),
-      maxDailyLimit: jsonIntOr(lim['max_daily_limit'], 200),
+      maxDailyLimit: resolvedMaxDaily,
       hardStreakLimit: jsonIntOr(lim['hard_streak_limit'], 9),
       circuitBreakerRemaining: jsonIntOr(json['circuit_breaker_remaining'], 0),
       enabled: jsonBool(wa['enabled']),
       threadId: resolvedTid,
       burstCount: jsonIntOr(wa['burst_count'], 1).clamp(1, 9),
       intervalSeconds: jsonIntOr(wa['interval_seconds'], 300).clamp(30, 86400),
-      dailyLimit: jsonIntOr(wa['daily_limit'], 50).clamp(1, 500),
+      dailyLimit: resolvedDaily,
       messageTemplate: jsonStringOr(wa['message_template'], '水水'),
       randomizeMessage: jsonBool(wa['randomize_message'], fallback: true),
       nextRunAt: jsonIntOr(wa['next_run_at'], 0),

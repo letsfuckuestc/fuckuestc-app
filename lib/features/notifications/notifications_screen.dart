@@ -1680,10 +1680,18 @@ class _WaterCardState extends State<_WaterCard> {
       );
       return;
     }
-    final daily = int.tryParse(_dailyCtrl.text.trim()) ?? 0;
-    if (daily < 1 || daily > st.maxDailyLimit) {
+    final rawDailyText = _dailyCtrl.text.trim();
+    final daily = rawDailyText.isEmpty ? null : int.tryParse(rawDailyText);
+    final maxDaily = st.maxDailyLimit;
+    if (daily == null || daily < 0 || daily > 9007199254740991) {
       setState(
-        () => _validationError = '单日上限须在 1–${st.maxDailyLimit} 之间。',
+        () => _validationError = '请输入有效的单日上限整数（显式填 0 表示不限）。',
+      );
+      return;
+    }
+    if (maxDaily != null && maxDaily > 0 && (daily == 0 || daily > maxDaily)) {
+      setState(
+        () => _validationError = '单日上限须在 1–$maxDaily 之间。',
       );
       return;
     }
@@ -1750,7 +1758,9 @@ class _WaterCardState extends State<_WaterCard> {
                           ),
                         ),
                         Text(
-                          '${st.todaySentCount}/${st.dailyLimit} 条',
+                          st.dailyLimit == 0
+                              ? '${st.todaySentCount} 条 · 不限'
+                              : '${st.todaySentCount}/${st.dailyLimit} 条',
                           style: TextStyle(
                             fontSize: 13.5,
                             fontWeight: FontWeight.w700,
@@ -1952,12 +1962,15 @@ class _WaterCardState extends State<_WaterCard> {
                                 const SizedBox(width: 10),
                                 Expanded(
                                   child: TextField(
+                                    key: const Key('notif_water_daily_input'),
                                     controller: _dailyCtrl,
                                     enabled: !widget.busy,
                                     keyboardType: TextInputType.number,
                                     decoration: InputDecoration(
-                                      labelText:
-                                          '单日上限 (1-${st.maxDailyLimit})',
+                                      labelText: st.maxDailyLimit != null &&
+                                              st.maxDailyLimit! > 0
+                                          ? '单日上限 (1-${st.maxDailyLimit})'
+                                          : '单日上限 (0=不限)',
                                       isDense: true,
                                     ),
                                   ),

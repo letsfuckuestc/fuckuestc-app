@@ -27,7 +27,7 @@ class AppConfig {
   static const String defaultOAuthRedirectUri =
       'com.fuckuestc.app://oauth/callback';
   static const String defaultOAuthScopes = 'read write';
-  static const String defaultAppVersion = '0.2.10';
+  static const String defaultAppVersion = '0.2.11';
   static const String defaultUserAgent = 'FuckUESTC-App/$defaultAppVersion';
   static const String defaultGithubRepo = 'letsfuckuestc/fuckuestc-app';
   static const String defaultUpdateManifestUrl =

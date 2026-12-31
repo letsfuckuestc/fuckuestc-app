@@ -1,7 +1,7 @@
 name: fuckuestc_app
 description: "清水河畔原生跨平台客户端（Android / Linux / Windows）"
 publish_to: 'none'
-version: 0.2.10+12
+version: 0.2.11+13
 
 environment:
   sdk: ^3.6.0

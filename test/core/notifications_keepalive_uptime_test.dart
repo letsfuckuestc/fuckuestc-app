@@ -615,5 +615,152 @@ void main() {
       expect(find.text('连接清水河畔以同步通知'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
+
+    test('CloudWaterStatus.fromJson parses allowed threads, limits, and 9-streak status',
+        () {
+      final status = CloudWaterStatus.fromJson(<String, dynamic>{
+        'ok': true,
+        'feature_enabled': true,
+        'whitelisted': true,
+        'bbs_bound': true,
+        'cred_valid': true,
+        'saved_password_enabled': true,
+        'allowed_threads': <dynamic>[
+          <String, dynamic>{'thread_id': 2234791, 'label': '官方 16 号大红楼'},
+        ],
+        'limits': <String, dynamic>{
+          'min_interval_seconds': 30,
+          'max_interval_seconds': 86400,
+          'max_burst_count': 9,
+          'max_daily_limit': 200,
+          'hard_streak_limit': 9,
+        },
+        'water': <String, dynamic>{
+          'enabled': true,
+          'thread_id': 2234791,
+          'burst_count': 3,
+          'interval_seconds': 600,
+          'daily_limit': 50,
+          'message_template': '水水',
+          'randomize_message': true,
+          'last_status': 'skipped_streak',
+          'last_streak_seen': 9,
+          'today_sent_count': 12,
+          'total_sent_count': 88,
+          'last_post_position': 742010,
+        },
+      });
+      expect(status.whitelisted, isTrue);
+      expect(status.hasUsableSession, isTrue);
+      expect(status.allowedThreads.single.threadId, 2234791);
+      expect(status.burstCount, 3);
+      expect(status.intervalSeconds, 600);
+      expect(status.todaySentCount, 12);
+      expect(status.lastStreakSeen, 9);
+      expect(status.statusLabel, '9连保护跳过');
+      expect(status.isActiveHealthy, isTrue);
+    });
+
+    testWidgets(
+        'NotificationsScreen renders DaHongLou auto-water card and expands controls cleanly',
+        (tester) async {
+      const sampleWater = CloudWaterStatus(
+        whitelisted: true,
+        bbsBound: true,
+        credValid: true,
+        savedPasswordEnabled: true,
+        allowedThreads: <WaterAllowedThread>[
+          WaterAllowedThread(threadId: 2234791, label: '官方 16 号大红楼'),
+        ],
+        enabled: true,
+        threadId: 2234791,
+        burstCount: 3,
+        todaySentCount: 5,
+        totalSentCount: 20,
+        lastStatus: 'ok',
+        lastStreakSeen: 2,
+        lastPostPosition: 742015,
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            cloudWaterProvider.overrideWith((ref) async => sampleWater),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('notif_water_card')), findsOneWidget);
+      expect(find.text('大红楼自动水水'), findsOneWidget);
+      expect(find.text('5/50 条'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
+      await tester.pumpAndSettle();
+
+      expect(find.text('目标帖 #2234791 ↗'), findsOneWidget);
+      expect(find.text('开启服务端自动水水'), findsOneWidget);
+      expect(find.text('保存参数'), findsOneWidget);
+      expect(find.text('立即试水 1 条'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'NotificationsScreen water card fits narrow short screen with long status and allows disabling when session expired',
+        (tester) async {
+      tester.view.physicalSize = const Size(320, 520);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const expiredActiveWater = CloudWaterStatus(
+        whitelisted: true,
+        bbsBound: true,
+        allowedThreads: <WaterAllowedThread>[
+          WaterAllowedThread(threadId: 2234791, label: '官方 16 号大红楼'),
+        ],
+        enabled: true,
+        threadId: 2234791,
+        lastStatus: 'thread_disallowed',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+            cloudWaterProvider.overrideWith((ref) async => expiredActiveWater),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: const NotificationsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Narrow header with long status label renders without overflow
+      expect(find.text('帖子不在允许列表'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
+      await tester.pumpAndSettle();
+
+      // Switch MUST remain enabled so user can still turn off an active schedule
+      // even after session expiration.
+      final sw = tester.widget<Switch>(
+        find.byKey(const Key('notif_water_enable_switch')),
+      );
+      expect(sw.onChanged, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
   });
 }

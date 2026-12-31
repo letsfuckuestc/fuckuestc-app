@@ -1303,6 +1303,48 @@ class FuckUestcClient {
     return CloudKeepaliveStatus.fromJson(data);
   }
 
+  /// `GET /api/bbs/water` — read whitelist 大红楼 auto-water config, allowed threads & status.
+  Future<CloudWaterStatus> fetchCloudWater() async {
+    final data = await getJsonMap('/api/bbs/water');
+    return CloudWaterStatus.fromJson(data);
+  }
+
+  /// `POST /api/bbs/water` — update 大红楼 auto-water settings & enabled switch.
+  Future<CloudWaterStatus> updateCloudWater({
+    bool? enabled,
+    int? threadId,
+    int? burstCount,
+    int? intervalSeconds,
+    int? dailyLimit,
+    String? messageTemplate,
+    bool? randomizeMessage,
+  }) async {
+    final data = await postJsonMap(
+      '/api/bbs/water',
+      body: <String, dynamic>{
+        if (enabled != null) 'enabled': enabled,
+        if (threadId != null) 'thread_id': threadId,
+        if (burstCount != null) 'burst_count': burstCount,
+        if (intervalSeconds != null) 'interval_seconds': intervalSeconds,
+        if (dailyLimit != null) 'daily_limit': dailyLimit,
+        if (messageTemplate != null) 'message_template': messageTemplate,
+        if (randomizeMessage != null) 'randomize_message': randomizeMessage,
+      },
+    );
+    return CloudWaterStatus.fromJson(data);
+  }
+
+  /// `POST /api/bbs/water/run` — trigger a single 9-streak-guarded water reply immediately.
+  Future<CloudWaterStatus> runCloudWaterOnce({int? threadId}) async {
+    final data = await postJsonMap(
+      '/api/bbs/water/run',
+      body: <String, dynamic>{
+        if (threadId != null && threadId > 0) 'thread_id': threadId,
+      },
+    );
+    return CloudWaterStatus.fromJson(data);
+  }
+
   /// `GET /api/uptime` — live X-style uptime & crawler/AI tagging success-rate telemetry.
   Future<UptimeSnapshot> fetchUptime({bool forceRefresh = false}) async {
     final data = await getJsonMap(

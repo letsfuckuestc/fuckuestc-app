@@ -49,6 +49,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   bool _markingAll = false;
   bool _keepaliveExpanded = false;
   bool _cloudBusy = false;
+  bool _waterExpanded = false;
+  bool _waterBusy = false;
   String? _error;
   bool _needsAuth = false;
   HepanNotificationsPage? _data;
@@ -347,6 +349,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     final auth = ref.watch(authSessionProvider);
     final localKa = ref.watch(localKeepaliveProvider);
     final cloudKaAsync = ref.watch(cloudKeepaliveProvider);
+    final cloudWaterAsync = ref.watch(cloudWaterProvider);
     final isMobile = MediaQuery.sizeOf(context).width < kTabletShellBreakpoint;
     final unreadVisible =
         _data?.items.where((it) => it.unread && it.id > 0).length ?? 0;
@@ -468,78 +471,206 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               ),
             ),
 
-            // Compact expandable Online-Time Keep-Alive bar (Dual-Mode)
-            _KeepaliveCard(
-              expanded: _keepaliveExpanded,
-              onToggleExpand: () =>
-                  setState(() => _keepaliveExpanded = !_keepaliveExpanded),
-              hasDirectSession: auth.hepanSession?.isValid ?? false,
-              localState: localKa,
-              cloudStatus: cloudKaAsync.valueOrNull,
-              cloudBusy: _cloudBusy,
-              onToggleLocal: (val) =>
-                  ref.read(localKeepaliveProvider.notifier).setEnabled(val),
-              onPingLocal: () =>
-                  ref.read(localKeepaliveProvider.notifier).pingNow(),
-              onToggleCloud: (val) async {
-                setState(() => _cloudBusy = true);
-                try {
-                  await ref
-                      .read(fuckUestcClientProvider)
-                      .updateCloudKeepalive(enabled: val);
-                  ref.invalidate(cloudKeepaliveProvider);
-                  if (mounted) {
-                    ref.read(xToastProvider.notifier).show(
-                          val ? '已开启云端 24×7 挂时长' : '已关闭云端挂时长',
-                          kind: XToastKind.success,
-                        );
-                  }
-                } on FuckUestcApiException catch (e) {
-                  if (mounted) {
-                    ref.read(xToastProvider.notifier).show(
-                          e.message,
-                          kind: XToastKind.warning,
-                        );
-                  }
-                } finally {
-                  if (mounted) setState(() => _cloudBusy = false);
-                }
-              },
-              onPingCloud: () async {
-                setState(() => _cloudBusy = true);
-                try {
-                  final res =
-                      await ref.read(fuckUestcClientProvider).pingCloudKeepalive();
-                  ref.invalidate(cloudKeepaliveProvider);
-                  if (mounted) {
-                    ref.read(xToastProvider.notifier).show(
-                          res.lastStatus == 'ok' || res.lastStatus == 'renewed'
-                              ? '云端心跳成功${res.lastOnlineHours != null ? ' · 在线 ${res.lastOnlineHours}h' : ''}'
-                              : (res.lastError.isNotEmpty
-                                  ? res.lastError
-                                  : '本次云端心跳未成功'),
-                          kind: (res.lastStatus == 'ok' ||
-                                  res.lastStatus == 'renewed')
-                              ? XToastKind.success
-                              : XToastKind.warning,
-                        );
-                  }
-                } on FuckUestcApiException catch (e) {
-                  if (mounted) {
-                    ref.read(xToastProvider.notifier).show(
-                          e.message,
-                          kind: XToastKind.warning,
-                        );
-                  }
-                } finally {
-                  if (mounted) setState(() => _cloudBusy = false);
-                }
-              },
-            ),
-
-            // Notification feed body
+            // Keep-Alive + DaHongLou Auto-Water + Notification feed sized against real remaining viewport
             Expanded(
-              child: _buildBody(context, palette),
+              child: LayoutBuilder(
+                builder: (context, viewportConstraints) {
+                  final maxWaterExpandedHeight =
+                      (viewportConstraints.maxHeight - 130.0).clamp(0.0, 360.0);
+                  return Column(
+                    children: <Widget>[
+                      // Compact expandable Online-Time Keep-Alive bar (Dual-Mode)
+                      _KeepaliveCard(
+                        expanded: _keepaliveExpanded,
+                        onToggleExpand: () => setState(
+                          () => _keepaliveExpanded = !_keepaliveExpanded,
+                        ),
+                        hasDirectSession: auth.hepanSession?.isValid ?? false,
+                        localState: localKa,
+                        cloudStatus: cloudKaAsync.valueOrNull,
+                        cloudBusy: _cloudBusy,
+                        onToggleLocal: (val) => ref
+                            .read(localKeepaliveProvider.notifier)
+                            .setEnabled(val),
+                        onPingLocal: () =>
+                            ref.read(localKeepaliveProvider.notifier).pingNow(),
+                        onToggleCloud: (val) async {
+                          setState(() => _cloudBusy = true);
+                          try {
+                            await ref
+                                .read(fuckUestcClientProvider)
+                                .updateCloudKeepalive(enabled: val);
+                            if (!mounted) return;
+                            ref.invalidate(cloudKeepaliveProvider);
+                            ref.read(xToastProvider.notifier).show(
+                                  val ? '已开启云端 24×7 挂时长' : '已关闭云端挂时长',
+                                  kind: XToastKind.success,
+                                );
+                          } on FuckUestcApiException catch (e) {
+                            if (mounted) {
+                              ref.read(xToastProvider.notifier).show(
+                                    e.message,
+                                    kind: XToastKind.warning,
+                                  );
+                            }
+                          } finally {
+                            if (mounted) setState(() => _cloudBusy = false);
+                          }
+                        },
+                        onPingCloud: () async {
+                          setState(() => _cloudBusy = true);
+                          try {
+                            final res = await ref
+                                .read(fuckUestcClientProvider)
+                                .pingCloudKeepalive();
+                            if (!mounted) return;
+                            ref.invalidate(cloudKeepaliveProvider);
+                            ref.read(xToastProvider.notifier).show(
+                                  res.lastStatus == 'ok' ||
+                                          res.lastStatus == 'renewed'
+                                      ? '云端心跳成功${res.lastOnlineHours != null ? ' · 在线 ${res.lastOnlineHours}h' : ''}'
+                                      : (res.lastError.isNotEmpty
+                                          ? res.lastError
+                                          : '本次云端心跳未成功'),
+                                  kind: (res.lastStatus == 'ok' ||
+                                          res.lastStatus == 'renewed')
+                                      ? XToastKind.success
+                                      : XToastKind.warning,
+                                );
+                          } on FuckUestcApiException catch (e) {
+                            if (mounted) {
+                              ref.read(xToastProvider.notifier).show(
+                                    e.message,
+                                    kind: XToastKind.warning,
+                                  );
+                            }
+                          } finally {
+                            if (mounted) setState(() => _cloudBusy = false);
+                          }
+                        },
+                      ),
+
+                      // Compact expandable DaHongLou Auto-Water bar (Whitelist + Thread-Restricted + 9-Streak Safe)
+                      if (cloudWaterAsync.valueOrNull != null &&
+                          cloudWaterAsync.valueOrNull!.bbsBound)
+                        _WaterCard(
+                          key: ValueKey<String>(
+                            'water_card_${auth.bootstrap?.user.id ?? 0}_${auth.bbsBinding?.bbsUid ?? 0}',
+                          ),
+                          expanded: _waterExpanded,
+                          maxExpandedHeight: maxWaterExpandedHeight,
+                          onToggleExpand: () => setState(
+                            () => _waterExpanded = !_waterExpanded,
+                          ),
+                          status: cloudWaterAsync.valueOrNull!,
+                          busy: _waterBusy,
+                          onDisable: () async {
+                            setState(() => _waterBusy = true);
+                            try {
+                              final updated = await ref
+                                  .read(fuckUestcClientProvider)
+                                  .updateCloudWater(enabled: false);
+                              if (!mounted) return;
+                              ref.invalidate(cloudWaterProvider);
+                              ref.read(xToastProvider.notifier).show(
+                                    updated.message.isNotEmpty
+                                        ? updated.message
+                                        : '已关闭大红楼自动水水',
+                                    kind: XToastKind.success,
+                                  );
+                            } on FuckUestcApiException catch (e) {
+                              if (mounted) {
+                                ref.read(xToastProvider.notifier).show(
+                                      e.message,
+                                      kind: XToastKind.warning,
+                                    );
+                              }
+                            } finally {
+                              if (mounted) setState(() => _waterBusy = false);
+                            }
+                          },
+                          onSave: ({
+                            required bool enabled,
+                            required int threadId,
+                            required int burstCount,
+                            required int intervalSeconds,
+                            required int dailyLimit,
+                            required String messageTemplate,
+                            required bool randomizeMessage,
+                          }) async {
+                            setState(() => _waterBusy = true);
+                            try {
+                              final updated = await ref
+                                  .read(fuckUestcClientProvider)
+                                  .updateCloudWater(
+                                    enabled: enabled,
+                                    threadId: threadId,
+                                    burstCount: burstCount,
+                                    intervalSeconds: intervalSeconds,
+                                    dailyLimit: dailyLimit,
+                                    messageTemplate: messageTemplate,
+                                    randomizeMessage: randomizeMessage,
+                                  );
+                              if (!mounted) return;
+                              ref.invalidate(cloudWaterProvider);
+                              ref.read(xToastProvider.notifier).show(
+                                    updated.message.isNotEmpty
+                                        ? updated.message
+                                        : (enabled
+                                            ? '已开启大红楼自动水水'
+                                            : '已保存大红楼自动水水配置'),
+                                    kind: XToastKind.success,
+                                  );
+                            } on FuckUestcApiException catch (e) {
+                              if (mounted) {
+                                ref.read(xToastProvider.notifier).show(
+                                      e.message,
+                                      kind: XToastKind.warning,
+                                    );
+                              }
+                            } finally {
+                              if (mounted) setState(() => _waterBusy = false);
+                            }
+                          },
+                          onRunOnce: (threadId) async {
+                            setState(() => _waterBusy = true);
+                            try {
+                              final res = await ref
+                                  .read(fuckUestcClientProvider)
+                                  .runCloudWaterOnce(threadId: threadId);
+                              if (!mounted) return;
+                              ref.invalidate(cloudWaterProvider);
+                              ref.read(xToastProvider.notifier).show(
+                                    res.message.isNotEmpty
+                                        ? res.message
+                                        : (res.roundSent > 0
+                                            ? '已安全发送 ${res.roundSent} 条水水'
+                                            : '本轮未发送'),
+                                    kind: res.ok && res.roundSent > 0
+                                        ? XToastKind.success
+                                        : XToastKind.warning,
+                                  );
+                            } on FuckUestcApiException catch (e) {
+                              if (mounted) {
+                                ref.read(xToastProvider.notifier).show(
+                                      e.message,
+                                      kind: XToastKind.warning,
+                                    );
+                              }
+                            } finally {
+                              if (mounted) setState(() => _waterBusy = false);
+                            }
+                          },
+                        ),
+
+                      // Notification feed body
+                      Expanded(
+                        child: _buildBody(context, palette),
+                      ),
+                    ],
+                  );
+                },
+              ),
             ),
           ],
         ),
@@ -1383,6 +1514,639 @@ class _SmallChip extends StatelessWidget {
           fontWeight: blue ? FontWeight.w700 : FontWeight.w500,
           color: blue ? _kXBlue : palette.inkSecondary,
         ),
+      ),
+    );
+  }
+}
+
+class _WaterCard extends StatefulWidget {
+  const _WaterCard({
+    super.key,
+    required this.expanded,
+    required this.maxExpandedHeight,
+    required this.onToggleExpand,
+    required this.status,
+    required this.busy,
+    required this.onDisable,
+    required this.onSave,
+    required this.onRunOnce,
+  });
+
+  final bool expanded;
+  final double maxExpandedHeight;
+  final VoidCallback onToggleExpand;
+  final CloudWaterStatus status;
+  final bool busy;
+  final Future<void> Function() onDisable;
+  final Future<void> Function({
+    required bool enabled,
+    required int threadId,
+    required int burstCount,
+    required int intervalSeconds,
+    required int dailyLimit,
+    required String messageTemplate,
+    required bool randomizeMessage,
+  }) onSave;
+  final Future<void> Function(int threadId) onRunOnce;
+
+  @override
+  State<_WaterCard> createState() => _WaterCardState();
+}
+
+class _WaterCardState extends State<_WaterCard> {
+  late int _selectedTid;
+  late String _unit;
+  late bool _randomize;
+  late final TextEditingController _burstCtrl;
+  late final TextEditingController _intvCtrl;
+  late final TextEditingController _dailyCtrl;
+  late final TextEditingController _msgCtrl;
+  String? _validationError;
+
+  static (int, String) _splitInterval(int seconds) {
+    final s = seconds.clamp(30, 86400);
+    if (s % 3600 == 0 && s >= 3600) return (s ~/ 3600, 'h');
+    if (s % 60 == 0 && s >= 60) return (s ~/ 60, 'm');
+    return (s, 's');
+  }
+
+  static bool _allowedIdsChanged(
+    List<WaterAllowedThread> a,
+    List<WaterAllowedThread> b,
+  ) {
+    if (a.length != b.length) return true;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i].threadId != b[i].threadId || a[i].label != b[i].label) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  int _resolveEffectiveTid(CloudWaterStatus st) {
+    if (st.allowedThreads.any((e) => e.threadId == _selectedTid)) {
+      return _selectedTid;
+    }
+    if (st.allowedThreads.isNotEmpty) {
+      return st.allowedThreads.first.threadId;
+    }
+    return _selectedTid;
+  }
+
+  void _syncFromStatus(CloudWaterStatus st) {
+    final allowedIds = st.allowedThreads.map((e) => e.threadId).toSet();
+    if (allowedIds.contains(st.threadId)) {
+      _selectedTid = st.threadId;
+    } else if (st.allowedThreads.isNotEmpty) {
+      _selectedTid = st.allowedThreads.first.threadId;
+    } else {
+      _selectedTid = st.threadId;
+    }
+    final (iv, u) = _splitInterval(st.intervalSeconds);
+    _unit = u;
+    _randomize = st.randomizeMessage;
+    _burstCtrl.text = '${st.burstCount}';
+    _intvCtrl.text = '$iv';
+    _dailyCtrl.text = '${st.dailyLimit}';
+    _msgCtrl.text = st.messageTemplate;
+    _validationError = null;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _burstCtrl = TextEditingController();
+    _intvCtrl = TextEditingController();
+    _dailyCtrl = TextEditingController();
+    _msgCtrl = TextEditingController();
+    _syncFromStatus(widget.status);
+  }
+
+  @override
+  void didUpdateWidget(covariant _WaterCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final a = oldWidget.status;
+    final b = widget.status;
+    final allowChanged = _allowedIdsChanged(a.allowedThreads, b.allowedThreads);
+    final serverChanged = a.threadId != b.threadId ||
+        a.burstCount != b.burstCount ||
+        a.intervalSeconds != b.intervalSeconds ||
+        a.dailyLimit != b.dailyLimit ||
+        a.messageTemplate != b.messageTemplate ||
+        a.randomizeMessage != b.randomizeMessage ||
+        allowChanged;
+    if (serverChanged) {
+      _syncFromStatus(b);
+    } else if (!b.allowedThreads.any((e) => e.threadId == _selectedTid) &&
+        b.allowedThreads.isNotEmpty) {
+      _selectedTid = b.allowedThreads.first.threadId;
+    }
+  }
+
+  @override
+  void dispose() {
+    _burstCtrl.dispose();
+    _intvCtrl.dispose();
+    _dailyCtrl.dispose();
+    _msgCtrl.dispose();
+    super.dispose();
+  }
+
+  String _fmtNext(int ts) {
+    if (ts <= 0) return '未排程';
+    final dt =
+        DateTime.fromMillisecondsSinceEpoch(ts * 1000, isUtc: true).toLocal();
+    String p2(int n) => n.toString().padLeft(2, '0');
+    return '${p2(dt.month)}-${p2(dt.day)} ${p2(dt.hour)}:${p2(dt.minute)}:${p2(dt.second)}';
+  }
+
+  void _submit({bool? enabledOverride}) {
+    final st = widget.status;
+    final effectiveTid = _resolveEffectiveTid(st);
+    final burst = int.tryParse(_burstCtrl.text.trim()) ?? 0;
+    if (burst < 1 || burst > st.maxBurstCount) {
+      setState(() => _validationError = '受河畔 9 连硬规限制，每轮条数须在 1–${st.maxBurstCount} 之间。');
+      return;
+    }
+    final rawVal = int.tryParse(_intvCtrl.text.trim()) ?? 0;
+    final mult = _unit == 'h' ? 3600 : (_unit == 'm' ? 60 : 1);
+    final intvSec = rawVal * mult;
+    if (rawVal <= 0 ||
+        intvSec < st.minIntervalSeconds ||
+        intvSec > st.maxIntervalSeconds) {
+      setState(
+        () => _validationError =
+            '发帖周期须在 ${st.minIntervalSeconds} 秒至 24 小时之间。',
+      );
+      return;
+    }
+    final daily = int.tryParse(_dailyCtrl.text.trim()) ?? 0;
+    if (daily < 1 || daily > st.maxDailyLimit) {
+      setState(
+        () => _validationError = '单日上限须在 1–${st.maxDailyLimit} 之间。',
+      );
+      return;
+    }
+    final msg = _msgCtrl.text.trim().isEmpty ? '水水' : _msgCtrl.text.trim();
+    setState(() => _validationError = null);
+    unawaited(
+      widget.onSave(
+        enabled: enabledOverride ?? st.enabled,
+        threadId: effectiveTid,
+        burstCount: burst,
+        intervalSeconds: intvSec,
+        dailyLimit: daily,
+        messageTemplate: msg,
+        randomizeMessage: _randomize,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final st = widget.status;
+    final effectiveTid = _resolveEffectiveTid(st);
+    final dotColor = st.isActiveHealthy
+        ? _kXGreen
+        : (st.isWarningStatus ? _kXRed : palette.inkTertiary);
+
+    return Container(
+      key: const Key('notif_water_card'),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        border: Border(bottom: BorderSide(color: palette.divider)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          InkWell(
+            key: const Key('notif_water_toggle_expand'),
+            onTap: widget.onToggleExpand,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+              child: Row(
+                children: <Widget>[
+                  Expanded(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: <Widget>[
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: dotColor,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        Text(
+                          '大红楼自动水水',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w600,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                        Text(
+                          '${st.todaySentCount}/${st.dailyLimit} 条',
+                          style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                            color: palette.inkPrimary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: st.isActiveHealthy
+                                ? _kXGreen.withValues(alpha: 0.14)
+                                : (st.isWarningStatus
+                                    ? _kXRed.withValues(alpha: 0.12)
+                                    : palette.surfaceElevated),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            st.statusLabel,
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: st.isActiveHealthy
+                                  ? _kXGreen
+                                  : (st.isWarningStatus
+                                      ? _kXRed
+                                      : palette.inkSecondary),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    widget.expanded ? '收起 ▴' : '水水设置 ▾',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: _kXBlue,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (widget.expanded && widget.maxExpandedHeight > 0)
+            ConstrainedBox(
+              constraints: BoxConstraints(maxHeight: widget.maxExpandedHeight),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(16, 2, 16, 14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    // Metrics strip
+                    Wrap(
+                      spacing: 14,
+                      runSpacing: 6,
+                      children: <Widget>[
+                        GestureDetector(
+                          onTap: effectiveTid > 0
+                              ? () async {
+                                  final uri = Uri.tryParse(
+                                    'https://bbs.uestc.edu.cn/thread/$effectiveTid',
+                                  );
+                                  if (uri != null) {
+                                    await launchUrl(
+                                      uri,
+                                      mode: LaunchMode.externalApplication,
+                                    );
+                                  }
+                                }
+                              : null,
+                          child: Text(
+                            '目标帖 #$effectiveTid ↗',
+                            style: const TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w700,
+                              color: _kXBlue,
+                              fontFeatures: XTheme.tabularFigures,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '累计 ${st.totalSentCount} 条',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        Text(
+                          '上次楼层 ${st.lastPostPosition > 0 ? '#${st.lastPostPosition}' : '—'}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        Text(
+                          '尾楼连楼 ${st.lastStreakSeen}/${st.hardStreakLimit}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                        Text(
+                          '下次 ${_fmtNext(st.nextRunAt)}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    if (!st.featureEnabled || st.allowedThreads.isEmpty)
+                      Text(
+                        '服务端大红楼自动水水暂未开启或尚未配置指定帖子。',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: palette.inkSecondary,
+                        ),
+                      )
+                    else if (!st.whitelisted)
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.divider),
+                        ),
+                        child: Text(
+                          '大红楼自动水水仅对白名单账号与指定帖子开放（以保护共享 WARP 出口与原站频控），如需开通请联系管理员在管理后台勾选「大红楼白名单」。',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            height: 1.5,
+                            color: palette.inkSecondary,
+                          ),
+                        ),
+                      )
+                    else
+                      Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: palette.surfaceElevated,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: palette.divider),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: <Widget>[
+                            // Thread picker (strictly from admin allowlist)
+                            DropdownButtonFormField<int>(
+                              value: effectiveTid,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: '指定帖子（仅限管理员允许列表）',
+                                isDense: true,
+                              ),
+                              items: <DropdownMenuItem<int>>[
+                                for (final t in st.allowedThreads)
+                                  DropdownMenuItem<int>(
+                                    value: t.threadId,
+                                    child: Text(
+                                      '#${t.threadId} ${t.label}',
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                              ],
+                              onChanged: widget.busy
+                                  ? null
+                                  : (v) {
+                                      if (v != null) {
+                                        setState(() => _selectedTid = v);
+                                      }
+                                    },
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: TextField(
+                                    controller: _burstCtrl,
+                                    enabled: !widget.busy,
+                                    keyboardType: TextInputType.number,
+                                    decoration: InputDecoration(
+                                      labelText:
+                                          '每轮条数 (1-${st.maxBurstCount})',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _dailyCtrl,
+                                    enabled: !widget.busy,
+                                    keyboardType: TextInputType.number,
+                                    decoration: InputDecoration(
+                                      labelText:
+                                          '单日上限 (1-${st.maxDailyLimit})',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            Row(
+                              children: <Widget>[
+                                Expanded(
+                                  flex: 3,
+                                  child: TextField(
+                                    controller: _intvCtrl,
+                                    enabled: !widget.busy,
+                                    keyboardType: TextInputType.number,
+                                    decoration: const InputDecoration(
+                                      labelText: '发帖周期',
+                                      isDense: true,
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  flex: 2,
+                                  child: DropdownButtonFormField<String>(
+                                    value: _unit,
+                                    decoration: const InputDecoration(
+                                      labelText: '单位',
+                                      isDense: true,
+                                    ),
+                                    items: const <DropdownMenuItem<String>>[
+                                      DropdownMenuItem<String>(
+                                        value: 's',
+                                        child: Text('秒'),
+                                      ),
+                                      DropdownMenuItem<String>(
+                                        value: 'm',
+                                        child: Text('分钟'),
+                                      ),
+                                      DropdownMenuItem<String>(
+                                        value: 'h',
+                                        child: Text('小时'),
+                                      ),
+                                    ],
+                                    onChanged: widget.busy
+                                        ? null
+                                        : (v) {
+                                            if (v != null) {
+                                              setState(() => _unit = v);
+                                            }
+                                          },
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            TextField(
+                              controller: _msgCtrl,
+                              enabled: !widget.busy,
+                              maxLength: 120,
+                              decoration: const InputDecoration(
+                                labelText: '水贴文案（默认「水水」）',
+                                counterText: '',
+                                isDense: true,
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: <Widget>[
+                                Checkbox(
+                                  value: _randomize,
+                                  visualDensity: VisualDensity.compact,
+                                  onChanged: widget.busy
+                                      ? null
+                                      : (v) => setState(
+                                            () => _randomize = v ?? true,
+                                          ),
+                                ),
+                                Expanded(
+                                  child: Text(
+                                    '随机附带河畔表情防原站重复拦截',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: palette.inkSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Row(
+                              children: <Widget>[
+                                Switch.adaptive(
+                                  key: const Key('notif_water_enable_switch'),
+                                  value: st.enabled,
+                                  activeTrackColor: _kXBlue,
+                                  onChanged: (widget.busy ||
+                                          (!st.enabled && !st.hasUsableSession))
+                                      ? null
+                                      : (val) {
+                                          if (!val) {
+                                            setState(
+                                              () => _validationError = null,
+                                            );
+                                            unawaited(widget.onDisable());
+                                          } else {
+                                            _submit(enabledOverride: true);
+                                          }
+                                        },
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    '开启服务端自动水水',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: palette.inkPrimary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: <Widget>[
+                                OutlinedButton(
+                                  onPressed:
+                                      (widget.busy || !st.hasUsableSession)
+                                          ? null
+                                          : _submit,
+                                  child: const Text('保存参数'),
+                                ),
+                                FilledButton(
+                                  onPressed:
+                                      (widget.busy || !st.hasUsableSession)
+                                          ? null
+                                          : () => unawaited(
+                                                widget.onRunOnce(effectiveTid),
+                                              ),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: _kXBlue,
+                                    foregroundColor: Colors.white,
+                                  ),
+                                  child: Text(
+                                    widget.busy ? '执行中…' : '立即试水 1 条',
+                                  ),
+                                ),
+                              ],
+                            ),
+                            if (!st.hasUsableSession) ...<Widget>[
+                              const SizedBox(height: 6),
+                              const Text(
+                                '需先在「河畔直连管理」绑定河畔账号并保持有效登录态。',
+                                style: TextStyle(fontSize: 12, color: _kXRed),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    if (_validationError != null) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        _validationError!,
+                        style: const TextStyle(fontSize: 12, color: _kXRed),
+                      ),
+                    ] else if (st.lastError.isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 6),
+                      Text(
+                        st.lastError,
+                        style: const TextStyle(fontSize: 12, color: _kXRed),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Text(
+                      '9 连硬规保护：每轮发帖前由服务端实时拉取原站倒序尾楼（不查本地归档库），末尾 9 条均为本人时自动跳过；多条连发时条间自动冷却 18–24 秒。',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        height: 1.5,
+                        color: palette.inkTertiary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -471,6 +471,182 @@ class CloudKeepaliveStatus {
 }
 
 @immutable
+class WaterAllowedThread {
+  const WaterAllowedThread({
+    required this.threadId,
+    required this.label,
+  });
+
+  final int threadId;
+  final String label;
+
+  factory WaterAllowedThread.fromJson(Map<String, dynamic> json) {
+    final tid = jsonIntOr(json['thread_id'] ?? json['tid'], 0);
+    final lbl = jsonStringOr(json['label'] ?? json['title']);
+    return WaterAllowedThread(
+      threadId: tid,
+      label: lbl.isNotEmpty ? lbl : '指定水楼 #$tid',
+    );
+  }
+}
+
+@immutable
+class CloudWaterStatus {
+  const CloudWaterStatus({
+    this.featureEnabled = true,
+    this.whitelisted = false,
+    this.bbsBound = false,
+    this.credValid = false,
+    this.savedPasswordEnabled = false,
+    this.allowedThreads = const <WaterAllowedThread>[],
+    this.minIntervalSeconds = 30,
+    this.maxIntervalSeconds = 86400,
+    this.maxBurstCount = 9,
+    this.maxDailyLimit = 200,
+    this.hardStreakLimit = 9,
+    this.circuitBreakerRemaining = 0,
+    this.enabled = false,
+    this.threadId = 0,
+    this.burstCount = 1,
+    this.intervalSeconds = 300,
+    this.dailyLimit = 50,
+    this.messageTemplate = '水水',
+    this.randomizeMessage = true,
+    this.nextRunAt = 0,
+    this.lastRunAt = 0,
+    this.lastPostAt = 0,
+    this.lastPostId = 0,
+    this.lastPostPosition = 0,
+    this.lastStreakSeen = 0,
+    this.lastStatus = 'idle',
+    this.lastError = '',
+    this.consecutiveFailures = 0,
+    this.todaySentCount = 0,
+    this.totalSentCount = 0,
+    this.roundSent = 0,
+    this.ok = true,
+    this.message = '',
+  });
+
+  final bool featureEnabled;
+  final bool whitelisted;
+  final bool bbsBound;
+  final bool credValid;
+  final bool savedPasswordEnabled;
+  final List<WaterAllowedThread> allowedThreads;
+  final int minIntervalSeconds;
+  final int maxIntervalSeconds;
+  final int maxBurstCount;
+  final int maxDailyLimit;
+  final int hardStreakLimit;
+  final int circuitBreakerRemaining;
+  final bool enabled;
+  final int threadId;
+  final int burstCount;
+  final int intervalSeconds;
+  final int dailyLimit;
+  final String messageTemplate;
+  final bool randomizeMessage;
+  final int nextRunAt;
+  final int lastRunAt;
+  final int lastPostAt;
+  final int lastPostId;
+  final int lastPostPosition;
+  final int lastStreakSeen;
+  final String lastStatus;
+  final String lastError;
+  final int consecutiveFailures;
+  final int todaySentCount;
+  final int totalSentCount;
+  final int roundSent;
+  final bool ok;
+  final String message;
+
+  bool get hasUsableSession => bbsBound && (credValid || savedPasswordEnabled);
+
+  bool get isActiveHealthy =>
+      enabled &&
+      (lastStatus == 'ok' ||
+          lastStatus == 'renewed' ||
+          lastStatus == 'scheduled' ||
+          lastStatus == 'skipped_streak' ||
+          lastStatus == 'daily_limit');
+
+  bool get isWarningStatus =>
+      lastStatus == 'expired' ||
+      lastStatus == 'captcha' ||
+      lastStatus == 'rate_limited' ||
+      lastStatus == 'thread_disallowed' ||
+      lastStatus == 'thread_locked' ||
+      lastStatus == 'error';
+
+  String get statusLabel => switch (lastStatus) {
+        'ok' => '运行正常',
+        'renewed' => '已自动续期',
+        'scheduled' => '等待下轮',
+        'skipped_streak' => '9连保护跳过',
+        'daily_limit' => '已达今日上限',
+        'expired' => '会话已过期',
+        'captcha' => '触发验证码已暂停',
+        'rate_limited' => '频控退避中',
+        'thread_disallowed' => '帖子不在允许列表',
+        'thread_locked' => '帖子已锁定',
+        'error' => '上次执行异常',
+        _ => '未开启',
+      };
+
+  factory CloudWaterStatus.fromJson(Map<String, dynamic> json) {
+    final wa = jsonMap(json['water']) ?? const <String, dynamic>{};
+    final lim = jsonMap(json['limits']) ?? const <String, dynamic>{};
+    final threads = jsonList(json['allowed_threads'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(WaterAllowedThread.fromJson)
+        .where((e) => e.threadId > 0)
+        .toList(growable: false);
+    final rawTid = jsonIntOr(wa['thread_id'], 0);
+    final resolvedTid = rawTid > 0
+        ? rawTid
+        : (threads.isNotEmpty ? threads.first.threadId : 0);
+    return CloudWaterStatus(
+      featureEnabled: jsonBool(json['feature_enabled'], fallback: true),
+      whitelisted: jsonBool(json['whitelisted']),
+      bbsBound: jsonBool(json['bbs_bound']),
+      credValid: jsonBool(json['cred_valid']),
+      savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
+      allowedThreads: threads,
+      minIntervalSeconds: jsonIntOr(lim['min_interval_seconds'], 30),
+      maxIntervalSeconds: jsonIntOr(lim['max_interval_seconds'], 86400),
+      maxBurstCount: jsonIntOr(lim['max_burst_count'], 9),
+      maxDailyLimit: jsonIntOr(lim['max_daily_limit'], 200),
+      hardStreakLimit: jsonIntOr(lim['hard_streak_limit'], 9),
+      circuitBreakerRemaining: jsonIntOr(json['circuit_breaker_remaining'], 0),
+      enabled: jsonBool(wa['enabled']),
+      threadId: resolvedTid,
+      burstCount: jsonIntOr(wa['burst_count'], 1).clamp(1, 9),
+      intervalSeconds: jsonIntOr(wa['interval_seconds'], 300).clamp(30, 86400),
+      dailyLimit: jsonIntOr(wa['daily_limit'], 50).clamp(1, 500),
+      messageTemplate: jsonStringOr(wa['message_template'], '水水'),
+      randomizeMessage: jsonBool(wa['randomize_message'], fallback: true),
+      nextRunAt: jsonIntOr(wa['next_run_at'], 0),
+      lastRunAt: jsonIntOr(wa['last_run_at'], 0),
+      lastPostAt: jsonIntOr(wa['last_post_at'], 0),
+      lastPostId: jsonIntOr(wa['last_post_id'], 0),
+      lastPostPosition: jsonIntOr(wa['last_post_position'], 0),
+      lastStreakSeen: jsonIntOr(wa['last_streak_seen'], 0),
+      lastStatus: jsonStringOr(wa['last_status'], 'idle'),
+      lastError: jsonStringOr(wa['last_error']),
+      consecutiveFailures: jsonIntOr(wa['consecutive_failures'], 0),
+      todaySentCount: jsonIntOr(wa['today_sent_count'], 0),
+      totalSentCount: jsonIntOr(wa['total_sent_count'], 0),
+      roundSent: jsonIntOr(json['round_sent'], 0),
+      ok: jsonBool(json['ok'], fallback: true),
+      message: jsonStringOr(json['message']),
+    );
+  }
+}
+
+@immutable
 class LocalKeepaliveState {
   const LocalKeepaliveState({
     this.enabled = false,

@@ -342,9 +342,21 @@ final localKeepaliveProvider =
 final cloudKeepaliveProvider =
     FutureProvider.autoDispose<CloudKeepaliveStatus?>((ref) async {
   final auth = ref.watch(authSessionProvider);
-  if (!auth.isAuthenticated) return null;
+  if (!auth.isAuthenticated || auth.isDemoMode) return null;
   try {
     return await ref.read(fuckUestcClientProvider).fetchCloudKeepalive();
+  } catch (_) {
+    return null;
+  }
+});
+
+/// Server-hosted whitelist 大红楼 auto-water status (`/api/bbs/water`).
+final cloudWaterProvider =
+    FutureProvider.autoDispose<CloudWaterStatus?>((ref) async {
+  final auth = ref.watch(authSessionProvider);
+  if (!auth.isAuthenticated || auth.isDemoMode) return null;
+  try {
+    return await ref.read(fuckUestcClientProvider).fetchCloudWater();
   } catch (_) {
     return null;
   }

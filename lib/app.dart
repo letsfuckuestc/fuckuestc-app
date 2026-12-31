@@ -21,6 +21,7 @@ import 'features/profile/profile_screen.dart';
 import 'features/settings/changelog_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/thread/thread_screen.dart';
+import 'features/tools/hepan_tools_screen.dart';
 import 'features/uptime/uptime_screen.dart';
 import 'shared/state/app_state.dart';
 import 'shared/widgets/x_adaptive_shell.dart';
@@ -114,6 +115,7 @@ int _branchIndexForPath(String path) {
   if (path.startsWith('/settings') ||
       path.startsWith('/hepan-connect') ||
       path.startsWith('/changelog') ||
+      path.startsWith('/tools') ||
       path.startsWith('/uptime')) {
     return 5;
   }
@@ -126,6 +128,7 @@ bool _isDetailPath(String path) {
       path.startsWith('/author/') ||
       path.startsWith('/hepan-connect') ||
       path.startsWith('/changelog') ||
+      path.startsWith('/tools') ||
       path.startsWith('/uptime');
 }
 
@@ -332,6 +335,18 @@ GoRouter buildAppRouter({
             pageBuilder: (context, state) => _xRoutePage(
               state: state,
               child: const ChangelogScreen(),
+            ),
+          ),
+
+          // Dedicated X-style Hepan Tools route ("河畔助手": Keep-Alive & DaHongLou Auto-Water)
+          GoRoute(
+            path: '/tools',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) => _xRoutePage(
+              state: state,
+              child: HepanToolsScreen(
+                initialTab: state.uri.queryParameters['tab'] ?? 'keepalive',
+              ),
             ),
           ),
 

@@ -181,7 +181,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   // Autocomplete & Saved Searches
   List<SearchSuggestItem> _suggestions = const <SearchSuggestItem>[];
   List<SavedSearchItem> _savedSearches = const <SavedSearchItem>[];
-  bool _loadingSavedSearches = false;
+  bool _showAllSavedSearches = false;
+  bool _showAllHistory = false;
 
   late final Map<int, bool Function()> _branchBackHandlers;
   late final bool Function() _branchBackHandler = _handleBranchBack;
@@ -263,7 +264,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     if (_afterDate != null || _beforeDate != null) n++;
     if (_sort != 'newest') n++;
     if (_groupBy != 'none') n++;
-    if (_scope == 'author' || _scope == 'forum') n++;
+    if (_scope != 'all') n++;
     return n;
   }
 
@@ -302,18 +303,16 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       return;
     }
     if (!session.isAuthenticated) return;
-    setState(() => _loadingSavedSearches = true);
     try {
       final list =
           await ref.read(fuckUestcClientProvider).fetchSavedSearches();
       if (mounted) {
         setState(() {
           _savedSearches = list;
-          _loadingSavedSearches = false;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _loadingSavedSearches = false);
+      // Ignore transient saved-search fetch errors.
     }
   }
 
@@ -503,7 +502,11 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     }
   }
 
-  void _insertSyntaxChip(String token) {
+  void _insertSyntaxChip(
+    String token, {
+    bool autoRun = true,
+    bool requestFocus = true,
+  }) {
     final cur = _searchController.text;
     // Toggle standalone operators like in:seen / in:bookmarks / with:images / in:title
     final isToggleOp = token == 'in:seen' ||
@@ -517,7 +520,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
         selection: TextSelection.collapsed(offset: cleaned.length),
       );
       _onInputChanged(cleaned);
-      if (_hasExecutedSearch) {
+      if (autoRun && _hasExecutedSearch) {
         unawaited(_runSearch(cleaned, reset: true));
       }
       return;
@@ -530,8 +533,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       selection: TextSelection.collapsed(offset: next.length),
     );
     _onInputChanged(next);
-    _searchFocusNode.requestFocus();
-    if (isToggleOp && cur.trim().isNotEmpty) {
+    if (requestFocus) {
+      _searchFocusNode.requestFocus();
+    }
+    if (autoRun && isToggleOp && cur.trim().isNotEmpty) {
       unawaited(_runSearch(next, reset: true));
     }
   }
@@ -541,38 +546,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     final m = dt.month.toString().padLeft(2, '0');
     final d = dt.day.toString().padLeft(2, '0');
     return '$y-$m-$d';
-  }
-
-  void _applyTimePreset(_TimeRangePreset preset) {
-    final now = DateTime.now();
-    String? after;
-    String? before;
-    switch (preset) {
-      case _TimeRangePreset.all:
-        after = null;
-        before = null;
-      case _TimeRangePreset.d7:
-        after = _formatYmd(now.subtract(const Duration(days: 7)));
-      case _TimeRangePreset.d30:
-        after = _formatYmd(now.subtract(const Duration(days: 30)));
-      case _TimeRangePreset.y1:
-        after = _formatYmd(now.subtract(const Duration(days: 365)));
-      case _TimeRangePreset.custom:
-        after = _afterDate;
-        before = _beforeDate;
-    }
-    setState(() {
-      _timePreset = preset;
-      _afterDate = after;
-      _beforeDate = before;
-    });
-    if (preset == _TimeRangePreset.custom) {
-      unawaited(_openAdvancedFilterSheet());
-      return;
-    }
-    if (_hasExecutedSearch || _rawInput.trim().isNotEmpty) {
-      unawaited(_runSearch(_rawInput, reset: true));
-    }
   }
 
   Future<void> _openAdvancedFilterSheet() async {
@@ -894,6 +867,30 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                                   ),
                                 ],
                               ),
+                              const SizedBox(height: 18),
+                              const _SheetLabel('行内语法快捷插入'),
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: <Widget>[
+                                  for (final chip in _kInlineSyntaxChips)
+                                    _FilterPill(
+                                      label: chip.$1,
+                                      selected:
+                                          _rawInput.contains(chip.$2.trim()) &&
+                                              chip.$2.trim().length > 2,
+                                      onTap: () {
+                                        _insertSyntaxChip(
+                                          chip.$2,
+                                          autoRun: false,
+                                          requestFocus: false,
+                                        );
+                                        setSheetState(() {});
+                                      },
+                                    ),
+                                ],
+                              ),
                             ],
                           ),
                         ),
@@ -1166,10 +1163,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                         onChanged: _onInputChanged,
                         onSubmitted: _onSubmitted,
                         decoration: InputDecoration(
-                          hintText: '搜索 3790 万帖或粘贴河畔链接 / tid…',
+                          isDense: true,
+                          filled: true,
+                          fillColor: palette.surfaceElevated,
+                          hintText: '搜索归档帖或粘贴河畔链接 / tid…',
+                          contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 10,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            borderSide: BorderSide.none,
+                          ),
+                          enabledBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            borderSide: BorderSide.none,
+                          ),
+                          focusedBorder: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(999),
+                            borderSide: BorderSide(
+                              color: palette.accent,
+                              width: 1.5,
+                            ),
+                          ),
                           prefixIcon: Icon(
                             Icons.search_rounded,
-                            size: 20,
+                            size: 19,
                             color: palette.inkSecondary,
                           ),
                           suffixIcon: (_rawInput.isNotEmpty || _hasExecutedSearch)
@@ -1178,7 +1197,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                                   onPressed: _resetAllSearch,
                                   icon: const Icon(
                                     Icons.close_rounded,
-                                    size: 18,
+                                    size: 17,
                                   ),
                                 )
                               : null,
@@ -1191,34 +1210,32 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                       borderRadius: BorderRadius.circular(999),
                       onTap: _openAdvancedFilterSheet,
                       child: Container(
-                        height: 44,
+                        height: 40,
                         padding: const EdgeInsets.symmetric(horizontal: 12),
                         decoration: BoxDecoration(
                           color: advCount > 0
                               ? palette.accentSoft
                               : palette.surfaceElevated,
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: advCount > 0
-                                ? palette.accent
-                                : palette.divider,
-                          ),
+                          border: advCount > 0
+                              ? Border.all(color: palette.accent)
+                              : null,
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: <Widget>[
                             Icon(
                               Icons.tune_rounded,
-                              size: 18,
+                              size: 17,
                               color: advCount > 0
                                   ? palette.accent
                                   : palette.inkSecondary,
                             ),
-                            const SizedBox(width: 5),
+                            const SizedBox(width: 4),
                             Text(
-                              advCount > 0 ? '筛选·$advCount' : '高级筛选',
+                              advCount > 0 ? '筛选·$advCount' : '筛选',
                               style: TextStyle(
-                                fontSize: 12.5,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w700,
                                 color: advCount > 0
                                     ? palette.accent
@@ -1374,156 +1391,6 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
                     ),
                   ),
                 ],
-
-                // Primary Filter Pills Row (BUG-3 fixed: title / body!)
-                const SizedBox(height: 8),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: <Widget>[
-                      _FilterPill(
-                        label: '全部',
-                        selected: _scope == 'all',
-                        onTap: () {
-                          setState(() => _scope = 'all');
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      _FilterPill(
-                        label: '仅标题',
-                        selected: _scope == 'title',
-                        onTap: () {
-                          setState(() => _scope = 'title');
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      _FilterPill(
-                        label: '仅正文',
-                        selected: _scope == 'body',
-                        onTap: () {
-                          setState(() => _scope = 'body');
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      _FilterPill(
-                        label: '仅含图',
-                        selected: _hasImages,
-                        onTap: () {
-                          setState(() => _hasImages = !_hasImages);
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      _FilterPill(
-                        label: '含附件',
-                        selected: _hasAttachments,
-                        onTap: () {
-                          setState(() => _hasAttachments = !_hasAttachments);
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      _FilterPill(
-                        label: switch (_sort) {
-                          'relevance' => '排序：相关度',
-                          'hot' => '排序：最热',
-                          'oldest' => '排序：最早',
-                          _ => '排序：最新',
-                        },
-                        selected: _sort != 'newest',
-                        onTap: () {
-                          final nextSort = switch (_sort) {
-                            'newest' => 'relevance',
-                            'relevance' => 'hot',
-                            'hot' => 'oldest',
-                            _ => 'newest',
-                          };
-                          setState(() => _sort = nextSort);
-                          if (_hasExecutedSearch) {
-                            unawaited(_runSearch(_submittedQuery, reset: true));
-                          }
-                        },
-                      ),
-                      for (final preset in _TimeRangePreset.values)
-                        if (preset != _TimeRangePreset.all)
-                          _FilterPill(
-                            label: preset == _TimeRangePreset.custom &&
-                                    (_afterDate != null || _beforeDate != null)
-                                ? '${_afterDate ?? '..'}~${_beforeDate ?? '..'}'
-                                : preset.label,
-                            selected: _timePreset == preset,
-                            onTap: () => _applyTimePreset(
-                              _timePreset == preset
-                                  ? _TimeRangePreset.all
-                                  : preset,
-                            ),
-                          ),
-                    ],
-                  ),
-                ),
-
-                // Inline Search Syntax Shortcut Chips
-                const SizedBox(height: 6),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: <Widget>[
-                      Text(
-                        '语法：',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: palette.inkTertiary,
-                        ),
-                      ),
-                      for (final chip in _kInlineSyntaxChips)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(8),
-                            onTap: () => _insertSyntaxChip(chip.$2),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 3,
-                              ),
-                              decoration: BoxDecoration(
-                                color: _rawInput.contains(chip.$2.trim()) &&
-                                        chip.$2.trim().length > 2
-                                    ? palette.accentSoft
-                                    : palette.surfaceElevated,
-                                borderRadius: BorderRadius.circular(8),
-                                border: Border.all(
-                                  color: _rawInput.contains(chip.$2.trim()) &&
-                                          chip.$2.trim().length > 2
-                                      ? palette.accent
-                                      : palette.divider,
-                                ),
-                              ),
-                              child: Text(
-                                chip.$1,
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: _rawInput.contains(chip.$2.trim()) &&
-                                          chip.$2.trim().length > 2
-                                      ? palette.accent
-                                      : palette.inkSecondary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
               ],
             ),
           ),
@@ -1535,29 +1402,44 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
         Expanded(
           child: _hasExecutedSearch
               ? _buildSearchResults(context)
-              : Column(
-                  children: <Widget>[
-                    if (_savedSearches.isNotEmpty ||
-                        history.isNotEmpty ||
-                        _loadingSavedSearches)
-                      _buildSavedAndHistoryStrip(palette, history),
-                    TabBar(
-                      controller: _hotTabController,
-                      tabs: <Tab>[
-                        for (final t in _HotWindowTab.values)
-                          Tab(text: t.label),
+              : LayoutBuilder(
+                  builder: (context, constraints) {
+                    final maxStripHeight =
+                        (constraints.maxHeight * 0.42).clamp(0.0, 280.0);
+                    return Column(
+                      children: <Widget>[
+                        if ((_savedSearches.isNotEmpty || history.isNotEmpty) &&
+                            maxStripHeight >= 60)
+                          ConstrainedBox(
+                            constraints: BoxConstraints(
+                              maxHeight: maxStripHeight,
+                            ),
+                            child: SingleChildScrollView(
+                              child: _buildSavedAndHistoryStrip(
+                                palette,
+                                history,
+                              ),
+                            ),
+                          ),
+                        TabBar(
+                          controller: _hotTabController,
+                          tabs: <Tab>[
+                            for (final t in _HotWindowTab.values)
+                              Tab(text: t.label),
+                          ],
+                        ),
+                        Expanded(
+                          child: XAnimatedTabView(
+                            controller: _hotTabController,
+                            children: <Widget>[
+                              for (final t in _HotWindowTab.values)
+                                _HotlistTabView(window: t.window),
+                            ],
+                          ),
+                        ),
                       ],
-                    ),
-                    Expanded(
-                      child: XAnimatedTabView(
-                        controller: _hotTabController,
-                        children: <Widget>[
-                          for (final t in _HotWindowTab.values)
-                            _HotlistTabView(window: t.window),
-                        ],
-                      ),
-                    ),
-                  ],
+                    );
+                  },
                 ),
         ),
       ],
@@ -1565,134 +1447,152 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   }
 
   Widget _buildSavedAndHistoryStrip(XPalette palette, List<String> history) {
+    final visibleSaved = _showAllSavedSearches
+        ? _savedSearches
+        : _savedSearches.take(3).toList(growable: false);
+    final visibleHistory = _showAllHistory
+        ? history
+        : history.take(4).toList(growable: false);
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: palette.divider)),
       ),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          if (_savedSearches.isNotEmpty) ...<Widget>[
-            Row(
-              children: <Widget>[
-                Icon(
-                  Icons.bookmark_added_outlined,
-                  size: 14,
-                  color: palette.accent,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '已保存搜索',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: palette.inkSecondary,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
+          if (visibleSaved.isNotEmpty) ...<Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
               child: Row(
                 children: <Widget>[
-                  for (final item in _savedSearches)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InputChip(
-                        label: Text(item.name),
-                        visualDensity: VisualDensity.compact,
-                        backgroundColor: palette.accentSoft.withValues(
-                          alpha: 0.45,
+                  Text(
+                    '已保存搜索',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (_savedSearches.length > 3)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () => setState(
+                        () => _showAllSavedSearches = !_showAllSavedSearches,
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
                         ),
-                        side: BorderSide(
-                          color: palette.accent.withValues(alpha: 0.4),
+                        child: Text(
+                          _showAllSavedSearches
+                              ? '收起'
+                              : '全部 ${_savedSearches.length}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.accent,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
                         ),
-                        labelStyle: TextStyle(
-                          fontSize: 12,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            for (final item in visibleSaved)
+              _SearchHistoryRow(
+                icon: Icons.bookmark_outline_rounded,
+                iconColor: palette.accent,
+                label: item.name,
+                subtitle: item.scope == 'title'
+                    ? '仅标题'
+                    : (item.hasImages ? '含图' : null),
+                onTap: () => _applySavedSearch(item),
+                onDelete: () => _deleteSavedSearch(item),
+              ),
+          ],
+          if (visibleHistory.isNotEmpty) ...<Widget>[
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                visibleSaved.isNotEmpty ? 8 : 10,
+                16,
+                4,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Text(
+                    '最近搜索',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: palette.inkSecondary,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (history.length > 4) ...<Widget>[
+                    InkWell(
+                      borderRadius: BorderRadius.circular(999),
+                      onTap: () =>
+                          setState(() => _showAllHistory = !_showAllHistory),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        child: Text(
+                          _showAllHistory ? '收起' : '全部 ${history.length}',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: palette.inkSecondary,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                  ],
+                  InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () =>
+                        ref.read(_localSearchHistoryProvider.notifier).clear(),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 6,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        '清空',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: palette.accent,
                           fontWeight: FontWeight.w600,
-                          color: palette.accent,
                         ),
-                        onPressed: () => _applySavedSearch(item),
-                        deleteIcon: Icon(
-                          Icons.close_rounded,
-                          size: 14,
-                          color: palette.accent,
-                        ),
-                        onDeleted: () => _deleteSavedSearch(item),
                       ),
                     ),
+                  ),
                 ],
               ),
             ),
-          ],
-          if (history.isNotEmpty) ...<Widget>[
-            if (_savedSearches.isNotEmpty) const SizedBox(height: 8),
-            Row(
-              children: <Widget>[
-                Icon(
-                  Icons.history_rounded,
-                  size: 14,
-                  color: palette.inkSecondary,
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '最近搜索',
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: palette.inkSecondary,
-                  ),
-                ),
-                const Spacer(),
-                InkWell(
-                  onTap: () =>
-                      ref.read(_localSearchHistoryProvider.notifier).clear(),
-                  child: Text(
-                    '清空',
-                    style: TextStyle(fontSize: 12, color: palette.inkTertiary),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (final q in history)
-                    Padding(
-                      padding: const EdgeInsets.only(right: 6),
-                      child: InputChip(
-                        label: Text(q),
-                        visualDensity: VisualDensity.compact,
-                        backgroundColor: palette.surfaceElevated,
-                        side: BorderSide(color: palette.divider),
-                        labelStyle: TextStyle(
-                          fontSize: 12,
-                          color: palette.inkPrimary,
-                        ),
-                        onPressed: () {
-                          _searchController.text = q;
-                          _rawInput = q;
-                          unawaited(_runSearch(q, reset: true));
-                        },
-                        deleteIcon: Icon(
-                          Icons.close_rounded,
-                          size: 13,
-                          color: palette.inkSecondary,
-                        ),
-                        onDeleted: () => ref
-                            .read(_localSearchHistoryProvider.notifier)
-                            .remove(q),
-                      ),
-                    ),
-                ],
+            for (final q in visibleHistory)
+              _SearchHistoryRow(
+                icon: Icons.search_rounded,
+                iconColor: palette.inkTertiary,
+                label: q,
+                onTap: () {
+                  _searchController.text = q;
+                  _rawInput = q;
+                  unawaited(_runSearch(q, reset: true));
+                },
+                onDelete: () =>
+                    ref.read(_localSearchHistoryProvider.notifier).remove(q),
               ),
-            ),
           ],
+          const SizedBox(height: 4),
         ],
       ),
     );
@@ -2126,6 +2026,74 @@ class _HotlistTabView extends ConsumerWidget {
         child: FilledButton(
           onPressed: () => ref.invalidate(hotlistProvider(window)),
           child: const Text('重试加载热榜'),
+        ),
+      ),
+    );
+  }
+}
+
+class _SearchHistoryRow extends StatelessWidget {
+  const _SearchHistoryRow({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    this.subtitle,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final String? subtitle;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
+        child: Row(
+          children: <Widget>[
+            Icon(icon, size: 17, color: iconColor),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text.rich(
+                TextSpan(
+                  text: label,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w500,
+                    color: palette.inkPrimary,
+                  ),
+                  children: <InlineSpan>[
+                    if (subtitle != null && subtitle!.isNotEmpty)
+                      TextSpan(
+                        text: ' · $subtitle',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w400,
+                          color: palette.inkTertiary,
+                        ),
+                      ),
+                  ],
+                ),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IconButton(
+              tooltip: '移除',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              color: palette.inkTertiary,
+              onPressed: onDelete,
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ],
         ),
       ),
     );

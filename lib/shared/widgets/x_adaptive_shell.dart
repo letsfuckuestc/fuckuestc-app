@@ -1693,29 +1693,47 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: FilledButton(
-                      onPressed: () => context.push('/hepan-connect'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: palette.inkPrimary,
-                        foregroundColor: palette.surface,
-                        shape: const StadiumBorder(),
-                        minimumSize: const Size(0, 36),
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        textStyle: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w700,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: <Widget>[
+                      FilledButton(
+                        onPressed: () => context.push('/hepan-connect'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: palette.inkPrimary,
+                          foregroundColor: palette.surface,
+                          shape: const StadiumBorder(),
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          textStyle: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        child: Text(
+                          session.hepanSession != null
+                              ? '管理直连'
+                              : (cloudSavedReady
+                                  ? '管理绑定'
+                                  : (binding != null ? '开启直连' : '连接河畔')),
                         ),
                       ),
-                      child: Text(
-                        session.hepanSession != null
-                            ? '管理直连'
-                            : (cloudSavedReady
-                                ? '管理绑定'
-                                : (binding != null ? '开启直连' : '连接河畔')),
+                      OutlinedButton(
+                        onPressed: () => context.push('/tools'),
+                        style: OutlinedButton.styleFrom(
+                          shape: const StadiumBorder(),
+                          side: BorderSide(color: palette.divider),
+                          foregroundColor: palette.inkPrimary,
+                          minimumSize: const Size(0, 36),
+                          padding: const EdgeInsets.symmetric(horizontal: 14),
+                          textStyle: const TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        child: const Text('河畔助手'),
                       ),
-                    ),
+                    ],
                   ),
                 ],
               ),
@@ -1728,6 +1746,16 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                 spacing: 10,
                 runSpacing: 4,
                 children: <Widget>[
+                  GestureDetector(
+                    onTap: () => context.push('/tools'),
+                    child: Text(
+                      '河畔助手',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
                   GestureDetector(
                     onTap: () => context.push('/uptime'),
                     child: Text(
@@ -2069,6 +2097,24 @@ class _MobileXDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.of(context).pop();
                       showXDisplayDialog(context);
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.bolt_rounded,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('河畔助手'),
+                    subtitle: Text(
+                      '在线时长挂机与大红楼自动水水',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.push('/tools');
                     },
                   ),
                   ListTile(

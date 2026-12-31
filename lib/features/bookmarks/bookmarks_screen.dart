@@ -855,20 +855,42 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
     return Column(
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              // Row 1: Search + Batch Mode + Export
+              // Row 1: X pill search + Sort menu + overflow menu (batch/export/tags)
               Row(
                 children: <Widget>[
                   Expanded(
                     child: TextField(
                       controller: _searchController,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _load(reset: true),
                       decoration: InputDecoration(
                         isDense: true,
-                        hintText: '搜索我的收藏与笔记…',
+                        filled: true,
+                        fillColor: palette.surfaceElevated,
+                        hintText: '搜索收藏与笔记…',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide(
+                            color: palette.accent,
+                            width: 1.5,
+                          ),
+                        ),
                         prefixIcon: Icon(
                           Icons.search_rounded,
                           size: 18,
@@ -886,79 +908,16 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
-                  IconButton(
-                    tooltip: _batchMode ? '退出批量管理' : '批量管理',
-                    onPressed: () {
-                      setState(() {
-                        _batchMode = !_batchMode;
-                        _selectedKeys.clear();
-                      });
-                    },
+                  const SizedBox(width: 4),
+                  PopupMenuButton<String>(
+                    tooltip: '排序：$_sortLabel',
                     icon: Icon(
-                      _batchMode
-                          ? Icons.close_rounded
-                          : Icons.checklist_rounded,
-                      color: _batchMode ? palette.accent : palette.inkSecondary,
+                      Icons.sort_rounded,
+                      size: 20,
+                      color: _sort == 'pinned_newest'
+                          ? palette.inkSecondary
+                          : palette.accent,
                     ),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: '导出收藏',
-                    enabled: !_exporting,
-                    icon: _exporting
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(
-                            Icons.ios_share_rounded,
-                            color: palette.inkSecondary,
-                          ),
-                    onSelected: _exportBookmarks,
-                    itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                      PopupMenuItem<String>(
-                        value: 'markdown',
-                        child: Text('导出为 Markdown'),
-                      ),
-                      PopupMenuItem<String>(
-                        value: 'json',
-                        child: Text('导出为 JSON'),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-
-              // Row 2: Type Tabs (全部/主题/楼层) + Sort selector
-              Row(
-                children: <Widget>[
-                  Expanded(
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: <Widget>[
-                          for (final opt in _typeOptions)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 6),
-                              child: ChoiceChip(
-                                label: Text(opt.$2),
-                                selected: _type == opt.$1,
-                                visualDensity: VisualDensity.compact,
-                                onSelected: (_) {
-                                  if (_type == opt.$1) return;
-                                  setState(() => _type = opt.$1);
-                                  unawaited(_load(reset: true));
-                                },
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  PopupMenuButton<String>(
-                    tooltip: '排序方式',
                     onSelected: (value) {
                       if (_sort == value) return;
                       setState(() => _sort = value);
@@ -972,64 +931,102 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                           child: Text(opt.$2),
                         ),
                     ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceElevated,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: palette.divider),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: <Widget>[
-                          Icon(
-                            Icons.sort_rounded,
-                            size: 15,
-                            color: palette.inkSecondary,
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: '更多操作',
+                    icon: _exporting
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : Icon(
+                            _batchMode
+                                ? Icons.close_rounded
+                                : Icons.more_horiz_rounded,
+                            size: 20,
+                            color: _batchMode
+                                ? palette.accent
+                                : palette.inkSecondary,
                           ),
-                          const SizedBox(width: 4),
-                          Text(
-                            _sortLabel,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: palette.inkPrimary,
-                            ),
-                          ),
-                        ],
+                    onSelected: (action) {
+                      if (action == 'batch') {
+                        setState(() {
+                          _batchMode = !_batchMode;
+                          _selectedKeys.clear();
+                        });
+                      } else if (action == 'tags') {
+                        unawaited(_manageTagsDialog());
+                      } else if (action == 'markdown' || action == 'json') {
+                        unawaited(_exportBookmarks(action));
+                      }
+                    },
+                    itemBuilder: (_) => <PopupMenuEntry<String>>[
+                      PopupMenuItem<String>(
+                        value: 'batch',
+                        child: Text(_batchMode ? '退出批量管理' : '批量管理'),
                       ),
-                    ),
+                      if (_tags.isNotEmpty)
+                        const PopupMenuItem<String>(
+                          value: 'tags',
+                          child: Text('管理收藏标签'),
+                        ),
+                      const PopupMenuDivider(),
+                      const PopupMenuItem<String>(
+                        value: 'markdown',
+                        child: Text('导出为 Markdown'),
+                      ),
+                      const PopupMenuItem<String>(
+                        value: 'json',
+                        child: Text('导出为 JSON'),
+                      ),
+                    ],
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 8),
 
-              // Row 3: Pin + User Tags
+              // Row 2: Single clean borderless strip (Type + 仅置顶 + optional #tags)
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
                 child: Row(
                   children: <Widget>[
-                    FilterChip(
-                      label: const Text('仅置顶'),
+                    for (final opt in _typeOptions)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: _CompactFilterPill(
+                          label: opt.$2,
+                          selected: _type == opt.$1,
+                          onTap: () {
+                            if (_type == opt.$1) return;
+                            setState(() => _type = opt.$1);
+                            unawaited(_load(reset: true));
+                          },
+                        ),
+                      ),
+                    Container(
+                      width: 1,
+                      height: 14,
+                      margin: const EdgeInsets.symmetric(horizontal: 6),
+                      color: palette.divider,
+                    ),
+                    _CompactFilterPill(
+                      label: '仅置顶',
                       selected: _pinnedOnly,
-                      visualDensity: VisualDensity.compact,
-                      onSelected: (v) {
-                        setState(() => _pinnedOnly = v);
+                      accentStyle: true,
+                      onTap: () {
+                        setState(() => _pinnedOnly = !_pinnedOnly);
                         unawaited(_load(reset: true));
                       },
                     ),
-                    const SizedBox(width: 8),
                     for (final tag in _tags)
                       Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: ChoiceChip(
-                          label: Text('#${tag.name} (${tag.count})'),
+                        padding: const EdgeInsets.only(left: 4),
+                        child: _CompactFilterPill(
+                          label: '#${tag.name} ${tag.count}',
                           selected: _activeTag == tag.name,
-                          visualDensity: VisualDensity.compact,
-                          onSelected: (_) {
+                          accentStyle: true,
+                          onTap: () {
                             setState(
                               () => _activeTag =
                                   _activeTag == tag.name ? null : tag.name,
@@ -1037,13 +1034,6 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
                             unawaited(_load(reset: true));
                           },
                         ),
-                      ),
-                    if (_tags.isNotEmpty)
-                      ActionChip(
-                        avatar: const Icon(Icons.sell_outlined, size: 15),
-                        label: const Text('管理标签'),
-                        visualDensity: VisualDensity.compact,
-                        onPressed: _manageTagsDialog,
                       ),
                   ],
                 ),
@@ -1244,24 +1234,13 @@ class _BookmarkTile extends StatelessWidget {
                         const SizedBox(width: 4),
                       ],
                       if (item.type == 'floor' || item.floor != null) ...<Widget>[
-                        Container(
-                          margin: const EdgeInsets.only(right: 6),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 1,
-                          ),
-                          decoration: BoxDecoration(
-                            color: palette.accentSoft,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            item.floor != null ? '#${item.floor}楼' : '楼层',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: palette.accent,
-                              fontFeatures: XTheme.tabularFigures,
-                            ),
+                        Text(
+                          '${item.floor != null ? '#${item.floor}楼' : '楼层'} · ',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: palette.accent,
+                            fontFeatures: XTheme.tabularFigures,
                           ),
                         ),
                       ],
@@ -1759,7 +1738,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
     return Column(
       children: <Widget>[
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+          padding: const EdgeInsets.fromLTRB(16, 10, 12, 8),
           child: Column(
             children: <Widget>[
               Row(
@@ -1767,19 +1746,50 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                   Expanded(
                     child: TextField(
                       controller: _searchController,
+                      onChanged: (_) => setState(() {}),
                       onSubmitted: (_) => _load(reset: true),
                       decoration: InputDecoration(
                         isDense: true,
+                        filled: true,
+                        fillColor: palette.surfaceElevated,
                         hintText: '搜索阅读历史…',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 9,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide(
+                            color: palette.accent,
+                            width: 1.5,
+                          ),
+                        ),
                         prefixIcon: Icon(
                           Icons.search_rounded,
                           size: 18,
                           color: palette.inkSecondary,
                         ),
+                        suffixIcon: _searchController.text.isNotEmpty
+                            ? IconButton(
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                                onPressed: () {
+                                  _searchController.clear();
+                                  unawaited(_load(reset: true));
+                                },
+                              )
+                            : null,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 6),
+                  const SizedBox(width: 4),
                   IconButton(
                     tooltip: _batchMode ? '退出批量管理' : '批量管理',
                     onPressed: () {
@@ -1792,6 +1802,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                       _batchMode
                           ? Icons.close_rounded
                           : Icons.checklist_rounded,
+                      size: 20,
                       color: _batchMode ? palette.accent : palette.inkSecondary,
                     ),
                   ),
@@ -1801,6 +1812,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                     onPressed: _items.isEmpty ? null : _clearAllHistory,
                     icon: Icon(
                       Icons.delete_sweep_outlined,
+                      size: 20,
                       color: _items.isEmpty
                           ? palette.inkTertiary
                           : palette.statusError,
@@ -1813,12 +1825,11 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                 children: <Widget>[
                   for (final entry in _filterOptions)
                     Padding(
-                      padding: const EdgeInsets.only(right: 8),
-                      child: ChoiceChip(
-                        label: Text(entry.$2),
+                      padding: const EdgeInsets.only(right: 4),
+                      child: _CompactFilterPill(
+                        label: entry.$2,
                         selected: _filter == entry.$1,
-                        visualDensity: VisualDensity.compact,
-                        onSelected: (_) {
+                        onTap: () {
                           if (_filter == entry.$1) return;
                           setState(() => _filter = entry.$1);
                           unawaited(_load(reset: true));
@@ -1841,15 +1852,10 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                           child: Text(opt.$2),
                         ),
                     ],
-                    child: Container(
+                    child: Padding(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.surfaceElevated,
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: palette.divider),
+                        horizontal: 8,
+                        vertical: 4,
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -1865,7 +1871,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
                             style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
-                              color: palette.inkPrimary,
+                              color: palette.inkSecondary,
                             ),
                           ),
                         ],
@@ -2149,6 +2155,52 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _CompactFilterPill extends StatelessWidget {
+  const _CompactFilterPill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.accentStyle = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool accentStyle;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    final bg = selected
+        ? (accentStyle ? palette.accentSoft : palette.surfaceElevated)
+        : Colors.transparent;
+    final fg = selected
+        ? (accentStyle ? palette.accent : palette.inkPrimary)
+        : palette.inkSecondary;
+
+    return InkWell(
+      borderRadius: BorderRadius.circular(999),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+        decoration: BoxDecoration(
+          color: bg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            color: fg,
+            fontFeatures: XTheme.tabularFigures,
+          ),
+        ),
+      ),
     );
   }
 }

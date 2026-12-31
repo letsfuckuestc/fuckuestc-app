@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fuckuestc_app/core/core.dart';
 import 'package:fuckuestc_app/features/notifications/notifications_screen.dart';
+import 'package:fuckuestc_app/features/tools/hepan_tools_screen.dart';
 import 'package:fuckuestc_app/features/uptime/uptime_screen.dart';
 import 'package:fuckuestc_app/shared/state/notifications_keepalive_providers.dart';
 import 'package:fuckuestc_app/shared/widgets/x_adaptive_shell.dart';
@@ -590,7 +591,7 @@ void main() {
     });
 
     testWidgets(
-        'NotificationsScreen renders X tabs, auth gate & keepalive strip cleanly',
+        'NotificationsScreen is pure X notifications without keepalive or water tools',
         (tester) async {
       await tester.pumpWidget(
         ProviderScope(
@@ -611,8 +612,35 @@ void main() {
       expect(find.text('通知'), findsOneWidget);
       expect(find.text('全部'), findsOneWidget);
       expect(find.text('回复'), findsOneWidget);
-      expect(find.text('河畔在线时长'), findsOneWidget);
       expect(find.text('连接清水河畔以同步通知'), findsOneWidget);
+      expect(find.text('河畔在线时长'), findsNothing);
+      expect(find.text('大红楼自动水水'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'HepanToolsScreen renders keepalive tab cleanly and switches to water tab',
+        (tester) async {
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: const HepanToolsScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('河畔助手'), findsOneWidget);
+      expect(find.text('在线时长'), findsOneWidget);
+      expect(find.text('大红楼自动水水'), findsOneWidget);
+      expect(find.text('本机直连挂时长'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
@@ -679,7 +707,7 @@ void main() {
     });
 
     testWidgets(
-        'NotificationsScreen renders unlimited daily limit (0) without upper cap',
+        'HepanToolsScreen renders unlimited daily limit (0) without upper cap',
         (tester) async {
       const unlimitedWater = CloudWaterStatus(
         whitelisted: true,
@@ -707,32 +735,34 @@ void main() {
           ],
           child: MaterialApp(
             theme: XTheme.build(XThemeMode.light),
-            home: const NotificationsScreen(),
+            home: const HepanToolsScreen(initialTab: 'water'),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
       expect(find.text('12 条 · 不限'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
-      await tester.pumpAndSettle();
-      expect(find.text('单日上限 (0=不限)'), findsOneWidget);
+      expect(find.text('0 为不限'), findsOneWidget);
+      expect(find.byKey(const Key('tools_water_unlim_toggle')), findsOneWidget);
 
       // Clearing daily limit must NOT silently submit 0 (unlimited)
       await tester.enterText(
         find.byKey(const Key('notif_water_daily_input')),
         '',
       );
-      await tester.ensureVisible(find.text('保存参数'));
+      await tester.drag(
+        find.byKey(const Key('tools_water_panel')),
+        const Offset(0, -400),
+      );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('保存参数'));
+      await tester.tap(find.text('保存设置'));
       await tester.pumpAndSettle();
       expect(find.text('请输入有效的单日上限整数（显式填 0 表示不限）。'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-        'NotificationsScreen renders DaHongLou auto-water card and expands controls cleanly',
+        'HepanToolsScreen renders DaHongLou auto-water controls cleanly',
         (tester) async {
       const sampleWater = CloudWaterStatus(
         whitelisted: true,
@@ -763,28 +793,29 @@ void main() {
           ],
           child: MaterialApp(
             theme: XTheme.build(XThemeMode.light),
-            home: const NotificationsScreen(),
+            home: const HepanToolsScreen(initialTab: 'water'),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('notif_water_card')), findsOneWidget);
+      expect(find.byKey(const Key('tools_water_panel')), findsOneWidget);
       expect(find.text('大红楼自动水水'), findsOneWidget);
       expect(find.text('5/50 条'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
-      await tester.pumpAndSettle();
-
-      expect(find.text('目标帖 #2234791 ↗'), findsOneWidget);
+      expect(find.text('#2234791 ↗'), findsOneWidget);
       expect(find.text('开启服务端自动水水'), findsOneWidget);
-      expect(find.text('保存参数'), findsOneWidget);
-      expect(find.text('立即试水 1 条'), findsOneWidget);
+      await tester.drag(
+        find.byKey(const Key('tools_water_panel')),
+        const Offset(0, -400),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('保存设置'), findsOneWidget);
+      expect(find.text('试水 1 条'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-        'NotificationsScreen water card fits narrow short screen with long status and allows disabling when session expired',
+        'HepanToolsScreen water panel fits narrow short screen with long status and allows disabling when session expired',
         (tester) async {
       tester.view.physicalSize = const Size(320, 520);
       tester.view.devicePixelRatio = 1.0;
@@ -813,16 +844,14 @@ void main() {
           ],
           child: MaterialApp(
             theme: XTheme.build(XThemeMode.light),
-            home: const NotificationsScreen(),
+            home: const HepanToolsScreen(initialTab: 'water'),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
       // Narrow header with long status label renders without overflow
-      expect(find.text('帖子不在允许列表'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('notif_water_toggle_expand')));
-      await tester.pumpAndSettle();
+      expect(find.textContaining('帖子不在允许列表'), findsOneWidget);
 
       // Switch MUST remain enabled so user can still turn off an active schedule
       // even after session expiration.

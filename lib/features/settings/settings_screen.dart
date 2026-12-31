@@ -826,6 +826,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           ),
                           Divider(color: palette.divider, height: 1),
                           ListTile(
+                            key: const Key('settings_tools_tile'),
+                            leading: const Icon(Icons.bolt_rounded),
+                            title: const Text('河畔助手'),
+                            subtitle: const Text('在线时长挂机与大红楼自动水水'),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => context.push('/tools'),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
                             key: const Key('settings_uptime_tile'),
                             leading: const Icon(Icons.monitor_heart_outlined),
                             title: const Text('服务状态（Uptime）'),

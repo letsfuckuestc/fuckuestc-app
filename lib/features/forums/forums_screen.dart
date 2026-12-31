@@ -777,63 +777,113 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
       children: <Widget>[
         SafeArea(
           bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Text(
-                  '版面目录',
-                  style: TextStyle(
-                    fontSize: 20,
-                    fontWeight: FontWeight.w800,
-                    color: palette.inkPrimary,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _filterController,
-                  onChanged: (_) => setState(() {}),
-                  decoration: InputDecoration(
-                    hintText: '筛选清水河畔版面…',
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
-                      size: 18,
-                      color: palette.inkSecondary,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: <Widget>[
-                    for (final f in _DirectoryFilter.values)
-                      ChoiceChip(
-                        label: Text(f.label),
-                        selected: _directoryFilter == f,
-                        showCheckmark: false,
-                        visualDensity: VisualDensity.compact,
-                        selectedColor: palette.accentSoft,
-                        backgroundColor: palette.surfaceElevated,
-                        side: BorderSide(
-                          color: _directoryFilter == f
-                              ? palette.accent
-                              : palette.divider,
-                        ),
-                        labelStyle: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: _directoryFilter == f
-                              ? palette.accent
-                              : palette.inkSecondary,
-                        ),
-                        onSelected: (_) =>
-                            setState(() => _directoryFilter = f),
+                    Text(
+                      '版面目录',
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        color: palette.inkPrimary,
                       ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextField(
+                      controller: _filterController,
+                      onChanged: (_) => setState(() {}),
+                      decoration: InputDecoration(
+                        isDense: true,
+                        filled: true,
+                        fillColor: palette.surfaceElevated,
+                        hintText: '筛选清水河畔版面…',
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        enabledBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide.none,
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(999),
+                          borderSide: BorderSide(
+                            color: palette.accent,
+                            width: 1.5,
+                          ),
+                        ),
+                        prefixIcon: Icon(
+                          Icons.search_rounded,
+                          size: 18,
+                          color: palette.inkSecondary,
+                        ),
+                        suffixIcon: query.isNotEmpty
+                            ? IconButton(
+                                tooltip: '清空',
+                                icon: const Icon(Icons.close_rounded, size: 16),
+                                onPressed: () {
+                                  _filterController.clear();
+                                  setState(() {});
+                                },
+                              )
+                            : null,
+                      ),
+                    ),
                   ],
                 ),
-              ],
-            ),
+              ),
+              Row(
+                children: <Widget>[
+                  for (final f in _DirectoryFilter.values)
+                    Expanded(
+                      child: InkWell(
+                        onTap: () => setState(() => _directoryFilter = f),
+                        child: SizedBox(
+                          height: 44,
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: <Widget>[
+                              Text(
+                                f.label,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  fontWeight: _directoryFilter == f
+                                      ? FontWeight.w700
+                                      : FontWeight.w600,
+                                  color: _directoryFilter == f
+                                      ? palette.inkPrimary
+                                      : palette.inkSecondary,
+                                ),
+                              ),
+                              if (_directoryFilter == f)
+                                Positioned(
+                                  bottom: 0,
+                                  child: Container(
+                                    width: 44,
+                                    height: 3,
+                                    decoration: BoxDecoration(
+                                      color: palette.accent,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
           ),
         ),
         Divider(color: palette.divider, height: 1),

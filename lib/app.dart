@@ -15,11 +15,13 @@ import 'features/explore/explore_screen.dart';
 import 'features/feed/feed_screen.dart';
 import 'features/forums/forums_screen.dart';
 import 'features/hepan_connect/hepan_connect_screen.dart';
+import 'features/notifications/notifications_screen.dart';
 import 'features/profile/author_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/settings/changelog_screen.dart';
 import 'features/settings/settings_screen.dart';
 import 'features/thread/thread_screen.dart';
+import 'features/uptime/uptime_screen.dart';
 import 'shared/state/app_state.dart';
 import 'shared/widgets/x_adaptive_shell.dart';
 import 'shared/widgets/x_toast.dart';
@@ -32,6 +34,7 @@ const List<String> _kShellBranchRoutes = <String>[
   '/bookmarks',
   '/profile',
   '/settings',
+  '/notifications',
 ];
 
 /// Returns `true` when [uri] is an OAuth 2.0 PKCE callback deep link
@@ -110,9 +113,11 @@ int _branchIndexForPath(String path) {
   if (path.startsWith('/profile') || path.startsWith('/author')) return 4;
   if (path.startsWith('/settings') ||
       path.startsWith('/hepan-connect') ||
-      path.startsWith('/changelog')) {
+      path.startsWith('/changelog') ||
+      path.startsWith('/uptime')) {
     return 5;
   }
+  if (path.startsWith('/notifications')) return 6;
   return 0;
 }
 
@@ -120,7 +125,8 @@ bool _isDetailPath(String path) {
   return path.startsWith('/thread/') ||
       path.startsWith('/author/') ||
       path.startsWith('/hepan-connect') ||
-      path.startsWith('/changelog');
+      path.startsWith('/changelog') ||
+      path.startsWith('/uptime');
 }
 
 /// Builds the application's [GoRouter] with a persistent outer [ShellRoute]
@@ -261,6 +267,14 @@ GoRouter buildAppRouter({
                   ),
                 ],
               ),
+              StatefulShellBranch(
+                routes: <RouteBase>[
+                  GoRoute(
+                    path: '/notifications',
+                    builder: (context, state) => const NotificationsScreen(),
+                  ),
+                ],
+              ),
             ],
           ),
 
@@ -318,6 +332,16 @@ GoRouter buildAppRouter({
             pageBuilder: (context, state) => _xRoutePage(
               state: state,
               child: const ChangelogScreen(),
+            ),
+          ),
+
+          // Live X-style Uptime & Crawler/AI Tagging status dashboard
+          GoRoute(
+            path: '/uptime',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) => _xRoutePage(
+              state: state,
+              child: const UptimeScreen(),
             ),
           ),
         ],

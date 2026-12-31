@@ -171,6 +171,9 @@ abstract interface class LocalStore {
   Future<String?> readSkippedUpdateVersion();
   Future<void> writeSkippedUpdateVersion(String? version);
 
+  Future<bool> readLocalKeepaliveEnabled();
+  Future<void> writeLocalKeepaliveEnabled(bool enabled);
+
   Future<List<FeedCardItem>> readFeedCache(String feedKey);
   Future<void> writeFeedCache(String feedKey, List<FeedCardItem> items);
 
@@ -203,6 +206,7 @@ class MemoryLocalStore implements LocalStore {
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
+  bool _localKeepaliveEnabled = false;
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -241,6 +245,14 @@ class MemoryLocalStore implements LocalStore {
     final trimmed = version?.trim();
     _skippedUpdateVersion =
         (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+  }
+
+  @override
+  Future<bool> readLocalKeepaliveEnabled() async => _localKeepaliveEnabled;
+
+  @override
+  Future<void> writeLocalKeepaliveEnabled(bool enabled) async {
+    _localKeepaliveEnabled = enabled;
   }
 
   @override
@@ -354,6 +366,7 @@ class FileLocalStore implements LocalStore {
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
+  bool _localKeepaliveEnabled = false;
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -380,6 +393,7 @@ class FileLocalStore implements LocalStore {
         _proxyConfig = DualProxyConfig.fromJson(proxyMap);
       }
       _skippedUpdateVersion = jsonString(root['skipped_update_version']);
+      _localKeepaliveEnabled = jsonBool(root['local_keepalive_enabled']);
 
       final feedsMap = jsonMap(root['feed_cache']);
       if (feedsMap != null) {
@@ -427,6 +441,7 @@ class FileLocalStore implements LocalStore {
       'proxy_config': _proxyConfig.toJson(),
       if (_skippedUpdateVersion != null)
         'skipped_update_version': _skippedUpdateVersion,
+      'local_keepalive_enabled': _localKeepaliveEnabled,
       'feed_cache': _feeds.map(
         (k, v) => MapEntry(k, v.map((item) => item.toJson()).toList()),
       ),
@@ -499,6 +514,19 @@ class FileLocalStore implements LocalStore {
     final trimmed = version?.trim();
     _skippedUpdateVersion =
         (trimmed != null && trimmed.isNotEmpty) ? trimmed : null;
+    await _persist();
+  }
+
+  @override
+  Future<bool> readLocalKeepaliveEnabled() async {
+    await _ensureLoaded();
+    return _localKeepaliveEnabled;
+  }
+
+  @override
+  Future<void> writeLocalKeepaliveEnabled(bool enabled) async {
+    await _ensureLoaded();
+    _localKeepaliveEnabled = enabled;
     await _persist();
   }
 

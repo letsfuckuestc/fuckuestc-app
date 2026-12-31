@@ -826,6 +826,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                           ),
                           Divider(color: palette.divider, height: 1),
                           ListTile(
+                            key: const Key('settings_uptime_tile'),
+                            leading: const Icon(Icons.monitor_heart_outlined),
+                            title: const Text('服务状态（Uptime）'),
+                            subtitle: const Text('查看爬虫、AI 打标与核心服务实时运行状态'),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () => context.push('/uptime'),
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
                             leading: const Icon(Icons.open_in_new_rounded),
                             title: const Text('发布记录与离线安装包'),
                             subtitle: Text(config.githubRepo),

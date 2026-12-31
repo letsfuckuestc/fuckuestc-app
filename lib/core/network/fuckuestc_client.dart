@@ -8,6 +8,7 @@ import '../auth/oauth_service.dart';
 import '../config/app_config.dart';
 import '../models/feed_models.dart';
 import '../models/json_helpers.dart';
+import '../models/notifications_uptime_models.dart';
 import '../models/thread_models.dart';
 import '../models/user_models.dart';
 import 'log_redactor.dart';
@@ -1187,6 +1188,128 @@ class FuckUestcClient {
       );
     }
     return resp;
+  }
+
+  /// `GET /api/bbs/notifications/summary` — cloud fallback for unread counts.
+  Future<HepanNotificationsSummary> fetchNotificationsSummary({
+    bool refresh = false,
+  }) async {
+    final data = await getJsonMap(
+      '/api/bbs/notifications/summary',
+      queryParameters: refresh ? const <String, dynamic>{'refresh': '1'} : null,
+    );
+    final counts = HepanNotificationCounts.fromServerJson(
+      jsonMap(data['counts']),
+    );
+    final notifs = jsonList(data['new_notifications'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(HepanNotificationItem.fromServerJson)
+        .toList(growable: false);
+    final chats = jsonList(data['new_chats'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(HepanChatPreview.fromJson)
+        .toList(growable: false);
+    return HepanNotificationsSummary(
+      unreadTotal: jsonIntOr(data['unread_total'], counts.total),
+      counts: counts,
+      newNotifications: notifs,
+      newChats: chats,
+      bbsBound: jsonBool(data['bbs_bound']),
+      credValid: jsonBool(data['cred_valid']),
+    );
+  }
+
+  /// `GET /api/bbs/notifications` — cloud fallback for paginated notifications.
+  Future<HepanNotificationsPage> fetchNotifications({
+    String kind = 'all',
+    int page = 1,
+  }) async {
+    final data = await getJsonMap(
+      '/api/bbs/notifications',
+      queryParameters: <String, dynamic>{
+        'kind': kind,
+        'page': page.clamp(1, 500),
+      },
+    );
+    final counts = HepanNotificationCounts.fromServerJson(
+      jsonMap(data['counts']),
+    );
+    final items = jsonList(data['items'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(HepanNotificationItem.fromServerJson)
+        .toList(growable: false);
+    final chats = jsonList(data['chats'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(HepanChatPreview.fromJson)
+        .toList(growable: false);
+    return HepanNotificationsPage(
+      kind: jsonStringOr(data['kind'], kind),
+      page: jsonIntOr(data['page'], page),
+      pageSize: jsonIntOr(data['page_size'], 20),
+      total: jsonIntOr(data['total'], items.length),
+      hasMore: jsonBool(data['has_more']),
+      unreadTotal: jsonIntOr(data['unread_total'], counts.total),
+      counts: counts,
+      items: items,
+      chats: chats,
+    );
+  }
+
+  /// `POST /api/bbs/notifications/read` — mark one or more notifications read via cloud relay.
+  Future<int> markNotificationsRead(
+    List<({int id, String kind})> items,
+  ) async {
+    if (items.isEmpty) return 0;
+    final data = await postJsonMap(
+      '/api/bbs/notifications/read',
+      body: <String, dynamic>{
+        'items': items
+            .take(20)
+            .map((e) => <String, dynamic>{'id': e.id, 'kind': e.kind})
+            .toList(growable: false),
+      },
+    );
+    return jsonIntOr(data['marked'], 0);
+  }
+
+  /// `GET /api/bbs/keepalive` — read server-hosted whitelist keepalive status.
+  Future<CloudKeepaliveStatus> fetchCloudKeepalive() async {
+    final data = await getJsonMap('/api/bbs/keepalive');
+    return CloudKeepaliveStatus.fromJson(data);
+  }
+
+  /// `POST /api/bbs/keepalive` — toggle server-hosted whitelist keepalive.
+  Future<CloudKeepaliveStatus> updateCloudKeepalive({
+    required bool enabled,
+    int? intervalSeconds,
+  }) async {
+    final data = await postJsonMap(
+      '/api/bbs/keepalive',
+      body: <String, dynamic>{
+        'enabled': enabled,
+        if (intervalSeconds != null) 'interval_seconds': intervalSeconds,
+      },
+    );
+    return CloudKeepaliveStatus.fromJson(data);
+  }
+
+  /// `POST /api/bbs/keepalive/ping` — trigger immediate server keepalive ping & profile sync.
+  Future<CloudKeepaliveStatus> pingCloudKeepalive() async {
+    final data = await postJsonMap('/api/bbs/keepalive/ping', body: const <String, dynamic>{});
+    return CloudKeepaliveStatus.fromJson(data);
+  }
+
+  /// `GET /api/uptime` — live X-style uptime & crawler/AI tagging success-rate telemetry.
+  Future<UptimeSnapshot> fetchUptime({bool forceRefresh = false}) async {
+    final data = await getJsonMap(
+      '/api/uptime',
+      queryParameters: forceRefresh ? const <String, dynamic>{'refresh': '1'} : null,
+    );
+    return UptimeSnapshot.fromJson(data);
   }
 
   // -------------------------------------------------------------------------

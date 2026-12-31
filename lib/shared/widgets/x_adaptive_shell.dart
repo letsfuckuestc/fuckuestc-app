@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/core.dart';
 import '../state/app_state.dart';
 import '../state/keyboard_signals.dart';
+import '../state/notifications_keepalive_providers.dart';
 import '../utils/time_format.dart';
 import 'x_avatar.dart';
 import 'x_brand_icon.dart';
@@ -44,6 +45,8 @@ class _NavDestination {
   final int branchIndex;
 }
 
+const Color _kXNotificationBlue = Color(0xFF1D9BF0);
+
 const List<_NavDestination> _kAllDestinations = <_NavDestination>[
   _NavDestination(
     label: '首页',
@@ -58,6 +61,13 @@ const List<_NavDestination> _kAllDestinations = <_NavDestination>[
     icon: Icons.search_rounded,
     activeIcon: Icons.saved_search_rounded,
     branchIndex: 1,
+  ),
+  _NavDestination(
+    label: '通知',
+    path: '/notifications',
+    icon: Icons.notifications_none_rounded,
+    activeIcon: Icons.notifications_rounded,
+    branchIndex: 6,
   ),
   _NavDestination(
     label: '版面',
@@ -112,11 +122,11 @@ const List<_NavDestination> _kMobileBottomDestinations = <_NavDestination>[
     branchIndex: -1,
   ),
   _NavDestination(
-    label: '收藏',
-    path: '/bookmarks',
-    icon: Icons.bookmark_border_rounded,
-    activeIcon: Icons.bookmark_rounded,
-    branchIndex: 3,
+    label: '通知',
+    path: '/notifications',
+    icon: Icons.notifications_none_rounded,
+    activeIcon: Icons.notifications_rounded,
+    branchIndex: 6,
   ),
   _NavDestination(
     label: '我的',
@@ -574,6 +584,9 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final palette = context.xPalette;
+    final unreadNotifCount = ref.watch(unreadNotificationCountProvider);
+    // Keep device-local online-time pacemaker hydrated across the shell lifecycle.
+    ref.watch(localKeepaliveProvider);
 
     final isDesktopThreeCol = width >= kDesktopShellBreakpoint;
     final isDesktopTwoCol =
@@ -599,6 +612,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                     width: 275,
                     child: _DesktopLeftNav(
                       selectedIndex: widget.selectedBranchIndex,
+                      unreadNotifCount: unreadNotifCount,
                       onSelect: _handleBranchSelection,
                       onQuickJump: _openQuickJumpSheet,
                     ),
@@ -646,6 +660,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
               width: 76,
               child: _TabletIconRail(
                 selectedIndex: widget.selectedBranchIndex,
+                unreadNotifCount: unreadNotifCount,
                 onSelect: _handleBranchSelection,
                 onQuickJump: _openQuickJumpSheet,
               ),
@@ -738,6 +753,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                     },
                     child: _MobileBottomTabBar(
                       selectedIndex: widget.selectedBranchIndex,
+                      unreadNotifCount: unreadNotifCount,
                       onSelect: _handleBranchSelection,
                       onQuickJump: _openQuickJumpSheet,
                     ),
@@ -824,11 +840,13 @@ String _hepanStatusLabel(AuthSessionState session) {
 class _DesktopLeftNav extends ConsumerWidget {
   const _DesktopLeftNav({
     required this.selectedIndex,
+    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
+  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -880,6 +898,8 @@ class _DesktopLeftNav extends ConsumerWidget {
                       _DesktopNavCapsule(
                         destination: dest,
                         selected: selectedIndex == dest.branchIndex,
+                        badgeCount:
+                            dest.branchIndex == 6 ? unreadNotifCount : 0,
                         onTap: () => onSelect(dest.branchIndex),
                       ),
                       const SizedBox(height: 4),
@@ -1054,11 +1074,13 @@ class _DesktopNavCapsule extends StatelessWidget {
   const _DesktopNavCapsule({
     required this.destination,
     required this.selected,
+    this.badgeCount = 0,
     required this.onTap,
   });
 
   final _NavDestination destination;
   final bool selected;
+  final int badgeCount;
   final VoidCallback onTap;
 
   @override
@@ -1078,12 +1100,49 @@ class _DesktopNavCapsule extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
-              Icon(
-                selected ? destination.activeIcon : destination.icon,
-                size: 26,
-                color: selected
-                    ? palette.inkPrimary
-                    : palette.inkPrimary.withValues(alpha: 0.78),
+              Stack(
+                clipBehavior: Clip.none,
+                children: <Widget>[
+                  Icon(
+                    selected ? destination.activeIcon : destination.icon,
+                    size: 26,
+                    color: selected
+                        ? palette.inkPrimary
+                        : palette.inkPrimary.withValues(alpha: 0.78),
+                  ),
+                  if (badgeCount > 0)
+                    Positioned(
+                      right: -7,
+                      top: -5,
+                      child: Container(
+                        key: const Key('desktop_notif_blue_badge'),
+                        constraints: const BoxConstraints(
+                          minWidth: 18,
+                          minHeight: 18,
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 4.5),
+                        decoration: BoxDecoration(
+                          color: _kXNotificationBlue,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: palette.surface,
+                            width: 1.5,
+                          ),
+                        ),
+                        alignment: Alignment.center,
+                        child: Text(
+                          badgeCount > 99 ? '99+' : '$badgeCount',
+                          style: const TextStyle(
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w800,
+                            color: Colors.white,
+                            height: 1.0,
+                            fontFeatures: XTheme.tabularFigures,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(width: 18),
               Text(
@@ -1109,11 +1168,13 @@ class _DesktopNavCapsule extends StatelessWidget {
 class _TabletIconRail extends ConsumerWidget {
   const _TabletIconRail({
     required this.selectedIndex,
+    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
+  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -1146,14 +1207,55 @@ class _TabletIconRail extends ConsumerWidget {
                     child: SizedBox(
                       width: 52,
                       height: 52,
-                      child: Icon(
-                        selectedIndex == dest.branchIndex
-                            ? dest.activeIcon
-                            : dest.icon,
-                        size: 26,
-                        color: selectedIndex == dest.branchIndex
-                            ? palette.inkPrimary
-                            : palette.inkSecondary,
+                      child: Center(
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: <Widget>[
+                            Icon(
+                              selectedIndex == dest.branchIndex
+                                  ? dest.activeIcon
+                                  : dest.icon,
+                              size: 26,
+                              color: selectedIndex == dest.branchIndex
+                                  ? palette.inkPrimary
+                                  : palette.inkSecondary,
+                            ),
+                            if (dest.branchIndex == 6 && unreadNotifCount > 0)
+                              Positioned(
+                                right: -5,
+                                top: -4,
+                                child: Container(
+                                  constraints: const BoxConstraints(
+                                    minWidth: 16,
+                                    minHeight: 16,
+                                  ),
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 4),
+                                  decoration: BoxDecoration(
+                                    color: _kXNotificationBlue,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: palette.surface,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    unreadNotifCount > 99
+                                        ? '99+'
+                                        : '$unreadNotifCount',
+                                    style: const TextStyle(
+                                      fontSize: 9.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                      height: 1.0,
+                                      fontFeatures: XTheme.tabularFigures,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1627,6 +1729,16 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                 runSpacing: 4,
                 children: <Widget>[
                   GestureDetector(
+                    onTap: () => context.push('/uptime'),
+                    child: Text(
+                      '服务状态',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                  ),
+                  GestureDetector(
                     onTap: () => context.push('/changelog'),
                     child: Text(
                       '版本记录',
@@ -1666,11 +1778,13 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
 class _MobileBottomTabBar extends StatelessWidget {
   const _MobileBottomTabBar({
     required this.selectedIndex,
+    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
+  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -1728,14 +1842,40 @@ class _MobileBottomTabBar extends StatelessWidget {
                               key: Key('mobile_nav_${dest.branchIndex}'),
                               onTap: () => onSelect(dest.branchIndex),
                               child: Center(
-                                child: Icon(
-                                  selectedIndex == dest.branchIndex
-                                      ? dest.activeIcon
-                                      : dest.icon,
-                                  size: 25,
-                                  color: selectedIndex == dest.branchIndex
-                                      ? palette.inkPrimary
-                                      : palette.inkSecondary,
+                                child: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: <Widget>[
+                                    Icon(
+                                      selectedIndex == dest.branchIndex
+                                          ? dest.activeIcon
+                                          : dest.icon,
+                                      size: 25,
+                                      color: selectedIndex == dest.branchIndex
+                                          ? palette.inkPrimary
+                                          : palette.inkSecondary,
+                                    ),
+                                    if (dest.branchIndex == 6 &&
+                                        unreadNotifCount > 0)
+                                      Positioned(
+                                        right: -2,
+                                        top: -1,
+                                        child: Container(
+                                          key: const Key(
+                                            'mobile_notif_blue_dot',
+                                          ),
+                                          width: 8.5,
+                                          height: 8.5,
+                                          decoration: BoxDecoration(
+                                            color: _kXNotificationBlue,
+                                            shape: BoxShape.circle,
+                                            border: Border.all(
+                                              color: palette.surface,
+                                              width: 1.5,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -1871,6 +2011,17 @@ class _MobileXDrawer extends ConsumerWidget {
                   ),
                   ListTile(
                     leading: Icon(
+                      Icons.bookmark_border_rounded,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('我的收藏'),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.go('/bookmarks');
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
                       Icons.grid_view_outlined,
                       color: palette.inkPrimary,
                     ),
@@ -1918,6 +2069,24 @@ class _MobileXDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.of(context).pop();
                       showXDisplayDialog(context);
+                    },
+                  ),
+                  ListTile(
+                    leading: Icon(
+                      Icons.monitor_heart_outlined,
+                      color: palette.inkPrimary,
+                    ),
+                    title: const Text('服务状态'),
+                    subtitle: Text(
+                      '爬虫、AI 打标与核心服务实时状态',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                    onTap: () {
+                      Navigator.of(context).pop();
+                      context.push('/uptime');
                     },
                   ),
                   ListTile(

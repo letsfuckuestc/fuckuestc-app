@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 import '../auth/secure_vault.dart';
 import '../config/app_config.dart';
 import '../models/json_helpers.dart';
+import '../models/notifications_uptime_models.dart';
 import '../models/thread_models.dart';
 import '../models/user_models.dart';
 import 'log_redactor.dart';
@@ -134,6 +135,7 @@ class HepanDirectClient {
   static DateTime _defaultUtcClock() => DateTime.now().toUtc();
 
   static final RegExp _headerUnsafeRe = RegExp(r'[\x00-\x1f\x7f]');
+  static final RegExp _discuzUidRe = RegExp(r'''\bdiscuz_uid\s*=\s*['"]?(\d+)['"]?''');
   static final RegExp _htmlTagRe = RegExp(r'<[^>]+>');
   static final RegExp _wsRe = RegExp(r'\s+');
   static final RegExp _authExpiredEnRe = RegExp(
@@ -599,6 +601,394 @@ class HepanDirectClient {
         actualPort == expectedPort;
     if (!valid) {
       throw HepanHostPinningException(uri);
+    }
+  }
+
+  /// `GET https://bbs.uestc.edu.cn/_/messages/summary` directly from device IP.
+  Future<HepanNotificationsSummary> fetchMessagesSummary() async {
+    final session = await _requireValidSession();
+    final resp = await _sendDirect(
+      () => _dio.get<dynamic>(
+        '/_/messages/summary',
+        options: Options(
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Referer': '${config.normalizedHepanOrigin}/messages/posts',
+            'X-UESTC-BBS': '1',
+          },
+          responseType: ResponseType.plain,
+        ),
+      ),
+    );
+    final payload = await _parseAndCheckAuth(resp);
+    final data = jsonMap(payload['data']) ?? const <String, dynamic>{};
+    final counts = HepanNotificationCounts.fromUpstreamNewMessages(
+      jsonMap(data['new_messages']),
+    );
+    final notifs = jsonList(data['new_notifications'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (m) => HepanNotificationItem.fromUpstreamJson(
+            m,
+            sourceOrigin: config.normalizedHepanOrigin,
+          ),
+        )
+        .toList(growable: false);
+    final chats = jsonList(data['new_chats'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (m) => HepanChatPreview.fromJson(
+            m,
+            sourceOrigin: config.normalizedHepanOrigin,
+          ),
+        )
+        .toList(growable: false);
+    var totalUnread = counts.total;
+    if (totalUnread == 0) {
+      totalUnread = notifs.where((n) => n.unread).length +
+          chats.where((c) => c.unread).length;
+    }
+    return HepanNotificationsSummary(
+      unreadTotal: totalUnread,
+      counts: counts,
+      newNotifications: notifs,
+      newChats: chats,
+      viaDirect: true,
+    );
+  }
+
+  /// `GET https://bbs.uestc.edu.cn/_/messages/notifications?kind=...&page=...`
+  /// directly from the user's device. Supports `kind == 'all'` (reply+comment+at)
+  /// and `kind == 'chat'` (via summary).
+  Future<HepanNotificationsPage> fetchNotifications({
+    String kind = 'all',
+    int page = 1,
+  }) async {
+    final cleanKind = kind.trim().toLowerCase();
+    final safePage = page.clamp(1, 500);
+    if (cleanKind == 'chat') {
+      final summary = await fetchMessagesSummary();
+      return HepanNotificationsPage(
+        kind: 'chat',
+        page: 1,
+        pageSize: summary.newChats.length < 20 ? 20 : summary.newChats.length,
+        total: summary.newChats.length,
+        hasMore: false,
+        unreadTotal: summary.unreadTotal,
+        counts: summary.counts,
+        chats: summary.newChats,
+        viaDirect: true,
+      );
+    }
+
+    final session = await _requireValidSession();
+    Future<Map<String, dynamic>> fetchKindRaw(
+      String subKind,
+      int reqPage,
+    ) async {
+      final resp = await _sendDirect(
+        () => _dio.get<dynamic>(
+          '/_/messages/notifications',
+          queryParameters: <String, dynamic>{
+            'kind': subKind,
+            'page': reqPage,
+          },
+          options: Options(
+            headers: <String, String>{
+              'Accept': 'application/json, text/plain, */*',
+              'Authorization': session.authorization,
+              'Cookie': session.cookie,
+              'Referer': '${config.normalizedHepanOrigin}/messages/posts/$subKind',
+              'X-UESTC-BBS': '1',
+            },
+            responseType: ResponseType.plain,
+          ),
+        ),
+      );
+      final payload = await _parseAndCheckAuth(resp);
+      return jsonMap(payload['data']) ?? const <String, dynamic>{};
+    }
+
+    if (cleanKind == 'all') {
+      const pageSize = 20;
+      final startIdx = (safePage - 1) * pageSize;
+      final endIdx = safePage * pageSize;
+      final seenKeys = <String>{};
+      final merged = <HepanNotificationItem>[];
+      Map<String, dynamic>? latestNewMessages;
+      var combinedTotal = 0;
+      var anySubHasUnfetched = false;
+
+      // Global top-(safePage * pageSize) items across categories are guaranteed
+      // to live within pages 1..safePage of each sub-category.
+      final maxSubPages = safePage.clamp(1, 10);
+      for (final sub in const <String>['reply', 'comment', 'at']) {
+        var subFetchedCount = 0;
+        var subTotal = 0;
+        var subExhausted = false;
+        for (var p = 1; p <= maxSubPages; p++) {
+          final data = await fetchKindRaw(sub, p);
+          if (data['new_messages'] != null) {
+            latestNewMessages = jsonMap(data['new_messages']);
+          }
+          final rows = jsonList(data['rows'])
+              .map(jsonMap)
+              .whereType<Map<String, dynamic>>()
+              .map(
+                (m) => HepanNotificationItem.fromUpstreamJson(
+                  m,
+                  fallbackKind: sub,
+                  sourceOrigin: config.normalizedHepanOrigin,
+                ),
+              )
+              .toList(growable: false);
+          final subPs = jsonIntOr(data['page_size'], pageSize).clamp(1, 100);
+          final reportedTotal = jsonIntOr(data['total'], rows.length);
+          if (p == 1 || reportedTotal > subTotal) {
+            subTotal = reportedTotal;
+          }
+          subFetchedCount += rows.length;
+          for (final item in rows) {
+            final dedupKey = item.id > 0
+                ? '${item.kind}:${item.id}'
+                : '${item.kind}:${item.threadId}:${item.postId}:${item.dateline}';
+            if (seenKeys.add(dedupKey)) {
+              merged.add(item);
+            }
+          }
+          if (rows.isEmpty ||
+              subFetchedCount >= subTotal ||
+              rows.length < subPs) {
+            subExhausted = true;
+            break;
+          }
+        }
+        combinedTotal += subTotal > subFetchedCount ? subTotal : subFetchedCount;
+        if (!subExhausted && subFetchedCount < subTotal) {
+          anySubHasUnfetched = true;
+        }
+      }
+
+      merged.sort((a, b) {
+        final cmp = b.dateline.compareTo(a.dateline);
+        return cmp != 0 ? cmp : b.id.compareTo(a.id);
+      });
+      final pageItems = startIdx >= merged.length
+          ? const <HepanNotificationItem>[]
+          : merged.sublist(
+              startIdx,
+              endIdx > merged.length ? merged.length : endIdx,
+            );
+      final hasMore = merged.length > endIdx || anySubHasUnfetched;
+      final counts =
+          HepanNotificationCounts.fromUpstreamNewMessages(latestNewMessages);
+      return HepanNotificationsPage(
+        kind: 'all',
+        page: safePage,
+        pageSize: pageSize,
+        total: combinedTotal > merged.length ? combinedTotal : merged.length,
+        hasMore: hasMore,
+        unreadTotal: counts.total,
+        counts: counts,
+        items: pageItems,
+        viaDirect: true,
+      );
+    }
+
+    final data = await fetchKindRaw(cleanKind, safePage);
+    final rows = jsonList(data['rows'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (m) => HepanNotificationItem.fromUpstreamJson(
+            m,
+            fallbackKind: cleanKind,
+            sourceOrigin: config.normalizedHepanOrigin,
+          ),
+        )
+        .toList(growable: false);
+    final ps = jsonIntOr(data['page_size'], 20).clamp(1, 100);
+    final total = jsonIntOr(data['total'], rows.length);
+    final counts = HepanNotificationCounts.fromUpstreamNewMessages(
+      jsonMap(data['new_messages']),
+    );
+    return HepanNotificationsPage(
+      kind: cleanKind,
+      page: safePage,
+      pageSize: ps,
+      total: total,
+      hasMore: safePage * ps < total,
+      unreadTotal: counts.total,
+      counts: counts,
+      items: rows,
+      viaDirect: true,
+    );
+  }
+
+  /// `POST https://bbs.uestc.edu.cn/_/messages/notifications/read/{id}`.
+  Future<void> markNotificationRead({
+    required int id,
+    String kind = '',
+  }) async {
+    if (id <= 0) return;
+    final session = await _requireValidSession();
+    final resp = await _sendDirect(
+      () => _dio.post<dynamic>(
+        '/_/messages/notifications/read/$id',
+        queryParameters:
+            kind.trim().isNotEmpty ? <String, dynamic>{'kind': kind.trim()} : null,
+        options: Options(
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Origin': config.normalizedHepanOrigin,
+            'Referer': '${config.normalizedHepanOrigin}/messages/posts',
+            'X-UESTC-BBS': '1',
+          },
+          responseType: ResponseType.plain,
+        ),
+      ),
+    );
+    await _parseAndCheckAuth(resp);
+  }
+
+  /// `GET https://bbs.uestc.edu.cn/_/user/me/profile?user_summary=1` -> `online_time` hours.
+  Future<int?> fetchSelfOnlineHours() async {
+    final session = await _requireValidSession();
+    final resp = await _sendDirect(
+      () => _dio.get<dynamic>(
+        '/_/user/me/profile',
+        queryParameters: const <String, dynamic>{'user_summary': '1'},
+        options: Options(
+          headers: <String, String>{
+            'Accept': 'application/json, text/plain, */*',
+            'Authorization': session.authorization,
+            'Cookie': session.cookie,
+            'Referer': '${config.normalizedHepanOrigin}/user/me',
+            'X-UESTC-BBS': '1',
+          },
+          responseType: ResponseType.plain,
+        ),
+      ),
+    );
+    final payload = await _parseAndCheckAuth(resp);
+    final data = jsonMap(payload['data']) ?? const <String, dynamic>{};
+    final direct = jsonInt(data['online_time']);
+    if (direct != null && direct >= 0) return direct;
+    final summary = jsonMap(data['user_summary']);
+    final nested = jsonInt(summary?['online_time']);
+    return (nested != null && nested >= 0) ? nested : null;
+  }
+
+  static String _mergeSetCookies(String existing, List<String> setCookies) {
+    final map = <String, String>{};
+    for (final seg in existing.split(';')) {
+      final idx = seg.indexOf('=');
+      if (idx <= 0) continue;
+      final k = seg.substring(0, idx).trim();
+      final v = seg.substring(idx + 1).trim();
+      if (k.isNotEmpty && !_headerUnsafeRe.hasMatch(k) && !_headerUnsafeRe.hasMatch(v)) {
+        map[k] = v;
+      }
+    }
+    for (final raw in setCookies) {
+      final firstPart = raw.split(';').first.trim();
+      final idx = firstPart.indexOf('=');
+      if (idx <= 0) continue;
+      final k = firstPart.substring(0, idx).trim();
+      final v = firstPart.substring(idx + 1).trim();
+      if (k.isEmpty || _headerUnsafeRe.hasMatch(k) || _headerUnsafeRe.hasMatch(v)) {
+        continue;
+      }
+      if (v.toLowerCase() == 'deleted') {
+        map.remove(k);
+      } else {
+        map[k] = v;
+      }
+    }
+    return map.entries.map((e) => '${e.key}=${e.value}').join('; ');
+  }
+
+  Future<void> _clearSessionIfMatches(HepanDirectSession expected) async {
+    final current = await vault.readHepanSession();
+    if (current != null &&
+        current.bbsUid == expected.bbsUid &&
+        current.authorization == expected.authorization) {
+      await vault.clearHepanSession();
+    }
+  }
+
+  /// Sends a lightweight legacy Discuz PHP request (`GET /forum.php`) from the
+  /// user's own device IP to accrue Qingshuihepan `common_onlinetime`, merging
+  /// any refreshed `Set-Cookie` headers (`v3hW_*_sid`, `ulastactivity`) safely.
+  Future<void> pingLegacyOnlineKeepalive() async {
+    final session = await _requireValidSession();
+    final resp = await _sendDirect(
+      () => _dio.get<dynamic>(
+        '/forum.php',
+        options: Options(
+          headers: <String, String>{
+            'Accept':
+                'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Cookie': session.cookie,
+            'Referer': '${config.normalizedHepanOrigin}/forum.php',
+          },
+          responseType: ResponseType.plain,
+        ),
+      ),
+    );
+    final status = resp.statusCode ?? 0;
+    if (status == 401 || status == 403 || (status >= 300 && status < 400)) {
+      await _clearSessionIfMatches(session);
+      throw const HepanSessionExpiredException();
+    }
+    if (status == 429) {
+      throw const HepanDirectException(
+        'UPSTREAM_RATE_LIMITED',
+        '清水河畔请求过于频繁，本机挂时长已自动退避。',
+        isTransient: true,
+      );
+    }
+    if (status >= 500 || status >= 400) {
+      throw HepanDirectException(
+        'UPSTREAM_SERVER_ERROR',
+        '清水河畔服务暂不可用 (HTTP $status)。',
+        isTransient: true,
+      );
+    }
+    final html = resp.data?.toString() ?? '';
+    final uidMatch = _discuzUidRe.firstMatch(html);
+    if (uidMatch != null) {
+      final parsedUid = int.tryParse(uidMatch.group(1) ?? '') ?? 0;
+      if (parsedUid <= 0) {
+        await _clearSessionIfMatches(session);
+        throw const HepanSessionExpiredException();
+      }
+    } else if (_isGuestHtmlBody(html) ||
+        !(html.contains('action=logout') ||
+            html.contains('mod=spacecp') ||
+            html.contains('退出'))) {
+      await _clearSessionIfMatches(session);
+      throw const HepanSessionExpiredException();
+    }
+
+    final setCookies = resp.headers['set-cookie'] ?? const <String>[];
+    if (setCookies.isNotEmpty) {
+      final merged = _mergeSetCookies(session.cookie, setCookies);
+      if (merged.isNotEmpty && merged != session.cookie) {
+        // Re-check current stored session to avoid overwriting a replaced account.
+        final current = await vault.readHepanSession();
+        if (current != null &&
+            current.bbsUid == session.bbsUid &&
+            current.authorization == session.authorization) {
+          await vault.writeHepanSession(current.copyWith(cookie: merged));
+        }
+      }
     }
   }
 

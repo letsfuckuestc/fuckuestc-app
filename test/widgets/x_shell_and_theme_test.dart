@@ -130,11 +130,11 @@ void main() {
       container.read(authSessionProvider.notifier).enterDemoMode();
       await tester.pumpAndSettle();
 
-      // Mobile icon-only 5-slot bottom bar (zero text labels, center quick jump replacing Forums)
+      // Mobile icon-only 5-slot bottom bar (首页 / 搜索 / 直达 / 通知 / 我的)
       expect(find.byKey(const Key('mobile_nav_0')), findsOneWidget);
       expect(find.byKey(const Key('mobile_nav_1')), findsOneWidget);
       expect(find.byKey(const Key('mobile_quick_jump_nav_btn')), findsOneWidget);
-      expect(find.byKey(const Key('mobile_nav_3')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_nav_6')), findsOneWidget);
       expect(find.byKey(const Key('mobile_nav_4')), findsOneWidget);
       expect(find.text('首页'), findsNothing);
       expect(find.text('探索'), findsNothing);
@@ -153,13 +153,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('版面目录'), findsNothing);
 
-      // Open left X Drawer via ScaffoldState (Forums remains reachable here)
+      // Open left X Drawer via ScaffoldState (Bookmarks, Forums & Uptime reachable here)
       final scaffoldState =
           tester.state<ScaffoldState>(find.byType(Scaffold).first);
       scaffoldState.openDrawer();
       await tester.pumpAndSettle();
+      expect(find.text('我的收藏'), findsOneWidget);
       expect(find.text('版面目录'), findsOneWidget);
       expect(find.text('河畔直连管理'), findsOneWidget);
+      expect(find.text('服务状态'), findsOneWidget);
       expect(find.text('外观显示（三态主题）'), findsOneWidget);
 
       expect(tester.takeException(), isNull);

@@ -321,10 +321,16 @@ class HepanAuthService {
 
   /// Channel B: Native Discuz form login (zero external WebView dependency).
   ///
-  /// Password exists strictly as a local parameter and is NEVER persisted or logged.
+  /// When [savePasswordLocally] is true, stores `(username, password)` strictly
+  /// inside the device-local OS-encrypted [SecureVault] for automatic silent
+  /// re-login when the direct Hepan session expires; never transmitted anywhere
+  /// except `https://bbs.uestc.edu.cn`.
   Future<HepanDirectSession> loginWithPassword({
     required String username,
     required String password,
+    bool savePasswordLocally = false,
+    bool makeActive = true,
+    bool persistToVault = true,
   }) async {
     final cleanUser = username.trim();
     if (cleanUser.isEmpty ||
@@ -434,6 +440,10 @@ class HepanAuthService {
     return adoptCookiesAndVerify(
       _formatCookieMap(cookies),
       authChannel: 'form',
+      makeActive: makeActive,
+      persistToVault: persistToVault,
+      savedLoginUsername: savePasswordLocally ? cleanUser : null,
+      savedPassword: savePasswordLocally ? password : null,
     );
   }
 
@@ -445,6 +455,10 @@ class HepanAuthService {
   Future<HepanDirectSession> adoptCookiesAndVerify(
     String rawCookieHeader, {
     String authChannel = 'webview',
+    bool makeActive = true,
+    bool persistToVault = true,
+    String? savedLoginUsername,
+    String? savedPassword,
   }) async {
     final cleaned = rawCookieHeader.trim();
     if (cleaned.isEmpty || _controlCharRe.hasMatch(cleaned)) {
@@ -577,14 +591,37 @@ class HepanAuthService {
       authChannel: authChannel,
     );
 
-    await vault.writeHepanSession(session);
+    if (persistToVault) {
+      await vault.writeHepanSession(
+        session,
+        makeActive: makeActive,
+        savedLoginUsername: savedLoginUsername,
+        savedPassword: savedPassword,
+      );
+    }
     return session;
   }
 
-  /// Reads the currently stored direct Hepan session from [SecureVault].
+  /// Reads the currently active direct Hepan session from [SecureVault].
   Future<HepanDirectSession?> readSession() => vault.readHepanSession();
 
-  /// Removes the stored direct Hepan session from [SecureVault].
+  /// Reads all locally connected direct Hepan accounts (active first).
+  Future<HepanDirectVaultState> readVaultState() => vault.readHepanVaultState();
+
+  /// Switches which locally connected direct Hepan account is active.
+  Future<HepanDirectSession?> switchActiveAccount(int bbsUid) =>
+      vault.switchActiveHepanSession(bbsUid);
+
+  /// Clears locally saved password for a specific direct Hepan account while
+  /// keeping its live session active.
+  Future<void> clearSavedPassword(int bbsUid) =>
+      vault.clearHepanSavedPassword(bbsUid);
+
+  /// Disconnects a specific locally connected direct Hepan account.
+  Future<void> disconnectAccount(int bbsUid) =>
+      vault.removeHepanSession(bbsUid);
+
+  /// Removes ALL stored direct Hepan sessions from [SecureVault].
   Future<void> disconnect() => vault.clearHepanSession();
 
   /// Extracts authoritative `(uid, username)` from `GET /_/index` JSON payload.

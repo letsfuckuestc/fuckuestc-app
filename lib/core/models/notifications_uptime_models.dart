@@ -405,11 +405,12 @@ class HepanNotificationsPage {
 }
 
 @immutable
-class CloudKeepaliveStatus {
-  const CloudKeepaliveStatus({
-    this.featureEnabled = true,
-    this.whitelisted = false,
-    this.bbsBound = false,
+class CloudKeepaliveAccountItem {
+  const CloudKeepaliveAccountItem({
+    required this.bindingId,
+    required this.bbsUid,
+    required this.bbsUsername,
+    this.isPrimary = false,
     this.credValid = false,
     this.savedPasswordEnabled = false,
     this.enabled = false,
@@ -423,12 +424,12 @@ class CloudKeepaliveStatus {
     this.estimatedMinutes = 0,
     this.lastOnlineHours,
     this.lastOnlineCheckedAt = 0,
-    this.circuitBreakerRemaining = 0,
   });
 
-  final bool featureEnabled;
-  final bool whitelisted;
-  final bool bbsBound;
+  final int bindingId;
+  final int bbsUid;
+  final String bbsUsername;
+  final bool isPrimary;
   final bool credValid;
   final bool savedPasswordEnabled;
   final bool enabled;
@@ -442,18 +443,105 @@ class CloudKeepaliveStatus {
   final int estimatedMinutes;
   final int? lastOnlineHours;
   final int lastOnlineCheckedAt;
+
+  bool get hasUsableSession => bbsUid > 0 && (credValid || savedPasswordEnabled);
+
+  factory CloudKeepaliveAccountItem.fromJson(Map<String, dynamic> json) {
+    return CloudKeepaliveAccountItem(
+      bindingId: jsonIntOr(json['binding_id'] ?? json['id'], 0),
+      bbsUid: jsonIntOr(json['bbs_uid'], 0),
+      bbsUsername: jsonStringOr(json['bbs_username']),
+      isPrimary: jsonBool(json['is_primary']),
+      credValid: jsonBool(json['cred_valid']),
+      savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
+      enabled: jsonBool(json['enabled']),
+      intervalSeconds: jsonIntOr(json['interval_seconds'], 225),
+      lastPingAt: jsonIntOr(json['last_ping_at'], 0),
+      nextPingAt: jsonIntOr(json['next_ping_at'], 0),
+      lastStatus: jsonStringOr(json['last_status'], 'idle'),
+      lastError: jsonStringOr(json['last_error']),
+      consecutiveFailures: jsonIntOr(json['consecutive_failures'], 0),
+      pingSuccessCount: jsonIntOr(json['ping_success_count'], 0),
+      estimatedMinutes: jsonIntOr(json['estimated_minutes'], 0),
+      lastOnlineHours: jsonInt(json['last_online_hours']),
+      lastOnlineCheckedAt: jsonIntOr(json['last_online_checked_at'], 0),
+    );
+  }
+}
+
+@immutable
+class CloudKeepaliveStatus {
+  const CloudKeepaliveStatus({
+    this.featureEnabled = true,
+    this.whitelisted = false,
+    this.bbsBound = false,
+    this.credValid = false,
+    this.savedPasswordEnabled = false,
+    this.bindingId = 0,
+    this.bbsUid = 0,
+    this.bbsUsername = '',
+    this.enabled = false,
+    this.intervalSeconds = 225,
+    this.lastPingAt = 0,
+    this.nextPingAt = 0,
+    this.lastStatus = 'idle',
+    this.lastError = '',
+    this.consecutiveFailures = 0,
+    this.pingSuccessCount = 0,
+    this.estimatedMinutes = 0,
+    this.lastOnlineHours,
+    this.lastOnlineCheckedAt = 0,
+    this.circuitBreakerRemaining = 0,
+    this.accounts = const <CloudKeepaliveAccountItem>[],
+  });
+
+  final bool featureEnabled;
+  final bool whitelisted;
+  final bool bbsBound;
+  final bool credValid;
+  final bool savedPasswordEnabled;
+  final int bindingId;
+  final int bbsUid;
+  final String bbsUsername;
+  final bool enabled;
+  final int intervalSeconds;
+  final int lastPingAt;
+  final int nextPingAt;
+  final String lastStatus;
+  final String lastError;
+  final int consecutiveFailures;
+  final int pingSuccessCount;
+  final int estimatedMinutes;
+  final int? lastOnlineHours;
+  final int lastOnlineCheckedAt;
   final int circuitBreakerRemaining;
+  final List<CloudKeepaliveAccountItem> accounts;
 
   bool get hasUsableSession => bbsBound && (credValid || savedPasswordEnabled);
 
   factory CloudKeepaliveStatus.fromJson(Map<String, dynamic> json) {
     final ka = jsonMap(json['keepalive']) ?? const <String, dynamic>{};
+    final bindingMap = jsonMap(json['binding']);
+    final accts = jsonList(json['accounts'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(CloudKeepaliveAccountItem.fromJson)
+        .where((e) => e.bindingId > 0 || e.bbsUid > 0)
+        .toList(growable: false);
     return CloudKeepaliveStatus(
       featureEnabled: jsonBool(json['feature_enabled'], fallback: true),
       whitelisted: jsonBool(json['whitelisted']),
       bbsBound: jsonBool(json['bbs_bound']),
       credValid: jsonBool(json['cred_valid']),
       savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
+      bindingId: jsonIntOr(
+        ka['binding_id'] ?? bindingMap?['id'] ?? bindingMap?['binding_id'],
+        0,
+      ),
+      bbsUid: jsonIntOr(ka['bbs_uid'] ?? bindingMap?['bbs_uid'], 0),
+      bbsUsername: jsonStringOr(
+        ka['bbs_username'] ?? bindingMap?['bbs_username'],
+      ),
       enabled: jsonBool(ka['enabled']),
       intervalSeconds: jsonIntOr(ka['interval_seconds'], 225),
       lastPingAt: jsonIntOr(ka['last_ping_at'], 0),
@@ -466,6 +554,7 @@ class CloudKeepaliveStatus {
       lastOnlineHours: jsonInt(ka['last_online_hours']),
       lastOnlineCheckedAt: jsonIntOr(ka['last_online_checked_at'], 0),
       circuitBreakerRemaining: jsonIntOr(json['circuit_breaker_remaining'], 0),
+      accounts: accts,
     );
   }
 }
@@ -491,6 +580,104 @@ class WaterAllowedThread {
 }
 
 @immutable
+class CloudWaterAccountItem {
+  const CloudWaterAccountItem({
+    required this.bindingId,
+    required this.bbsUid,
+    required this.bbsUsername,
+    this.isPrimary = false,
+    this.credValid = false,
+    this.savedPasswordEnabled = false,
+    this.enabled = false,
+    this.threadId = 0,
+    this.burstCount = 1,
+    this.intervalSeconds = 300,
+    this.dailyLimit = 50,
+    this.messageTemplate = '水水',
+    this.randomizeMessage = true,
+    this.nextRunAt = 0,
+    this.lastRunAt = 0,
+    this.lastPostAt = 0,
+    this.lastPostId = 0,
+    this.lastPostPosition = 0,
+    this.lastStreakSeen = 0,
+    this.lastStatus = 'idle',
+    this.lastError = '',
+    this.consecutiveFailures = 0,
+    this.todaySentCount = 0,
+    this.totalSentCount = 0,
+  });
+
+  final int bindingId;
+  final int bbsUid;
+  final String bbsUsername;
+  final bool isPrimary;
+  final bool credValid;
+  final bool savedPasswordEnabled;
+  final bool enabled;
+  final int threadId;
+  final int burstCount;
+  final int intervalSeconds;
+  final int dailyLimit;
+  final String messageTemplate;
+  final bool randomizeMessage;
+  final int nextRunAt;
+  final int lastRunAt;
+  final int lastPostAt;
+  final int lastPostId;
+  final int lastPostPosition;
+  final int lastStreakSeen;
+  final String lastStatus;
+  final String lastError;
+  final int consecutiveFailures;
+  final int todaySentCount;
+  final int totalSentCount;
+
+  bool get hasUsableSession => bbsUid > 0 && (credValid || savedPasswordEnabled);
+
+  factory CloudWaterAccountItem.fromJson(
+    Map<String, dynamic> json, {
+    int defaultThreadId = 0,
+    int? maxDailyLimit,
+  }) {
+    final rawTid = jsonIntOr(json['thread_id'], 0);
+    final rawDaily = jsonInt(json['daily_limit']);
+    var resolvedDaily = (rawDaily == null || rawDaily < 0) ? 50 : rawDaily;
+    if (maxDailyLimit != null &&
+        maxDailyLimit > 0 &&
+        (resolvedDaily == 0 || resolvedDaily > maxDailyLimit)) {
+      resolvedDaily = maxDailyLimit;
+    }
+    return CloudWaterAccountItem(
+      bindingId: jsonIntOr(json['binding_id'] ?? json['id'], 0),
+      bbsUid: jsonIntOr(json['bbs_uid'], 0),
+      bbsUsername: jsonStringOr(json['bbs_username']),
+      isPrimary: jsonBool(json['is_primary']),
+      credValid: jsonBool(json['cred_valid']),
+      savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
+      enabled: jsonBool(json['enabled']),
+      threadId: rawTid > 0 ? rawTid : defaultThreadId,
+      burstCount: jsonIntOr(json['burst_count'], 1).clamp(1, 9),
+      intervalSeconds: jsonIntOr(json['interval_seconds'], 300).clamp(30, 86400),
+      dailyLimit: resolvedDaily,
+      messageTemplate: jsonStringOr(json['message_template'], '水水'),
+      randomizeMessage: jsonBool(json['randomize_message'], fallback: true),
+      nextRunAt: jsonIntOr(json['next_run_at'], 0),
+      lastRunAt: jsonIntOr(json['last_run_at'], 0),
+      lastPostAt: jsonIntOr(json['last_post_at'], 0),
+      lastPostId: jsonIntOr(json['last_post_id'], 0),
+      lastPostPosition: jsonIntOr(json['last_post_position'], 0),
+      lastStreakSeen: jsonIntOr(json['last_streak_seen'], 0),
+      lastStatus: jsonStringOr(json['last_status'], 'idle'),
+      lastError: jsonStringOr(json['last_error']),
+      consecutiveFailures: jsonIntOr(json['consecutive_failures'], 0),
+      todaySentCount: jsonIntOr(json['today_sent_count'], 0),
+      totalSentCount: jsonIntOr(json['total_sent_count'], 0),
+    );
+  }
+}
+
+@immutable
 class CloudWaterStatus {
   const CloudWaterStatus({
     this.featureEnabled = true,
@@ -498,6 +685,9 @@ class CloudWaterStatus {
     this.bbsBound = false,
     this.credValid = false,
     this.savedPasswordEnabled = false,
+    this.bindingId = 0,
+    this.bbsUid = 0,
+    this.bbsUsername = '',
     this.allowedThreads = const <WaterAllowedThread>[],
     this.minIntervalSeconds = 30,
     this.maxIntervalSeconds = 86400,
@@ -526,6 +716,7 @@ class CloudWaterStatus {
     this.roundSent = 0,
     this.ok = true,
     this.message = '',
+    this.accounts = const <CloudWaterAccountItem>[],
   });
 
   final bool featureEnabled;
@@ -533,6 +724,9 @@ class CloudWaterStatus {
   final bool bbsBound;
   final bool credValid;
   final bool savedPasswordEnabled;
+  final int bindingId;
+  final int bbsUid;
+  final String bbsUsername;
   final List<WaterAllowedThread> allowedThreads;
   final int minIntervalSeconds;
   final int maxIntervalSeconds;
@@ -561,6 +755,7 @@ class CloudWaterStatus {
   final int roundSent;
   final bool ok;
   final String message;
+  final List<CloudWaterAccountItem> accounts;
 
   bool get hasUsableSession => bbsBound && (credValid || savedPasswordEnabled);
 
@@ -618,12 +813,34 @@ class CloudWaterStatus {
         (resolvedDaily == 0 || resolvedDaily > resolvedMaxDaily)) {
       resolvedDaily = resolvedMaxDaily;
     }
+    final bindingMap = jsonMap(json['binding']);
+    final defaultTid = threads.isNotEmpty ? threads.first.threadId : 0;
+    final accts = jsonList(json['accounts'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(
+          (m) => CloudWaterAccountItem.fromJson(
+            m,
+            defaultThreadId: defaultTid,
+            maxDailyLimit: resolvedMaxDaily,
+          ),
+        )
+        .where((e) => e.bindingId > 0 || e.bbsUid > 0)
+        .toList(growable: false);
     return CloudWaterStatus(
       featureEnabled: jsonBool(json['feature_enabled'], fallback: true),
       whitelisted: jsonBool(json['whitelisted']),
       bbsBound: jsonBool(json['bbs_bound']),
       credValid: jsonBool(json['cred_valid']),
       savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
+      bindingId: jsonIntOr(
+        wa['binding_id'] ?? bindingMap?['id'] ?? bindingMap?['binding_id'],
+        0,
+      ),
+      bbsUid: jsonIntOr(wa['bbs_uid'] ?? bindingMap?['bbs_uid'], 0),
+      bbsUsername: jsonStringOr(
+        wa['bbs_username'] ?? bindingMap?['bbs_username'],
+      ),
       allowedThreads: threads,
       minIntervalSeconds: jsonIntOr(lim['min_interval_seconds'], 30),
       maxIntervalSeconds: jsonIntOr(lim['max_interval_seconds'], 86400),
@@ -652,6 +869,7 @@ class CloudWaterStatus {
       roundSent: jsonIntOr(json['round_sent'], 0),
       ok: jsonBool(json['ok'], fallback: true),
       message: jsonStringOr(json['message']),
+      accounts: accts,
     );
   }
 }

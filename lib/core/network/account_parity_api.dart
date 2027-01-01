@@ -74,13 +74,34 @@ extension AccountParityApi on FuckUestcClient {
     return BbsBindingStatusResponse.fromJson(json);
   }
 
+  /// `POST /api/app/bbs-binding/switch`
+  Future<BbsBindingStatusResponse> switchAppBbsBinding({
+    int? bindingId,
+    int? bbsUid,
+  }) async {
+    final json = await postJsonMap(
+      '/api/app/bbs-binding/switch',
+      body: <String, dynamic>{
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
+        if (bbsUid != null && bbsUid > 0) 'bbs_uid': bbsUid,
+      },
+    );
+    return BbsBindingStatusResponse.fromJson(json);
+  }
+
   /// `POST /api/app/bbs-binding/visibility`
-  Future<BbsBindingInfo?> setAppBbsBindingVisibility(bool showPublic) async {
+  Future<BbsBindingInfo?> setAppBbsBindingVisibility(
+    bool showPublic, {
+    int? bindingId,
+    int? bbsUid,
+  }) async {
     final json = await postJsonMap(
       '/api/app/bbs-binding/visibility',
       body: <String, dynamic>{
         'show_public_binding': showPublic,
         'show_bbs_account': showPublic,
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
+        if (bbsUid != null && bbsUid > 0) 'bbs_uid': bbsUid,
       },
     );
     final raw = jsonMap(json['binding'] ?? json['bbs_binding']);
@@ -89,10 +110,16 @@ extension AccountParityApi on FuckUestcClient {
   }
 
   /// `POST /api/app/bbs-binding/clear-password`
-  Future<BbsBindingInfo?> clearAppBbsSavedPassword() async {
+  Future<BbsBindingInfo?> clearAppBbsSavedPassword({
+    int? bindingId,
+    int? bbsUid,
+  }) async {
     final json = await postJsonMap(
       '/api/app/bbs-binding/clear-password',
-      body: const <String, dynamic>{},
+      body: <String, dynamic>{
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
+        if (bbsUid != null && bbsUid > 0) 'bbs_uid': bbsUid,
+      },
     );
     final raw = jsonMap(json['binding'] ?? json['bbs_binding']);
     if (raw == null || jsonIntOr(raw['bbs_uid'], 0) <= 0) return null;
@@ -100,11 +127,18 @@ extension AccountParityApi on FuckUestcClient {
   }
 
   /// `POST /api/app/bbs-binding/unbind`
-  Future<void> unbindAppBbsAccount() async {
-    await postJsonMap(
+  Future<BbsBindingStatusResponse> unbindAppBbsAccount({
+    int? bindingId,
+    int? bbsUid,
+  }) async {
+    final json = await postJsonMap(
       '/api/app/bbs-binding/unbind',
-      body: const <String, dynamic>{},
+      body: <String, dynamic>{
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
+        if (bbsUid != null && bbsUid > 0) 'bbs_uid': bbsUid,
+      },
     );
+    return BbsBindingStatusResponse.fromJson(json);
   }
 
   // ---------------------------------------------------------------------------

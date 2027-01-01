@@ -5,6 +5,7 @@ import '../../core/core.dart';
 /// User resolution choice when device-local direct Hepan `bbs_uid` does not
 /// match the `bbs_uid` bound on `bbs.fuckuestc.com`.
 enum MismatchResolution {
+  switchBoundAccount,
   reloginBoundAccount,
   directOnlyWithoutSync,
   cancel,
@@ -15,6 +16,7 @@ enum MismatchResolution {
 Future<MismatchResolution> showAccountMismatchDialog(
   BuildContext context, {
   required AccountMatchResult match,
+  bool canSwitchBoundToDirect = false,
 }) async {
   final reduced = kReducedMotionGate(context);
   final result = await showGeneralDialog<MismatchResolution>(
@@ -107,16 +109,39 @@ Future<MismatchResolution> showAccountMismatchDialog(
                       ),
                     ),
                     const SizedBox(height: 18),
-                    SizedBox(
-                      width: double.infinity,
-                      child: FilledButton(
-                        onPressed: () => Navigator.of(ctx).pop(
-                          MismatchResolution.reloginBoundAccount,
-                        ),
-                        child: Text(
-                          '切换并重登 @${match.boundUsername.isEmpty ? 'UID ${match.boundUid}' : match.boundUsername}',
+                    if (canSwitchBoundToDirect) ...<Widget>[
+                      SizedBox(
+                        width: double.infinity,
+                        child: FilledButton(
+                          onPressed: () => Navigator.of(ctx).pop(
+                            MismatchResolution.switchBoundAccount,
+                          ),
+                          child: Text(
+                            '切换当前绑定账号为 @${match.directUsername.isEmpty ? 'UID ${match.directUid}' : match.directUsername}',
+                          ),
                         ),
                       ),
+                      const SizedBox(height: 8),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      child: canSwitchBoundToDirect
+                          ? OutlinedButton(
+                              onPressed: () => Navigator.of(ctx).pop(
+                                MismatchResolution.reloginBoundAccount,
+                              ),
+                              child: Text(
+                                '切换并重登 @${match.boundUsername.isEmpty ? 'UID ${match.boundUid}' : match.boundUsername}',
+                              ),
+                            )
+                          : FilledButton(
+                              onPressed: () => Navigator.of(ctx).pop(
+                                MismatchResolution.reloginBoundAccount,
+                              ),
+                              child: Text(
+                                '切换并重登 @${match.boundUsername.isEmpty ? 'UID ${match.boundUid}' : match.boundUsername}',
+                              ),
+                            ),
                     ),
                     const SizedBox(height: 8),
                     SizedBox(

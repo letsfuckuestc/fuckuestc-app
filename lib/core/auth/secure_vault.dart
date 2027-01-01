@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path/path.dart' as p;
@@ -135,6 +137,162 @@ class LinuxFileKeyValueVault implements KeyValueVault {
 
   File _lockFile(File credFile) => File('${credFile.path}.lock');
 
+  File _keyFile(File credFile) =>
+      File(p.join(credFile.parent.path, '.vault_key'));
+
+  static const String _encPrefix = 'enc:v1:';
+  static String? _cachedMachineId;
+
+  String _readMachineBinding() {
+    if (_cachedMachineId != null) return _cachedMachineId!;
+    var machine = '';
+    for (final path in const <String>[
+      '/etc/machine-id',
+      '/var/lib/dbus/machine-id',
+    ]) {
+      try {
+        final f = File(path);
+        if (f.existsSync()) {
+          final text = f.readAsStringSync().trim();
+          if (text.isNotEmpty) {
+            machine = text;
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+    final env = _environment ?? Platform.environment;
+    final userHint = '${env['USER'] ?? ''}|${env['HOME'] ?? ''}';
+    _cachedMachineId = '$machine|$userHint';
+    return _cachedMachineId!;
+  }
+
+  Future<List<int>> _loadOrCreateMasterKeyUnlocked(
+    File credFile, {
+    required bool createIfMissing,
+  }) async {
+    final kf = _keyFile(credFile);
+    List<int>? rawKey;
+    if (await kf.exists()) {
+      try {
+        final decoded = base64Url.decode((await kf.readAsString()).trim());
+        if (decoded.length == 32) {
+          rawKey = decoded;
+        }
+      } catch (_) {}
+    }
+    if (rawKey == null) {
+      if (!createIfMissing) {
+        return const <int>[];
+      }
+      await _ensurePrivateDir(credFile.parent);
+      final rng = Random.secure();
+      rawKey = List<int>.generate(32, (_) => rng.nextInt(256));
+      final tmp = File(
+        '${kf.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}',
+      );
+      try {
+        await tmp.writeAsString('${base64UrlEncode(rawKey)}\n', flush: true);
+        await _enforcePosixMode(tmp.path, '600', 0x180);
+        await tmp.rename(kf.path);
+      } catch (_) {
+        try {
+          if (await tmp.exists()) await tmp.delete();
+        } catch (_) {}
+        rethrow;
+      }
+    }
+    final machineBytes = utf8.encode(_readMachineBinding());
+    return Hmac(sha256, rawKey)
+        .convert(<int>[...utf8.encode('fuckuestc.linux.vault.v1|'), ...machineBytes])
+        .bytes;
+  }
+
+  static bool _constantTimeBytesEqual(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
+  }
+
+  static List<int> _hmacCtrXor(
+    List<int> encKey,
+    List<int> nonce,
+    List<int> input,
+  ) {
+    final out = Uint8List(input.length);
+    var offset = 0;
+    var counter = 0;
+    while (offset < input.length) {
+      final blockInput = <int>[
+        ...nonce,
+        (counter >> 24) & 0xFF,
+        (counter >> 16) & 0xFF,
+        (counter >> 8) & 0xFF,
+        counter & 0xFF,
+      ];
+      final stream = Hmac(sha256, encKey).convert(blockInput).bytes;
+      final remaining = input.length - offset;
+      final take = remaining < stream.length ? remaining : stream.length;
+      for (var i = 0; i < take; i++) {
+        out[offset + i] = input[offset + i] ^ stream[i];
+      }
+      offset += take;
+      counter++;
+    }
+    return out;
+  }
+
+  static String _encryptValue(List<int> masterKey, String keyName, String plaintext) {
+    final encKey = Hmac(sha256, masterKey)
+        .convert(utf8.encode('enc|$keyName'))
+        .bytes;
+    final macKey = Hmac(sha256, masterKey)
+        .convert(utf8.encode('mac|$keyName'))
+        .bytes;
+    final rng = Random.secure();
+    final nonce = List<int>.generate(16, (_) => rng.nextInt(256));
+    final ptBytes = utf8.encode(plaintext);
+    final ctBytes = _hmacCtrXor(encKey, nonce, ptBytes);
+    final mac = Hmac(sha256, macKey)
+        .convert(<int>[...utf8.encode('$keyName|'), ...nonce, ...ctBytes])
+        .bytes;
+    return '$_encPrefix${base64UrlEncode(nonce)}:${base64UrlEncode(ctBytes)}:${base64UrlEncode(mac)}';
+  }
+
+  static String? _decryptValue(List<int> masterKey, String keyName, String stored) {
+    if (!stored.startsWith(_encPrefix)) {
+      // Backwards-compatible read of legacy unencrypted Linux file entries.
+      return stored;
+    }
+    if (masterKey.isEmpty) return null;
+    final body = stored.substring(_encPrefix.length);
+    final parts = body.split(':');
+    if (parts.length != 3) return null;
+    try {
+      final nonce = base64Url.decode(parts[0]);
+      final ctBytes = base64Url.decode(parts[1]);
+      final expectedMac = base64Url.decode(parts[2]);
+      if (nonce.length != 16 || expectedMac.length != 32) return null;
+      final macKey = Hmac(sha256, masterKey)
+          .convert(utf8.encode('mac|$keyName'))
+          .bytes;
+      final actualMac = Hmac(sha256, macKey)
+          .convert(<int>[...utf8.encode('$keyName|'), ...nonce, ...ctBytes])
+          .bytes;
+      if (!_constantTimeBytesEqual(actualMac, expectedMac)) return null;
+      final encKey = Hmac(sha256, masterKey)
+          .convert(utf8.encode('enc|$keyName'))
+          .bytes;
+      final ptBytes = _hmacCtrXor(encKey, nonce, ctBytes);
+      return utf8.decode(ptBytes);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> _enforcePosixMode(
     String targetPath,
     String octalMode,
@@ -204,10 +362,19 @@ class LinuxFileKeyValueVault implements KeyValueVault {
       if (raw.trim().isEmpty) return <String, String>{};
       final decoded = jsonDecode(raw);
       if (decoded is! Map) return <String, String>{};
+      final hasEncrypted = decoded.values.any(
+        (v) => v is String && v.startsWith(_encPrefix),
+      );
+      final masterKey = hasEncrypted
+          ? await _loadOrCreateMasterKeyUnlocked(file, createIfMissing: false)
+          : const <int>[];
       final out = <String, String>{};
       decoded.forEach((k, v) {
         if (k is String && v is String) {
-          out[k] = v;
+          final plain = _decryptValue(masterKey, k, v);
+          if (plain != null) {
+            out[k] = plain;
+          }
         }
       });
       return out;
@@ -221,11 +388,17 @@ class LinuxFileKeyValueVault implements KeyValueVault {
 
   Future<void> _writeAllUnlocked(File file, Map<String, String> data) async {
     await _ensurePrivateDir(file.parent);
+    final masterKey =
+        await _loadOrCreateMasterKeyUnlocked(file, createIfMissing: true);
+    final encrypted = <String, String>{
+      for (final e in data.entries)
+        e.key: _encryptValue(masterKey, e.key, e.value),
+    };
     final tmp = File(
       '${file.path}.tmp.$pid.${DateTime.now().microsecondsSinceEpoch}',
     );
     try {
-      await tmp.writeAsString(jsonEncode(data), flush: true);
+      await tmp.writeAsString(jsonEncode(encrypted), flush: true);
       await _enforcePosixMode(tmp.path, '600', 0x180);
       await tmp.rename(file.path);
     } catch (_) {
@@ -391,6 +564,10 @@ class LinuxFileKeyValueVault implements KeyValueVault {
             if (await file.exists()) {
               await file.delete();
             }
+            final kf = _keyFile(file);
+            if (await kf.exists()) {
+              await kf.delete();
+            }
             if (needsLegacyCleanup) {
               for (final key in _legacyMigrationKeys) {
                 try {
@@ -469,8 +646,11 @@ class SecureVault {
   }
 
   static const String oauthTokensKey = 'fuckuestc.v1.oauth_tokens';
+  static const String mainAccountCredsKey = 'fuckuestc.v1.main_account_creds';
   static const String hepanDirectSessionKey =
       'fuckuestc.v1.hepan_direct_session';
+  static const String hepanDirectSessionsKey =
+      'fuckuestc.v1.hepan_direct_sessions_v2';
   static const String pendingOAuthPkceKey = 'fuckuestc.v1.pending_oauth_pkce';
 
   final KeyValueVault _backing;
@@ -482,9 +662,16 @@ class SecureVault {
   int _oauthGen = 0;
   int _oauthWriteSeq = 0;
 
+  bool _mainCredsLoaded = false;
+  MainAccountCredentials? _mainCredsCache;
+  Future<MainAccountCredentials?>? _mainCredsInflightRead;
+  Future<void> _mainCredsWriteChain = Future<void>.value();
+  int _mainCredsGen = 0;
+  int _mainCredsWriteSeq = 0;
+
   bool _hepanLoaded = false;
-  HepanDirectSession? _hepanCache;
-  Future<HepanDirectSession?>? _hepanInflightRead;
+  HepanDirectVaultState _hepanStateCache = HepanDirectVaultState.empty;
+  Future<HepanDirectVaultState>? _hepanInflightRead;
   Future<void> _hepanWriteChain = Future<void>.value();
   int _hepanGen = 0;
   int _hepanWriteSeq = 0;
@@ -498,9 +685,14 @@ class SecureVault {
     _oauthCache = null;
     _oauthInflightRead = null;
 
+    _mainCredsGen++;
+    _mainCredsLoaded = false;
+    _mainCredsCache = null;
+    _mainCredsInflightRead = null;
+
     _hepanGen++;
     _hepanLoaded = false;
-    _hepanCache = null;
+    _hepanStateCache = HepanDirectVaultState.empty;
     _hepanInflightRead = null;
   }
 
@@ -607,22 +799,95 @@ class SecureVault {
 
   Future<void> clearPendingOAuthPkce() => _backing.delete(pendingOAuthPkceKey);
 
-  Future<HepanDirectSession?> readHepanSession() {
+  Future<MainAccountCredentials?> readMainAccountCreds() {
+    if (_mainCredsLoaded) {
+      return Future<MainAccountCredentials?>.value(_mainCredsCache);
+    }
+    final inflight = _mainCredsInflightRead;
+    if (inflight != null) return inflight;
+    final readGen = _mainCredsGen;
+    late final Future<MainAccountCredentials?> future;
+    future = _readMainAccountCredsFromBacking().then((creds) {
+      if (_mainCredsGen == readGen) {
+        _mainCredsCache = creds;
+        _mainCredsLoaded = true;
+      }
+      return _mainCredsLoaded ? _mainCredsCache : creds;
+    }).whenComplete(() {
+      if (identical(_mainCredsInflightRead, future)) {
+        _mainCredsInflightRead = null;
+      }
+    });
+    _mainCredsInflightRead = future;
+    return future;
+  }
+
+  Future<MainAccountCredentials?> _readMainAccountCredsFromBacking() async {
+    await _mainCredsWriteChain.catchError((Object _) {});
+    final raw = await _backing.read(mainAccountCredsKey);
+    if (raw == null || raw.trim().isEmpty) return null;
+    try {
+      final map = jsonMap(jsonDecode(raw));
+      if (map == null) return null;
+      final creds = MainAccountCredentials.fromJson(map);
+      return creds.isValid ? creds : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> writeMainAccountCreds(MainAccountCredentials creds) {
+    final myWriteSeq = ++_mainCredsWriteSeq;
+    _mainCredsGen++;
+    _mainCredsInflightRead = null;
+    _mainCredsLoaded = false;
+    final encoded = jsonEncode(creds.toJson());
+    final op = _mainCredsWriteChain.catchError((Object _) {}).then((_) async {
+      await _backing.write(mainAccountCredsKey, encoded);
+      if (_mainCredsWriteSeq == myWriteSeq) {
+        _mainCredsGen++;
+        _mainCredsCache = creds;
+        _mainCredsLoaded = true;
+      }
+    });
+    _mainCredsWriteChain = op;
+    return op;
+  }
+
+  Future<void> clearMainAccountCreds() {
+    final myWriteSeq = ++_mainCredsWriteSeq;
+    _mainCredsGen++;
+    _mainCredsInflightRead = null;
+    _mainCredsLoaded = false;
+    _mainCredsCache = null;
+    final op = _mainCredsWriteChain.catchError((Object _) {}).then((_) async {
+      await _backing.delete(mainAccountCredsKey);
+      if (_mainCredsWriteSeq == myWriteSeq) {
+        _mainCredsGen++;
+        _mainCredsCache = null;
+        _mainCredsLoaded = true;
+      }
+    });
+    _mainCredsWriteChain = op;
+    return op;
+  }
+
+  Future<HepanDirectVaultState> readHepanVaultState() {
     if (_hepanLoaded) {
-      return Future<HepanDirectSession?>.value(_hepanCache);
+      return Future<HepanDirectVaultState>.value(_hepanStateCache);
     }
     final inflight = _hepanInflightRead;
     if (inflight != null) {
       return inflight;
     }
     final readGen = _hepanGen;
-    late final Future<HepanDirectSession?> future;
-    future = _readHepanSessionFromBacking().then((session) {
+    late final Future<HepanDirectVaultState> future;
+    future = _readHepanVaultStateFromBacking().then((state) {
       if (_hepanGen == readGen) {
-        _hepanCache = session;
+        _hepanStateCache = state;
         _hepanLoaded = true;
       }
-      return _hepanLoaded ? _hepanCache : session;
+      return _hepanLoaded ? _hepanStateCache : state;
     }).whenComplete(() {
       if (identical(_hepanInflightRead, future)) {
         _hepanInflightRead = null;
@@ -632,33 +897,72 @@ class SecureVault {
     return future;
   }
 
-  Future<HepanDirectSession?> _readHepanSessionFromBacking() async {
-    await _hepanWriteChain.catchError((Object _) {});
-    final raw = await _backing.read(hepanDirectSessionKey);
-    if (raw == null || raw.trim().isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      final map = jsonMap(decoded);
-      if (map == null) return null;
-      final session = HepanDirectSession.fromJson(map);
-      if (!session.isValid) return null;
-      return session;
-    } catch (_) {
-      return null;
+  Future<HepanDirectVaultState> _readHepanVaultStateRawFromBacking() async {
+    final rawPrimary = await _backing.read(hepanDirectSessionKey);
+    if (rawPrimary != null && rawPrimary.trim().isNotEmpty) {
+      try {
+        final map = jsonMap(jsonDecode(rawPrimary));
+        if (map == null) return HepanDirectVaultState.empty;
+        if (map.containsKey('accounts')) {
+          return HepanDirectVaultState.fromJson(map);
+        }
+        final legacySession = HepanDirectSession.fromJson(map);
+        if (!legacySession.isValid) return HepanDirectVaultState.empty;
+        return HepanDirectVaultState(
+          activeBbsUid: legacySession.bbsUid,
+          accounts: <int, HepanDirectAccountEntry>{
+            legacySession.bbsUid:
+                HepanDirectAccountEntry(session: legacySession),
+          },
+        );
+      } catch (_) {
+        // Corrupt primary key fails closed cleanly.
+        return HepanDirectVaultState.empty;
+      }
     }
+    // Compatibility fallback if an earlier build wrote to v2 auxiliary key.
+    final rawV2 = await _backing.read(hepanDirectSessionsKey);
+    if (rawV2 != null && rawV2.trim().isNotEmpty) {
+      try {
+        final map = jsonMap(jsonDecode(rawV2));
+        if (map != null) {
+          return HepanDirectVaultState.fromJson(map);
+        }
+      } catch (_) {}
+    }
+    return HepanDirectVaultState.empty;
   }
 
-  Future<void> writeHepanSession(HepanDirectSession session) {
+  Future<HepanDirectVaultState> _readHepanVaultStateFromBacking() async {
+    await _hepanWriteChain.catchError((Object _) {});
+    return _readHepanVaultStateRawFromBacking();
+  }
+
+  Future<void> _mutateHepanVaultState(
+    HepanDirectVaultState Function(HepanDirectVaultState current) transform,
+  ) {
     final myWriteSeq = ++_hepanWriteSeq;
     _hepanGen++;
     _hepanInflightRead = null;
     _hepanLoaded = false;
-    final encoded = jsonEncode(session.toJson());
     final op = _hepanWriteChain.catchError((Object _) {}).then((_) async {
-      await _backing.write(hepanDirectSessionKey, encoded);
+      // Always consume the latest committed state directly from backing inside
+      // the serialized chain so concurrent mutations NEVER read a stale cache.
+      final current = await _readHepanVaultStateRawFromBacking();
+      final next = transform(current);
+      if (next.isEmpty) {
+        await _backing.delete(hepanDirectSessionKey);
+        await _backing.delete(hepanDirectSessionsKey);
+      } else {
+        await _backing.write(
+          hepanDirectSessionKey,
+          jsonEncode(next.toJson()),
+        );
+        await _backing.delete(hepanDirectSessionsKey);
+      }
       if (_hepanWriteSeq == myWriteSeq) {
         _hepanGen++;
-        _hepanCache = session;
+        _hepanStateCache = next;
         _hepanLoaded = true;
       }
     });
@@ -666,17 +970,128 @@ class SecureVault {
     return op;
   }
 
+  Future<HepanDirectSession?> readHepanSession() async {
+    final state = await readHepanVaultState();
+    return state.activeSession;
+  }
+
+  Future<HepanDirectSession?> readHepanSessionByUid(int bbsUid) async {
+    final state = await readHepanVaultState();
+    return state.accounts[bbsUid]?.session;
+  }
+
+  Future<HepanDirectAccountEntry?> readHepanEntryByUid(int bbsUid) async {
+    final state = await readHepanVaultState();
+    return state.accounts[bbsUid];
+  }
+
+  Future<void> writeHepanSession(
+    HepanDirectSession session, {
+    bool makeActive = true,
+    String? savedLoginUsername,
+    String? savedPassword,
+    bool clearSavedPassword = false,
+  }) {
+    return _mutateHepanVaultState((current) {
+      final existing = current.accounts[session.bbsUid];
+      final nextUser = clearSavedPassword
+          ? null
+          : ((savedLoginUsername != null && savedLoginUsername.trim().isNotEmpty)
+              ? savedLoginUsername.trim()
+              : existing?.savedLoginUsername);
+      final nextPw = clearSavedPassword
+          ? null
+          : ((savedPassword != null && savedPassword.isNotEmpty)
+              ? savedPassword
+              : existing?.savedPassword);
+      final nextAccounts =
+          Map<int, HepanDirectAccountEntry>.from(current.accounts);
+      nextAccounts[session.bbsUid] = HepanDirectAccountEntry(
+        session: session,
+        savedLoginUsername: nextUser,
+        savedPassword: nextPw,
+      );
+      // Only auto-activate on makeActive=false when the vault was completely
+      // empty; preserve an explicitly inactive vault (activeBbsUid == null when
+      // other accounts exist) so background keepalive cookie refreshes never
+      // silently promote a secondary account to active.
+      final int? nextActive;
+      if (makeActive) {
+        nextActive = session.bbsUid;
+      } else if (current.accounts.isEmpty) {
+        nextActive = session.bbsUid;
+      } else if (current.activeBbsUid != null &&
+          nextAccounts.containsKey(current.activeBbsUid)) {
+        nextActive = current.activeBbsUid;
+      } else {
+        nextActive = null;
+      }
+      return HepanDirectVaultState(
+        activeBbsUid: nextActive,
+        accounts: Map<int, HepanDirectAccountEntry>.unmodifiable(nextAccounts),
+      );
+    });
+  }
+
+  Future<HepanDirectSession?> switchActiveHepanSession(int bbsUid) async {
+    await _mutateHepanVaultState((current) {
+      if (!current.accounts.containsKey(bbsUid)) return current;
+      return HepanDirectVaultState(
+        activeBbsUid: bbsUid,
+        accounts: current.accounts,
+      );
+    });
+    return readHepanSession();
+  }
+
+  Future<void> clearHepanSavedPassword(int bbsUid) {
+    return _mutateHepanVaultState((current) {
+      final entry = current.accounts[bbsUid];
+      if (entry == null || !entry.hasSavedPassword) return current;
+      final nextAccounts =
+          Map<int, HepanDirectAccountEntry>.from(current.accounts);
+      nextAccounts[bbsUid] = entry.copyWith(clearSavedPassword: true);
+      return HepanDirectVaultState(
+        activeBbsUid: current.activeBbsUid,
+        accounts: Map<int, HepanDirectAccountEntry>.unmodifiable(nextAccounts),
+      );
+    });
+  }
+
+  Future<void> removeHepanSession(
+    int bbsUid, {
+    bool promoteFallback = true,
+  }) {
+    return _mutateHepanVaultState((current) {
+      if (!current.accounts.containsKey(bbsUid)) return current;
+      final nextAccounts =
+          Map<int, HepanDirectAccountEntry>.from(current.accounts)
+            ..remove(bbsUid);
+      if (nextAccounts.isEmpty) {
+        return HepanDirectVaultState.empty;
+      }
+      final nextActive = current.activeBbsUid == bbsUid
+          ? (promoteFallback ? nextAccounts.keys.first : null)
+          : current.activeBbsUid;
+      return HepanDirectVaultState(
+        activeBbsUid: nextActive,
+        accounts: Map<int, HepanDirectAccountEntry>.unmodifiable(nextAccounts),
+      );
+    });
+  }
+
   Future<void> clearHepanSession() {
     final myWriteSeq = ++_hepanWriteSeq;
     _hepanGen++;
     _hepanInflightRead = null;
     _hepanLoaded = false;
-    _hepanCache = null;
+    _hepanStateCache = HepanDirectVaultState.empty;
     final op = _hepanWriteChain.catchError((Object _) {}).then((_) async {
+      await _backing.delete(hepanDirectSessionsKey);
       await _backing.delete(hepanDirectSessionKey);
       if (_hepanWriteSeq == myWriteSeq) {
         _hepanGen++;
-        _hepanCache = null;
+        _hepanStateCache = HepanDirectVaultState.empty;
         _hepanLoaded = true;
       }
     });
@@ -687,6 +1102,7 @@ class SecureVault {
   /// Clears all namespaces cleanly.
   Future<void> clearAll() async {
     await clearOAuthTokens();
+    await clearMainAccountCreds();
     await clearPendingOAuthPkce();
     await clearHepanSession();
   }

@@ -435,6 +435,7 @@ class _ForumsScreenState extends ConsumerState<ForumsScreen> {
             opposeCount: item.opposeCount,
           ),
           boundBbsUid: session.boundBbsUid,
+          bindingId: session.bbsBinding?.id,
           boundBbsUsername: session.boundBbsUsername,
           allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
           allowServerFallback: session.hasServerHepanFallback,

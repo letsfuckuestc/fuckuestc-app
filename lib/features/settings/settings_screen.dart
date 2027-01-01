@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/core.dart';
 import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
+import '../../shared/widgets/x_account_switcher_sheet.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_display_dialog.dart';
 import '../../shared/widgets/x_motion_widgets.dart';
@@ -397,7 +398,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                       ? '归档账号：离线演示模式'
                                       : '归档账号：未登录'),
                             ),
-                            subtitle: const Text('OAuth 2.0 PKCE / Device Code'),
+                            subtitle: Text(
+                              session.hasSavedMainPassword
+                                  ? '已本机加密保存密码（支持过期自动重登）'
+                                  : '账号密码 / OAuth 2.0 PKCE / Device Code',
+                            ),
                             trailing: TextButton(
                               onPressed: () async {
                                 if (session.isAuthenticated) {
@@ -414,6 +419,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                   Text(session.isAuthenticated ? '退出' : '登录'),
                             ),
                           ),
+                          if (session.hasSavedMainPassword) ...<Widget>[
+                            Divider(color: palette.divider, height: 1),
+                            ListTile(
+                              key: const Key('settings_clear_main_pw_tile'),
+                              leading: Icon(
+                                Icons.key_off_outlined,
+                                color: palette.inkSecondary,
+                              ),
+                              title: const Text('清除本机已保存主账号密码'),
+                              subtitle: const Text(
+                                '清除后仅保留当前登录态，令牌过期时需手动重登',
+                              ),
+                              trailing: TextButton(
+                                onPressed: () async {
+                                  await ref
+                                      .read(authSessionProvider.notifier)
+                                      .clearSavedMainPassword();
+                                  if (!context.mounted) return;
+                                  ref.read(xToastProvider.notifier).show(
+                                        '已清除本机保存的主账号密码',
+                                        kind: XToastKind.success,
+                                      );
+                                },
+                                child: const Text('清除'),
+                              ),
+                            ),
+                          ],
                           Divider(color: palette.divider, height: 1),
                           ListTile(
                             leading: Icon(
@@ -428,22 +460,36 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                       : palette.inkSecondary),
                             ),
                             title: Text(
-                              session.bbsBinding != null
-                                  ? '云端河畔绑定：@${session.bbsBinding!.bbsUsername}'
-                                  : (session.hepanSession != null
-                                      ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
-                                      : '清水河畔：未绑定 / 未直连'),
+                              session.hasMultipleHepanAccounts
+                                  ? '清水河畔账号（共 ${session.totalDistinctHepanAccounts} 个 · 当前 @${session.boundBbsUsername.isNotEmpty ? session.boundBbsUsername : (session.hepanSession?.bbsUsername ?? '')}）'
+                                  : (session.bbsBinding != null
+                                      ? '云端河畔绑定：@${session.bbsBinding!.bbsUsername}'
+                                      : (session.hepanSession != null
+                                          ? '清水河畔直连：@${session.hepanSession!.bbsUsername}'
+                                          : '清水河畔：未绑定 / 未直连')),
                             ),
                             subtitle: Text(
                               session.bbsBinding?.savedPasswordEnabled == true
                                   ? '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登'
                                   : (session.hepanSession != null
                                       ? '本机 IP 直发赞 / 踩 / 回复'
-                                      : '前往管理云端河畔绑定或本机直连会话'),
+                                      : '前往管理云端河畔绑定或本机直连会话（最多 5 个账号）'),
                             ),
-                            trailing: TextButton(
-                              onPressed: () => context.push('/hepan-connect'),
-                              child: const Text('管理'),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                if (session.hasMultipleHepanAccounts)
+                                  TextButton(
+                                    onPressed: () =>
+                                        showHepanAccountSwitcherSheet(context),
+                                    child: const Text('切换'),
+                                  ),
+                                TextButton(
+                                  onPressed: () =>
+                                      context.push('/hepan-connect'),
+                                  child: const Text('管理'),
+                                ),
+                              ],
                             ),
                           ),
                           Divider(color: palette.divider, height: 1),

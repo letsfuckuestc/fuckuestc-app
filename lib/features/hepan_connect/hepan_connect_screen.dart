@@ -44,6 +44,8 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
   bool _cloudSavePasswordConfirmed = false;
   bool _cloudBusy = false;
   bool _cloudLoading = false;
+  bool _didPrefillCloudUser = false;
+  bool _didPrefillDirectUser = false;
   String? _cloudError;
   BbsBindingStatusResponse? _cloudStatus;
 
@@ -54,6 +56,7 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
 
   WebViewController? _webController;
   bool _obscurePassword = true;
+  bool _localSavePassword = true;
   bool _busy = false;
   bool _suggestWebView = false;
   String? _error;
@@ -88,10 +91,17 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
   Future<void> _loadCloudBindingStatus() async {
     final session = ref.read(authSessionProvider);
     if (!session.isAuthenticated) {
-      if (session.bbsBinding != null && mounted) {
+      if ((session.bbsBinding != null || session.bbsBindings.isNotEmpty) &&
+          mounted) {
         setState(() {
-          _cloudStatus = BbsBindingStatusResponse(binding: session.bbsBinding);
-          _cloudShowPublic = session.bbsBinding!.showBbsAccount;
+          _cloudStatus = BbsBindingStatusResponse(
+            binding: session.bbsBinding,
+            bindings: session.bbsBindings,
+            maxBindings: session.bootstrap?.maxBbsBindings ?? 5,
+          );
+          if (session.bbsBinding != null) {
+            _cloudShowPublic = session.bbsBinding!.showBbsAccount;
+          }
         });
       }
       return;
@@ -107,15 +117,15 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
         _cloudLoading = false;
         if (resp.binding != null) {
           _cloudShowPublic = resp.binding!.showBbsAccount;
-          if (_cloudUserController.text.isEmpty &&
+          if (!_didPrefillCloudUser &&
+              _cloudUserController.text.isEmpty &&
               resp.binding!.bbsUsername.isNotEmpty) {
             _cloudUserController.text = resp.binding!.bbsUsername;
+            _didPrefillCloudUser = true;
           }
         }
       });
-      ref
-          .read(authSessionProvider.notifier)
-          .updateBootstrapBinding(resp.binding);
+      ref.read(authSessionProvider.notifier).updateBootstrapBindings(resp);
     } catch (_) {
       if (mounted) {
         setState(() => _cloudLoading = false);
@@ -241,9 +251,7 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
         _cloudBusy = false;
         _cloudError = null;
       });
-      ref
-          .read(authSessionProvider.notifier)
-          .updateBootstrapBinding(resp.binding);
+      ref.read(authSessionProvider.notifier).updateBootstrapBindings(resp);
       unawaited(ref.read(authSessionProvider.notifier).refreshBootstrap());
       ref.read(xToastProvider.notifier).show(
             _cloudSavePassword
@@ -266,7 +274,46 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     }
   }
 
-  Future<void> _toggleCloudVisibility(bool showPublic) async {
+  Future<void> _switchCloudBinding(BbsBindingInfo target) async {
+    if (ref.read(authSessionProvider).isDemoMode) {
+      ref.read(xToastProvider.notifier).show('演示模式不可修改云端设置');
+      return;
+    }
+    setState(() => _cloudBusy = true);
+    try {
+      await ref.read(authSessionProvider.notifier).switchActiveHepanAccount(
+            bindingId: target.id > 0 ? target.id : null,
+            bbsUid: target.bbsUid,
+          );
+      if (!mounted) return;
+      setState(() => _cloudBusy = false);
+      await _loadCloudBindingStatus();
+      if (!mounted) return;
+      ref.read(xToastProvider.notifier).show(
+            '已切换当前河畔账号为 @${target.bbsUsername}',
+            kind: XToastKind.success,
+          );
+    } on FuckUestcApiException catch (err) {
+      if (!mounted) return;
+      setState(() => _cloudBusy = false);
+      ref.read(xToastProvider.notifier).show(
+            err.message,
+            kind: XToastKind.error,
+          );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _cloudBusy = false);
+      ref.read(xToastProvider.notifier).show(
+            '切换河畔账号失败',
+            kind: XToastKind.error,
+          );
+    }
+  }
+
+  Future<void> _toggleCloudVisibility(
+    BbsBindingInfo target,
+    bool showPublic,
+  ) async {
     if (ref.read(authSessionProvider).isDemoMode) {
       ref.read(xToastProvider.notifier).show('演示模式不可修改云端设置');
       return;
@@ -275,22 +322,20 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     try {
       final updated = await ref
           .read(fuckUestcClientProvider)
-          .setAppBbsBindingVisibility(showPublic);
+          .setAppBbsBindingVisibility(
+            showPublic,
+            bindingId: target.id > 0 ? target.id : null,
+            bbsUid: target.bbsUid,
+          );
       if (!mounted) return;
       setState(() {
         _cloudBusy = false;
-        _cloudShowPublic = showPublic;
-        if (updated != null) {
-          _cloudStatus = BbsBindingStatusResponse(
-            binding: updated,
-            replyEnabled: _cloudStatus?.replyEnabled ?? true,
-            passwordSaveAllowed: _cloudStatus?.passwordSaveAllowed ?? true,
-          );
-        }
+        if (target.isPrimary) _cloudShowPublic = showPublic;
       });
-      if (updated != null) {
+      if (updated != null && target.isPrimary) {
         ref.read(authSessionProvider.notifier).updateBootstrapBinding(updated);
       }
+      await _loadCloudBindingStatus();
       unawaited(ref.read(authSessionProvider.notifier).refreshBootstrap());
       ref.read(xToastProvider.notifier).show(
             showPublic ? '已开启公开展示河畔绑定身份' : '已隐藏公开河畔绑定身份',
@@ -313,14 +358,14 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     }
   }
 
-  Future<void> _clearCloudSavedPassword() async {
+  Future<void> _clearCloudSavedPassword(BbsBindingInfo target) async {
     if (ref.read(authSessionProvider).isDemoMode) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('清除服务端已保存密码？'),
+        title: Text('清除 @${target.bbsUsername} 服务端已保存密码？'),
         content: const Text(
-          '清除后服务端将不再保留你的河畔密码，当前绑定关系仍会保留；若会话过期需重新绑定或使用本机直连。',
+          '清除后服务端将不再保留该河畔账号密码，当前绑定关系仍会保留；若会话过期需重新绑定或使用本机直连。',
         ),
         actions: <Widget>[
           TextButton(
@@ -338,27 +383,22 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
 
     setState(() => _cloudBusy = true);
     try {
-      final updated =
-          await ref.read(fuckUestcClientProvider).clearAppBbsSavedPassword();
+      await ref.read(fuckUestcClientProvider).clearAppBbsSavedPassword(
+            bindingId: target.id > 0 ? target.id : null,
+            bbsUid: target.bbsUid,
+          );
       if (!mounted) return;
       setState(() {
         _cloudBusy = false;
-        _cloudSavePassword = false;
-        _cloudSavePasswordConfirmed = false;
-        if (updated != null) {
-          _cloudStatus = BbsBindingStatusResponse(
-            binding: updated,
-            replyEnabled: _cloudStatus?.replyEnabled ?? true,
-            passwordSaveAllowed: _cloudStatus?.passwordSaveAllowed ?? true,
-          );
+        if (target.isPrimary) {
+          _cloudSavePassword = false;
+          _cloudSavePasswordConfirmed = false;
         }
       });
-      if (updated != null) {
-        ref.read(authSessionProvider.notifier).updateBootstrapBinding(updated);
-      }
+      await _loadCloudBindingStatus();
       unawaited(ref.read(authSessionProvider.notifier).refreshBootstrap());
       ref.read(xToastProvider.notifier).show(
-            '已清除服务端保存的河畔密码',
+            '已清除 @${target.bbsUsername} 服务端保存的河畔密码',
             kind: XToastKind.success,
           );
     } on FuckUestcApiException catch (err) {
@@ -378,14 +418,14 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     }
   }
 
-  Future<void> _unbindCloudAccount() async {
+  Future<void> _unbindCloudAccount(BbsBindingInfo target) async {
     if (ref.read(authSessionProvider).isDemoMode) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('解绑清水河畔账号？'),
+        title: Text('解绑 @${target.bbsUsername}？'),
         content: const Text(
-          '解绑后服务端将移除绑定记录及已保存的加密凭据；本机直连会话不会自动清除。',
+          '解绑后服务端将移除该河畔账号的绑定记录及已保存加密凭据；本机直连会话不会自动清除。',
         ),
         actions: <Widget>[
           TextButton(
@@ -403,18 +443,21 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
 
     setState(() => _cloudBusy = true);
     try {
-      await ref.read(fuckUestcClientProvider).unbindAppBbsAccount();
+      final resp = await ref.read(fuckUestcClientProvider).unbindAppBbsAccount(
+            bindingId: target.id > 0 ? target.id : null,
+            bbsUid: target.bbsUid,
+          );
       if (!mounted) return;
       setState(() {
         _cloudBusy = false;
         _cloudSavePassword = false;
         _cloudSavePasswordConfirmed = false;
-        _cloudStatus = const BbsBindingStatusResponse();
+        _cloudStatus = resp;
       });
-      ref.read(authSessionProvider.notifier).updateBootstrapBinding(null);
+      ref.read(authSessionProvider.notifier).updateBootstrapBindings(resp);
       unawaited(ref.read(authSessionProvider.notifier).refreshBootstrap());
       ref.read(xToastProvider.notifier).show(
-            '已解绑清水河畔账号',
+            '已解绑清水河畔账号 @${target.bbsUsername}',
             kind: XToastKind.success,
           );
     } on FuckUestcApiException catch (err) {
@@ -519,11 +562,16 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     });
 
     try {
-      final session = await ref
-          .read(hepanAuthServiceProvider)
-          .loginWithPassword(username: username, password: password);
+      final session = await ref.read(hepanAuthServiceProvider).loginWithPassword(
+            username: username,
+            password: password,
+            savePasswordLocally: _localSavePassword,
+          );
       _passwordController.clear();
-      await _onSessionEstablished(session);
+      await _onSessionEstablished(
+        session,
+        savedPasswordLocally: _localSavePassword,
+      );
     } on HepanAuthException catch (err) {
       if (mounted) {
         setState(() {
@@ -577,7 +625,10 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     }
   }
 
-  Future<void> _onSessionEstablished(HepanDirectSession session) async {
+  Future<void> _onSessionEstablished(
+    HepanDirectSession session, {
+    bool savedPasswordLocally = false,
+  }) async {
     ref.read(authSessionProvider.notifier).setHepanSession(session);
     if (!mounted) return;
     setState(() {
@@ -594,10 +645,31 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     );
 
     if (match.isMismatch) {
-      final choice = await showAccountMismatchDialog(context, match: match);
+      final hasMatchingCloud = authState.bbsBindings
+          .any((b) => b.bbsUid == session.bbsUid);
+      final choice = await showAccountMismatchDialog(
+        context,
+        match: match,
+        canSwitchBoundToDirect: hasMatchingCloud,
+      );
       if (!mounted) return;
+      if (choice == MismatchResolution.switchBoundAccount && hasMatchingCloud) {
+        await ref
+            .read(authSessionProvider.notifier)
+            .switchActiveHepanAccount(bbsUid: session.bbsUid);
+        unawaited(_loadCloudBindingStatus());
+        if (mounted) {
+          ref.read(xToastProvider.notifier).show(
+                '已将当前河畔身份切换至 @${session.bbsUsername}',
+                kind: XToastKind.success,
+              );
+        }
+        return;
+      }
       if (choice == MismatchResolution.reloginBoundAccount) {
-        await ref.read(authSessionProvider.notifier).disconnectHepan();
+        await ref
+            .read(authSessionProvider.notifier)
+            .disconnectHepanAccount(session.bbsUid);
         ref.read(xToastProvider.notifier).show(
               '已断开错登账号，请使用站内绑定账号重登',
               kind: XToastKind.warning,
@@ -608,7 +680,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
 
     if (mounted) {
       ref.read(xToastProvider.notifier).show(
-            '河畔直连成功：@${session.bbsUsername} (UID ${session.bbsUid})',
+            savedPasswordLocally
+                ? '河畔直连成功：@${session.bbsUsername}（已本机加密保存密码）'
+                : '河畔直连成功：@${session.bbsUsername} (UID ${session.bbsUid})',
             kind: XToastKind.success,
           );
     }
@@ -619,18 +693,38 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     final palette = context.xPalette;
     final authState = ref.watch(authSessionProvider);
     final hepan = authState.hepanSession;
-    final binding = _cloudStatus?.binding ?? authState.bbsBinding;
+    final bindings = _cloudStatus != null &&
+            _cloudStatus!.effectiveBindings.isNotEmpty
+        ? _cloudStatus!.effectiveBindings
+        : authState.bbsBindings;
+    final maxBindings = _cloudStatus?.maxBindings ??
+        authState.bootstrap?.maxBbsBindings ??
+        5;
+    final binding = _cloudStatus?.binding ??
+        authState.bbsBinding ??
+        (bindings.isNotEmpty ? bindings.first : null);
+    final directAccounts = authState.hepanDirectAccounts.isNotEmpty
+        ? authState.hepanDirectAccounts
+        : (hepan != null
+            ? <HepanDirectAccountEntry>[
+                HepanDirectAccountEntry(session: hepan),
+              ]
+            : const <HepanDirectAccountEntry>[]);
     final match = authState.accountMatch;
 
-    if (_usernameController.text.isEmpty &&
+    if (!_didPrefillDirectUser &&
+        _usernameController.text.isEmpty &&
         binding != null &&
         binding.bbsUsername.isNotEmpty) {
       _usernameController.text = binding.bbsUsername;
+      _didPrefillDirectUser = true;
     }
-    if (_cloudUserController.text.isEmpty &&
+    if (!_didPrefillCloudUser &&
+        _cloudUserController.text.isEmpty &&
         binding != null &&
         binding.bbsUsername.isNotEmpty) {
       _cloudUserController.text = binding.bbsUsername;
+      _didPrefillCloudUser = true;
     }
 
     return Scaffold(
@@ -653,15 +747,25 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
               child: Column(
                 children: <Widget>[
-                  // Card 1: Cloud Server Hepan Binding Status
-                  _buildCloudStatusCard(context, palette, binding),
+                  // Card 1: Multi-Account Cloud Server Hepan Bindings
+                  _buildCloudStatusCard(
+                    context,
+                    palette,
+                    binding: binding,
+                    bindings: bindings,
+                    maxBindings: maxBindings,
+                  ),
                   const SizedBox(height: 10),
-                  // Card 2: Optional Device-Local Direct Session Status
+                  // Card 2: Multi-Account Device-Local Direct Sessions
                   _buildDirectStatusCard(
                     context,
                     palette,
                     hepan: hepan,
+                    directAccounts: directAccounts,
+                    activeDirectUid: authState.hepanVaultState.activeBbsUid ??
+                        hepan?.bbsUid,
                     binding: binding,
+                    bindings: bindings,
                     match: match,
                   ),
                 ],
@@ -690,7 +794,13 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
           controller: _tabController,
           enableTouchSwipe: false,
           children: <Widget>[
-            _buildCloudBindingTab(context, palette, binding),
+            _buildCloudBindingTab(
+              context,
+              palette,
+              binding: binding,
+              bindings: bindings,
+              maxBindings: maxBindings,
+            ),
             _buildFormLoginTab(context),
             _buildWebViewTab(context),
           ],
@@ -701,9 +811,11 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
 
   Widget _buildCloudStatusCard(
     BuildContext context,
-    XPalette palette,
-    BbsBindingInfo? binding,
-  ) {
+    XPalette palette, {
+    required BbsBindingInfo? binding,
+    required List<BbsBindingInfo> bindings,
+    required int maxBindings,
+  }) {
     final savedPw = binding?.savedPasswordEnabled ?? false;
     final hasSession = binding?.hasServerSession ?? false;
     final dotColor = binding == null
@@ -732,140 +844,275 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               children: <Widget>[
                 Container(
                   width: 10,
-                height: 10,
+                  height: 10,
+                  decoration: BoxDecoration(
+                    color: dotColor,
+                    shape: BoxShape.circle,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    bindings.length > 1
+                        ? '云端河畔绑定（${bindings.length}/$maxBindings · 可切换多账号）'
+                        : (binding != null
+                            ? '云端河畔绑定：@${binding.bbsUsername} · UID ${binding.bbsUid}'
+                            : '云端河畔绑定：未绑定'),
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w800,
+                      color: palette.inkPrimary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                ),
+                if (bindings.length < maxBindings)
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                    ),
+                    onPressed: _cloudBusy
+                        ? null
+                        : () {
+                            _didPrefillCloudUser = true;
+                            _cloudUserController.clear();
+                            _cloudPassController.clear();
+                            _tabController.animateTo(0);
+                          },
+                    child: const Text('+ 添加账号'),
+                  ),
+                if (_cloudLoading)
+                  const SizedBox(
+                    width: 14,
+                    height: 14,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (savedPw)
+              Container(
+                width: double.infinity,
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 decoration: BoxDecoration(
-                  color: dotColor,
+                  color: palette.statusConnected.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: palette.statusConnected.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Icon(
+                      Icons.verified_user_rounded,
+                      size: 16,
+                      color: palette.statusConnected,
+                    ),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: Text(
+                        '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
+                          color: palette.statusConnected,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else if (binding != null && hasSession)
+              Text(
+                '服务端会话当前有效，可直接点赞/回复；若需免过期自动续期，可在下方「云端绑定河畔」重新勾选保存密码。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: palette.inkSecondary,
+                ),
+              )
+            else if (binding != null)
+              Text(
+                '已绑定河畔身份，但服务端未保存密码且会话已过期。可在下方重新绑定并选择是否保存密码，或使用本机直连。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: palette.statusWarning,
+                ),
+              )
+            else
+              Text(
+                '最多支持绑定 $maxBindings 个清水河畔账号并随时一键切换；各账号的挂时长与自动水水相互独立运行。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.45,
+                  color: palette.inkSecondary,
+                ),
+              ),
+            if (bindings.length > 1) ...<Widget>[
+              const SizedBox(height: 10),
+              for (var i = 0; i < bindings.length; i++) ...<Widget>[
+                Divider(color: palette.divider, height: 1),
+                _buildCloudBindingRow(palette, bindings[i]),
+              ],
+            ] else if (binding != null) ...<Widget>[
+              const SizedBox(height: 10),
+              Divider(color: palette.divider, height: 1),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: const Text(
+                  '公开展示绑定身份',
+                  style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                ),
+                subtitle: Text(
+                  binding.showBbsAccount
+                      ? '其他登录用户可在个人资料中看到你的河畔绑定标识'
+                      : '已对其他用户隐藏河畔绑定标识',
+                  style: TextStyle(fontSize: 12, color: palette.inkSecondary),
+                ),
+                value: binding.showBbsAccount,
+                onChanged: _cloudBusy
+                    ? null
+                    : (v) => _toggleCloudVisibility(binding, v),
+              ),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  if (binding.savedPasswordEnabled)
+                    OutlinedButton.icon(
+                      onPressed: _cloudBusy
+                          ? null
+                          : () => _clearCloudSavedPassword(binding),
+                      icon: const Icon(Icons.key_off_outlined, size: 16),
+                      label: const Text('清除已保存密码'),
+                    ),
+                  OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: palette.statusError,
+                      side: BorderSide(
+                        color: palette.statusError.withValues(alpha: 0.45),
+                      ),
+                    ),
+                    onPressed:
+                        _cloudBusy ? null : () => _unbindCloudAccount(binding),
+                    icon: const Icon(Icons.link_off_rounded, size: 16),
+                    label: const Text('解绑河畔账号'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCloudBindingRow(XPalette palette, BbsBindingInfo item) {
+    final rowDot = item.savedPasswordEnabled || item.hasServerSession
+        ? palette.statusConnected
+        : palette.statusWarning;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: rowDot,
                   shape: BoxShape.circle,
                 ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  binding != null
-                      ? '云端河畔绑定：@${binding.bbsUsername} · UID ${binding.bbsUid}'
-                      : '云端河畔绑定：未绑定',
+                  '@${item.bbsUsername} · UID ${item.bbsUid}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w800,
+                    fontSize: 13.5,
+                    fontWeight:
+                        item.isPrimary ? FontWeight.w800 : FontWeight.w600,
                     color: palette.inkPrimary,
                     fontFeatures: XTheme.tabularFigures,
                   ),
                 ),
               ),
-              if (_cloudLoading)
-                const SizedBox(
-                  width: 14,
-                  height: 14,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+              if (item.isPrimary)
+                Text(
+                  '当前活跃',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                    color: palette.accent,
+                  ),
+                )
+              else
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed:
+                      _cloudBusy ? null : () => _switchCloudBinding(item),
+                  child: const Text('切换为主账号'),
                 ),
             ],
           ),
-          const SizedBox(height: 8),
-          if (savedPw)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-              decoration: BoxDecoration(
-                color: palette.statusConnected.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: palette.statusConnected.withValues(alpha: 0.35),
+          const SizedBox(height: 3),
+          Text(
+            '${item.savedPasswordEnabled ? '已存密自动续期' : (item.hasServerSession ? '会话有效' : '会话已过期')} · '
+            '${item.showBbsAccount ? '公开展示' : '已隐藏'}',
+            style: TextStyle(fontSize: 12, color: palette.inkSecondary),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
                 ),
+                onPressed: _cloudBusy
+                    ? null
+                    : () => _toggleCloudVisibility(item, !item.showBbsAccount),
+                child: Text(item.showBbsAccount ? '设为隐藏' : '公开展示'),
               ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
-                  Icon(
-                    Icons.verified_user_rounded,
-                    size: 16,
-                    color: palette.statusConnected,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: palette.statusConnected,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            )
-          else if (binding != null && hasSession)
-            Text(
-              '服务端会话当前有效，可直接点赞/回复；若需免过期自动续期，可在下方「云端绑定河畔」重新勾选保存密码。',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: palette.inkSecondary,
-              ),
-            )
-          else if (binding != null)
-            Text(
-              '已绑定河畔身份，但服务端未保存密码且会话已过期。可在下方重新绑定并选择是否保存密码，或使用本机直连。',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: palette.statusWarning,
-              ),
-            )
-          else
-            Text(
-              '绑定清水河畔账号后，即可在站内直接点赞、点踩与回复；开启「保存密码到服务端」后多设备免重登。',
-              style: TextStyle(
-                fontSize: 12.5,
-                height: 1.45,
-                color: palette.inkSecondary,
-              ),
-            ),
-          if (binding != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Divider(color: palette.divider, height: 1),
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              dense: true,
-              title: const Text(
-                '公开展示绑定身份',
-                style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-              ),
-              subtitle: Text(
-                binding.showBbsAccount
-                    ? '其他登录用户可在个人资料中看到你的河畔绑定标识'
-                    : '已对其他用户隐藏河畔绑定标识',
-                style: TextStyle(fontSize: 12, color: palette.inkSecondary),
-              ),
-              value: binding.showBbsAccount,
-              onChanged: _cloudBusy ? null : _toggleCloudVisibility,
-            ),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: <Widget>[
-                if (binding.savedPasswordEnabled)
-                  OutlinedButton.icon(
-                    onPressed: _cloudBusy ? null : _clearCloudSavedPassword,
-                    icon: const Icon(Icons.key_off_outlined, size: 16),
-                    label: const Text('清除已保存密码'),
-                  ),
-                OutlinedButton.icon(
+              if (item.savedPasswordEnabled)
+                OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: palette.statusError,
-                    side: BorderSide(
-                      color: palette.statusError.withValues(alpha: 0.45),
-                    ),
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
                   ),
-                  onPressed: _cloudBusy ? null : _unbindCloudAccount,
-                  icon: const Icon(Icons.link_off_rounded, size: 16),
-                  label: const Text('解绑河畔账号'),
+                  onPressed:
+                      _cloudBusy ? null : () => _clearCloudSavedPassword(item),
+                  child: const Text('清密'),
                 ),
-              ],
-            ),
-          ],
-          ],
-        ),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                  foregroundColor: palette.statusError,
+                  side: BorderSide(
+                    color: palette.statusError.withValues(alpha: 0.45),
+                  ),
+                ),
+                onPressed: _cloudBusy ? null : () => _unbindCloudAccount(item),
+                child: const Text('解绑'),
+              ),
+            ],
+          ),
+        ],
       ),
     );
   }
@@ -874,7 +1121,10 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     BuildContext context,
     XPalette palette, {
     required HepanDirectSession? hepan,
+    required List<HepanDirectAccountEntry> directAccounts,
+    required int? activeDirectUid,
     required BbsBindingInfo? binding,
+    required List<BbsBindingInfo> bindings,
     required AccountMatchResult? match,
   }) {
     final directDotColor = hepan == null
@@ -906,9 +1156,11 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  hepan != null
-                      ? '本机直连会话：@${hepan.bbsUsername} · UID ${hepan.bbsUid}'
-                      : '本机直连会话（可选 · 走本机 IP）：未连接',
+                  directAccounts.length > 1
+                      ? '本机直连会话（${directAccounts.length} 个 · 本机 IP）'
+                      : (hepan != null
+                          ? '本机直连会话：@${hepan.bbsUsername} · UID ${hepan.bbsUid}'
+                          : '本机直连会话（可选 · 走本机 IP）：未连接'),
                   style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w700,
@@ -917,31 +1169,46 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                   ),
                 ),
               ),
-              if (hepan != null)
-                TextButton(
-                  onPressed: () async {
-                    await ref
-                        .read(authSessionProvider.notifier)
-                        .disconnectHepan();
-                    ref.read(xToastProvider.notifier).show('已断开本机河畔直连');
-                  },
-                  child: const Text('断开'),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
                 ),
+                onPressed: () {
+                  _didPrefillDirectUser = true;
+                  _usernameController.clear();
+                  _passwordController.clear();
+                  _tabController.animateTo(1);
+                },
+                child: Text(directAccounts.isEmpty ? '去连接' : '+ 新增'),
+              ),
             ],
           ),
-          const SizedBox(height: 4),
-          Text(
-            hepan != null
-                ? '通道：${hepan.authChannel} · 刷新于 ${formatShortDate(hepan.refreshedAt.toLocal())} · 凭据仅存于系统安全保险库并直发 bbs.uestc.edu.cn。'
-                : (binding != null && binding.hasServerSession
-                    ? '当前已由云端绑定自动处理点赞/回复；仅当你希望由本机 IP 直发原站或拉取实时最新楼层时，才需建立本机直连。'
-                    : '建立本机直连后，点赞、点踩、回复与实时刷楼将由你的设备 IP 直接发往 bbs.uestc.edu.cn。'),
-            style: TextStyle(
-              fontSize: 12,
-              height: 1.4,
-              color: palette.inkSecondary,
+          if (directAccounts.isEmpty) ...<Widget>[
+            const SizedBox(height: 4),
+            Text(
+              binding != null && binding.hasServerSession
+                  ? '当前已由云端绑定自动处理点赞/回复；仅当你希望由本机 IP 直发原站、本机多号挂时长或拉取实时最新楼层时，才需建立本机直连。'
+                  : '建立本机直连后，点赞、点踩、回复、实时刷楼与 IPv4 挂时长将由你的设备 IP 直接发往 bbs.uestc.edu.cn。',
+              style: TextStyle(
+                fontSize: 12,
+                height: 1.4,
+                color: palette.inkSecondary,
+              ),
             ),
-          ),
+          ] else ...<Widget>[
+            const SizedBox(height: 6),
+            for (var i = 0; i < directAccounts.length; i++) ...<Widget>[
+              if (i > 0) Divider(color: palette.divider, height: 1),
+              _buildDirectAccountRow(
+                palette,
+                entry: directAccounts[i],
+                isActive: directAccounts[i].bbsUid == activeDirectUid ||
+                    directAccounts.length == 1,
+                showHeaderName: directAccounts.length > 1,
+              ),
+            ],
+          ],
           if (match != null && match.isMismatch) ...<Widget>[
             const SizedBox(height: 10),
             Container(
@@ -973,12 +1240,22 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                   ),
                   TextButton(
                     onPressed: () async {
+                      final hasMatchCloud =
+                          bindings.any((b) => b.bbsUid == match.directUid);
                       final choice = await showAccountMismatchDialog(
                         context,
                         match: match,
+                        canSwitchBoundToDirect: hasMatchCloud,
                       );
-                      if (choice == MismatchResolution.reloginBoundAccount &&
-                          mounted) {
+                      if (!mounted) return;
+                      if (choice == MismatchResolution.switchBoundAccount &&
+                          hasMatchCloud) {
+                        await ref
+                            .read(authSessionProvider.notifier)
+                            .switchActiveHepanAccount(bbsUid: match.directUid);
+                        unawaited(_loadCloudBindingStatus());
+                      } else if (choice ==
+                          MismatchResolution.reloginBoundAccount) {
                         await ref
                             .read(authSessionProvider.notifier)
                             .disconnectHepan();
@@ -995,11 +1272,130 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     );
   }
 
+  Widget _buildDirectAccountRow(
+    XPalette palette, {
+    required HepanDirectAccountEntry entry,
+    required bool isActive,
+    required bool showHeaderName,
+  }) {
+    final s = entry.session;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: showHeaderName ? 8 : 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (showHeaderName)
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    '@${s.bbsUsername} · UID ${s.bbsUid}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
+                      color: palette.inkPrimary,
+                      fontFeatures: XTheme.tabularFigures,
+                    ),
+                  ),
+                ),
+                if (isActive)
+                  Text(
+                    '当前活跃',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: palette.accent,
+                    ),
+                  )
+                else
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      visualDensity: VisualDensity.compact,
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                    ),
+                    onPressed: () async {
+                      await ref
+                          .read(authSessionProvider.notifier)
+                          .switchActiveHepanAccount(bbsUid: s.bbsUid);
+                      unawaited(_loadCloudBindingStatus());
+                      if (mounted) {
+                        ref.read(xToastProvider.notifier).show(
+                              '已切换活跃河畔账号为 @${s.bbsUsername}',
+                              kind: XToastKind.success,
+                            );
+                      }
+                    },
+                    child: const Text('切换'),
+                  ),
+              ],
+            ),
+          Text(
+            '通道：${s.authChannel} · 刷新于 ${formatShortDate(s.refreshedAt.toLocal())}'
+            '${entry.hasSavedPassword ? ' · 本机已加密存密（自动重登）' : ' · 未存密码'}',
+            style: TextStyle(
+              fontSize: 12,
+              height: 1.4,
+              color: entry.hasSavedPassword
+                  ? palette.statusConnected
+                  : palette.inkSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 8,
+            runSpacing: 4,
+            children: <Widget>[
+              if (entry.hasSavedPassword)
+                OutlinedButton(
+                  style: OutlinedButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: () async {
+                    await ref
+                        .read(authSessionProvider.notifier)
+                        .clearHepanLocalPassword(s.bbsUid);
+                    if (mounted) {
+                      ref.read(xToastProvider.notifier).show(
+                            '已清除 @${s.bbsUsername} 的本机加密密码',
+                          );
+                    }
+                  },
+                  child: const Text('清除本机密码'),
+                ),
+              OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                ),
+                onPressed: () async {
+                  await ref
+                      .read(authSessionProvider.notifier)
+                      .disconnectHepanAccount(s.bbsUid);
+                  if (mounted) {
+                    ref.read(xToastProvider.notifier).show(
+                          '已断开 @${s.bbsUsername} 本机直连',
+                        );
+                  }
+                },
+                child: const Text('断开'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildCloudBindingTab(
     BuildContext context,
-    XPalette palette,
-    BbsBindingInfo? binding,
-  ) {
+    XPalette palette, {
+    required BbsBindingInfo? binding,
+    required List<BbsBindingInfo> bindings,
+    required int maxBindings,
+  }) {
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -1111,7 +1507,11 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                       height: 18,
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
-                  : Text(binding != null ? '更新云端河畔绑定' : '验证并绑定到云端账号'),
+                  : Text(
+                      bindings.isEmpty
+                          ? '验证并绑定到云端账号'
+                          : '验证并添加 / 更新河畔绑定（${bindings.length}/$maxBindings）',
+                    ),
             ),
           ),
         ],
@@ -1258,7 +1658,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
             onSubmitted: (_) => _submitFormLogin(),
             decoration: InputDecoration(
               labelText: '河畔独立密码',
-              hintText: '仅用于本机直连登录，绝不落盘',
+              hintText: _localSavePassword
+                  ? '仅存于本机系统加密保险库，用于过期自动重登'
+                  : '仅用于本次登录，绝不落盘',
               prefixIcon: const Icon(Icons.lock_outline_rounded),
               suffixIcon: IconButton(
                 onPressed: () =>
@@ -1271,9 +1673,44 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               ),
             ),
           ),
+          const SizedBox(height: 12),
+          Material(
+            color: palette.surfaceElevated,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: palette.divider),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: SwitchListTile(
+              key: const Key('x_hepan_local_save_password_switch'),
+              title: const Text(
+                '本机加密保存密码（自动重登）',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                _localSavePassword
+                    ? (!kIsWeb && Platform.isLinux
+                        ? '按本机设备特征加密并仅存于当前用户 0600 私有凭据文件，过期自动重登，绝不上传至 bbs.fuckuestc.com'
+                        : '密码经系统安全保险库加密后仅存于本机，直连会话过期时自动重登，绝不上传至 bbs.fuckuestc.com')
+                    : '关闭后本次密码仅驻留内存，换票完成后立即丢弃',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: _localSavePassword
+                      ? palette.statusConnected
+                      : palette.inkSecondary,
+                ),
+              ),
+              value: _localSavePassword,
+              onChanged: _busy
+                  ? null
+                  : (v) => setState(() => _localSavePassword = v),
+            ),
+          ),
           const SizedBox(height: 10),
           Text(
-            '安全承诺：本机直连密码仅驻留本次请求内存，换票完成后立即丢弃；绝不会发送至 bbs.fuckuestc.com。',
+            _localSavePassword
+                ? '安全说明：本机加密密码仅用于直连 bbs.uestc.edu.cn 自动续期，支持多账号独立保存与一键清除，绝不会发送至 bbs.fuckuestc.com。'
+                : '安全承诺：本机直连密码仅驻留本次请求内存，换票完成后立即丢弃；绝不会发送至 bbs.fuckuestc.com。',
             style: TextStyle(fontSize: 12, color: palette.inkSecondary),
           ),
           const SizedBox(height: 16),

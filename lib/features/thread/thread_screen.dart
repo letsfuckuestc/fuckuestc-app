@@ -985,6 +985,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
       current: current,
       fuckuestcUserId: session.bootstrap?.user.id,
       boundBbsUid: session.boundBbsUid,
+      bindingId: session.bbsBinding?.id,
       boundBbsUsername: session.boundBbsUsername,
       allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
       allowServerFallback: session.hasServerHepanFallback,
@@ -1037,9 +1038,22 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
       case ReactionActionKind.accountMismatch:
         final match = result.accountMatch;
         if (match != null) {
-          final choice = await showAccountMismatchDialog(context, match: match);
+          final hasMatchCloud =
+              session.bbsBindings.any((b) => b.bbsUid == match.directUid);
+          final choice = await showAccountMismatchDialog(
+            context,
+            match: match,
+            canSwitchBoundToDirect: hasMatchCloud,
+          );
           if (!mounted) return;
-          if (choice == MismatchResolution.reloginBoundAccount) {
+          if (choice == MismatchResolution.switchBoundAccount &&
+              hasMatchCloud) {
+            await ref
+                .read(authSessionProvider.notifier)
+                .switchActiveHepanAccount(bbsUid: match.directUid);
+            if (!mounted) return;
+            await _handlePostReaction(post, support);
+          } else if (choice == MismatchResolution.reloginBoundAccount) {
             await context.push('/hepan-connect');
           } else if (choice == MismatchResolution.directOnlyWithoutSync) {
             await _handlePostReaction(
@@ -1152,9 +1166,21 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
     if (hasDirect && !allowDirectOnlyOnMismatch) {
       final match = session.accountMatch;
       if (match != null && match.isMismatch) {
-        final choice = await showAccountMismatchDialog(context, match: match);
+        final hasMatchCloud =
+            session.bbsBindings.any((b) => b.bbsUid == match.directUid);
+        final choice = await showAccountMismatchDialog(
+          context,
+          match: match,
+          canSwitchBoundToDirect: hasMatchCloud,
+        );
         if (!mounted) return;
-        if (choice == MismatchResolution.reloginBoundAccount) {
+        if (choice == MismatchResolution.switchBoundAccount && hasMatchCloud) {
+          await ref
+              .read(authSessionProvider.notifier)
+              .switchActiveHepanAccount(bbsUid: match.directUid);
+          if (!mounted) return;
+          await _submitReply();
+        } else if (choice == MismatchResolution.reloginBoundAccount) {
           await context.push('/hepan-connect');
         } else if (choice == MismatchResolution.directOnlyWithoutSync) {
           await _submitReply(allowDirectOnlyOnMismatch: true);
@@ -1199,6 +1225,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                       replyToPostId: quoted?.numericPostId,
                       isAnonymous: allowAnon && submittedAnon,
                       idempotencyKey: idempotencyKey,
+                      bindingId: session.bbsBinding?.id,
                     );
             createdPid = jsonInt(resp['post_id'] ?? resp['pid']);
             createdPos = jsonInt(resp['position'] ?? resp['sequence_no']);
@@ -1213,6 +1240,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
               replyToPostId: quoted?.numericPostId,
               isAnonymous: allowAnon && submittedAnon,
               idempotencyKey: idempotencyKey,
+              bindingId: session.bbsBinding?.id,
             );
         createdPid = jsonInt(resp['post_id'] ?? resp['pid']);
         createdPos = jsonInt(resp['position'] ?? resp['sequence_no']);

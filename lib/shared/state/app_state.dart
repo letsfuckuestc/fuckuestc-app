@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/core.dart';
+import '../../core/network/account_parity_api.dart';
 import '../utils/sample_data.dart';
 
 /// Direct Qingshuihepan connection health status used for status dots:
@@ -32,6 +33,8 @@ class AuthSessionState {
     this.isDemoMode = false,
     this.bootstrap,
     this.hepanSession,
+    this.hepanVaultState = HepanDirectVaultState.empty,
+    this.hasSavedMainPassword = false,
     this.errorMessage,
     this.oauthCallbackBusy = false,
     this.oauthCallbackError,
@@ -43,6 +46,8 @@ class AuthSessionState {
   final bool isDemoMode;
   final AppBootstrap? bootstrap;
   final HepanDirectSession? hepanSession;
+  final HepanDirectVaultState hepanVaultState;
+  final bool hasSavedMainPassword;
   final String? errorMessage;
   final bool oauthCallbackBusy;
   final String? oauthCallbackError;
@@ -50,10 +55,28 @@ class AuthSessionState {
   bool get canBrowse => isAuthenticated || isDemoMode;
 
   BbsBindingInfo? get bbsBinding => bootstrap?.bbsBinding;
+  List<BbsBindingInfo> get bbsBindings =>
+      bootstrap?.effectiveBindings ?? const <BbsBindingInfo>[];
+  List<HepanDirectAccountEntry> get hepanDirectAccounts =>
+      hepanVaultState.orderedEntries;
   int? get boundBbsUid => bootstrap?.bbsBinding?.bbsUid;
   String get boundBbsUsername => bootstrap?.bbsBinding?.bbsUsername ?? '';
   bool get hasServerHepanFallback =>
       isAuthenticated && (bootstrap?.bbsBinding?.hasServerSession ?? false);
+
+  /// Distinct Hepan UIDs known across both cloud bindings and local direct sessions.
+  int get totalDistinctHepanAccounts {
+    final uids = <int>{};
+    for (final b in bbsBindings) {
+      if (b.bbsUid > 0) uids.add(b.bbsUid);
+    }
+    for (final d in hepanDirectAccounts) {
+      if (d.bbsUid > 0) uids.add(d.bbsUid);
+    }
+    return uids.length;
+  }
+
+  bool get hasMultipleHepanAccounts => totalDistinctHepanAccounts > 1;
 
   AccountMatchResult? get accountMatch {
     final direct = hepanSession;
@@ -93,6 +116,8 @@ class AuthSessionState {
     bool clearBootstrap = false,
     HepanDirectSession? hepanSession,
     bool clearHepanSession = false,
+    HepanDirectVaultState? hepanVaultState,
+    bool? hasSavedMainPassword,
     String? errorMessage,
     bool clearError = false,
     bool? oauthCallbackBusy,
@@ -107,6 +132,8 @@ class AuthSessionState {
       bootstrap: clearBootstrap ? null : (bootstrap ?? this.bootstrap),
       hepanSession:
           clearHepanSession ? null : (hepanSession ?? this.hepanSession),
+      hepanVaultState: hepanVaultState ?? this.hepanVaultState,
+      hasSavedMainPassword: hasSavedMainPassword ?? this.hasSavedMainPassword,
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       oauthCallbackBusy: oauthCallbackBusy ?? this.oauthCallbackBusy,
       oauthCallbackError: clearOAuthCallbackError
@@ -255,7 +282,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
     state = state.copyWith(isLoading: true, clearError: true);
     final vault = _ref.read(secureVaultProvider);
     OAuthTokens? tokens;
-    HepanDirectSession? hepan;
+    MainAccountCredentials? savedMainCreds;
+    var hepanVault = HepanDirectVaultState.empty;
     String? vaultWarning;
 
     // Guard OS keyring reads independently with bounded timeout so a locked
@@ -267,9 +295,28 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       vaultWarning = '系统密钥环暂不可用，请解锁后重试或重新登录。';
     }
     try {
-      hepan = await _boundedVaultRead(vault.readHepanSession());
+      savedMainCreds = await _boundedVaultRead<MainAccountCredentials?>(
+        vault.readMainAccountCreds(),
+      );
+    } catch (_) {}
+    try {
+      hepanVault = await _boundedVaultRead(vault.readHepanVaultState());
     } catch (_) {
       // Non-fatal: keep browsing even if direct session read failed.
+    }
+    final hepan = hepanVault.activeSession;
+
+    if ((tokens == null || tokens.accessToken.trim().isEmpty) &&
+        savedMainCreds != null &&
+        savedMainCreds.isValid) {
+      tokens = await _ref
+          .read(oauthServiceProvider)
+          .tryAutoLoginFromSavedCredentials();
+      try {
+        savedMainCreds = await _boundedVaultRead<MainAccountCredentials?>(
+          vault.readMainAccountCreds(),
+        );
+      } catch (_) {}
     }
 
     if (tokens == null || tokens.accessToken.trim().isEmpty) {
@@ -280,6 +327,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         isAuthenticated: false,
         hepanSession: hepan,
         clearHepanSession: hepan == null,
+        hepanVaultState: hepanVault,
+        hasSavedMainPassword: savedMainCreds?.isValid ?? false,
         errorMessage: vaultWarning,
       );
       return;
@@ -292,6 +341,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       isDemoMode: false,
       hepanSession: hepan,
       clearHepanSession: hepan == null,
+      hepanVaultState: hepanVault,
+      hasSavedMainPassword: savedMainCreds?.isValid ?? false,
     );
     await refreshBootstrap();
   }
@@ -339,6 +390,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
           isAuthenticated: false,
           clearBootstrap: true,
           clearHepanSession: true,
+          hepanVaultState: HepanDirectVaultState.empty,
+          hasSavedMainPassword: false,
           errorMessage: '登录会话已过期，请重新登录。',
         );
       } else {
@@ -358,17 +411,42 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   Future<void> onOAuthCompleted() async {
-    final hepan = await _ref.read(secureVaultProvider).readHepanSession();
+    final vault = _ref.read(secureVaultProvider);
+    final hepanVault = await vault.readHepanVaultState();
+    final mainCreds = await vault.readMainAccountCreds();
     if (!mounted) return;
     state = state.copyWith(
       initialized: true,
       isAuthenticated: true,
       isDemoMode: false,
-      hepanSession: hepan,
-      clearHepanSession: hepan == null,
+      hepanSession: hepanVault.activeSession,
+      clearHepanSession: hepanVault.activeSession == null,
+      hepanVaultState: hepanVault,
+      hasSavedMainPassword: mainCreds?.isValid ?? false,
       clearError: true,
     );
     await refreshBootstrap();
+  }
+
+  /// Signs in to FuckUESTC directly with username & password (`grant_type=password`),
+  /// optionally saving encrypted credentials locally for silent auto-relogin.
+  Future<void> loginWithPassword({
+    required String username,
+    required String password,
+    bool savePasswordLocally = false,
+  }) async {
+    await _ref.read(oauthServiceProvider).loginWithPassword(
+          username: username,
+          password: password,
+          savePasswordLocally: savePasswordLocally,
+        );
+    await onOAuthCompleted();
+  }
+
+  Future<void> clearSavedMainPassword() async {
+    await _ref.read(secureVaultProvider).clearMainAccountCreds();
+    if (!mounted) return;
+    state = state.copyWith(hasSavedMainPassword: false);
   }
 
   void enterDemoMode() {
@@ -387,18 +465,30 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       hepanSession: session,
       clearHepanSession: session == null,
     );
+    unawaited(refreshHepanSession());
   }
 
   /// Optimistically updates the server-side cloud Hepan binding inside the
   /// cached [AppBootstrap] before/alongside [refreshBootstrap].
-  void updateBootstrapBinding(BbsBindingInfo? binding) {
+  void updateBootstrapBinding(
+    BbsBindingInfo? binding, {
+    List<BbsBindingInfo>? bindings,
+  }) {
     final boot = state.bootstrap;
     if (boot == null) return;
     state = state.copyWith(
       bootstrap: boot.copyWith(
         bbsBinding: binding,
         clearBbsBinding: binding == null,
+        bbsBindings: bindings,
       ),
+    );
+  }
+
+  void updateBootstrapBindings(BbsBindingStatusResponse status) {
+    updateBootstrapBinding(
+      status.binding,
+      bindings: status.effectiveBindings,
     );
   }
 
@@ -411,22 +501,109 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   Future<void> refreshHepanSession() async {
-    final session = await _ref.read(secureVaultProvider).readHepanSession();
+    final hepanVault =
+        await _ref.read(secureVaultProvider).readHepanVaultState();
     if (!mounted) return;
-    setHepanSession(session);
+    state = state.copyWith(
+      hepanSession: hepanVault.activeSession,
+      clearHepanSession: hepanVault.activeSession == null,
+      hepanVaultState: hepanVault,
+    );
+  }
+
+  /// Switches the active Qingshuihepan account across BOTH local direct vault
+  /// and server cloud binding (when present), keeping every account's
+  /// background keepalive and auto-water jobs running independently.
+  Future<void> switchActiveHepanAccount({
+    int? bindingId,
+    int? bbsUid,
+  }) async {
+    var targetUid = bbsUid;
+    var targetBindingId = bindingId;
+    final bindings = state.bbsBindings;
+    if (targetUid == null && targetBindingId != null && targetBindingId > 0) {
+      for (final b in bindings) {
+        if (b.id == targetBindingId) {
+          targetUid = b.bbsUid;
+          break;
+        }
+      }
+    }
+    if (targetBindingId == null && targetUid != null && targetUid > 0) {
+      for (final b in bindings) {
+        if (b.bbsUid == targetUid) {
+          targetBindingId = b.id;
+          break;
+        }
+      }
+    }
+
+    // 1. Switch cloud primary binding FIRST when authenticated & bound on server
+    //    so a failed network request never leaves the local direct vault out of
+    //    sync with the displayed cloud identity.
+    if (state.isAuthenticated &&
+        !state.isDemoMode &&
+        ((targetBindingId != null && targetBindingId > 0) ||
+            (targetUid != null &&
+                bindings.any((b) => b.bbsUid == targetUid)))) {
+      final resp = await _ref.read(fuckUestcClientProvider).switchAppBbsBinding(
+            bindingId: targetBindingId,
+            bbsUid: targetUid,
+          );
+      if (mounted) {
+        updateBootstrapBindings(resp);
+      }
+      final boot = state.bootstrap;
+      if (boot != null) {
+        _ref.read(reactionSyncWorkerProvider).setActiveIdentity(
+              userId: boot.user.id,
+              boundBbsUid: resp.binding?.bbsUid,
+            );
+      }
+    }
+
+    // 2. Switch local direct session only after cloud switch succeeds (or when
+    //    switching a local-only direct account).
+    if (targetUid != null &&
+        targetUid > 0 &&
+        state.hepanVaultState.accounts.containsKey(targetUid)) {
+      await _ref.read(hepanAuthServiceProvider).switchActiveAccount(targetUid);
+    }
+
+    _ref.read(hepanDirectClientProvider).clearLiveCache();
+    await refreshHepanSession();
+  }
+
+  Future<void> clearHepanLocalPassword(int bbsUid) async {
+    await _ref.read(hepanAuthServiceProvider).clearSavedPassword(bbsUid);
+    await refreshHepanSession();
+  }
+
+  Future<void> disconnectHepanAccount(int bbsUid) async {
+    await _ref.read(hepanAuthServiceProvider).disconnectAccount(bbsUid);
+    _ref.read(hepanDirectClientProvider).clearLiveCache();
+    await refreshHepanSession();
   }
 
   Future<void> disconnectHepan() async {
+    final activeUid = state.hepanSession?.bbsUid;
+    if (activeUid != null && activeUid > 0 && state.hepanDirectAccounts.length > 1) {
+      await disconnectHepanAccount(activeUid);
+      return;
+    }
     await _ref.read(hepanAuthServiceProvider).disconnect();
     _ref.read(hepanDirectClientProvider).clearLiveCache();
     if (!mounted) return;
-    state = state.copyWith(clearHepanSession: true);
+    state = state.copyWith(
+      clearHepanSession: true,
+      hepanVaultState: HepanDirectVaultState.empty,
+    );
   }
 
   Future<void> signOutFuckuestc() async {
     _ref.read(reactionSyncWorkerProvider).stop();
     await _ref.read(oauthServiceProvider).signOut();
-    // Always disconnect local Hepan session alongside FuckUESTC sign-out so a
+    // Always disconnect local Hepan sessions alongside FuckUESTC sign-out so a
     // subsequent user signing in on the same device can never accidentally post
     // replies or reactions under the previous user's Hepan identity.
     await _ref.read(hepanAuthServiceProvider).disconnect();
@@ -445,6 +622,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       isDemoMode: false,
       clearBootstrap: true,
       clearHepanSession: true,
+      hepanVaultState: HepanDirectVaultState.empty,
+      hasSavedMainPassword: false,
       clearError: true,
     );
   }

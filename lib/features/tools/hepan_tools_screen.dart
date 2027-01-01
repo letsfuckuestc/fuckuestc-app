@@ -29,11 +29,28 @@ class HepanToolsScreen extends ConsumerStatefulWidget {
   ConsumerState<HepanToolsScreen> createState() => _HepanToolsScreenState();
 }
 
+class _ToolsAccountOption {
+  const _ToolsAccountOption({
+    required this.bbsUid,
+    required this.bbsUsername,
+    this.bindingId,
+    this.isPrimaryCloud = false,
+    this.hasDirect = false,
+  });
+
+  final int bbsUid;
+  final String bbsUsername;
+  final int? bindingId;
+  final bool isPrimaryCloud;
+  final bool hasDirect;
+}
+
 class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     with SingleTickerProviderStateMixin {
   late final TabController _tabController;
   bool _cloudBusy = false;
   bool _waterBusy = false;
+  int? _selectedBbsUid;
 
   @override
   void initState() {
@@ -53,16 +70,147 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     super.dispose();
   }
 
+  List<_ToolsAccountOption> _collectAccounts(
+    AuthSessionState auth,
+    CloudKeepaliveStatus? primaryCloudKa,
+    CloudWaterStatus? primaryWater,
+  ) {
+    final byUid = <int, _ToolsAccountOption>{};
+    final directUids = auth.hepanVaultState.accounts.keys.toSet();
+    if (auth.hepanSession?.isValid == true) {
+      directUids.add(auth.hepanSession!.bbsUid);
+    }
+
+    for (final b in auth.bbsBindings) {
+      if (b.bbsUid <= 0) continue;
+      byUid[b.bbsUid] = _ToolsAccountOption(
+        bbsUid: b.bbsUid,
+        bbsUsername: b.bbsUsername,
+        bindingId: b.id > 0 ? b.id : null,
+        isPrimaryCloud: b.isPrimary || b.bbsUid == auth.bbsBinding?.bbsUid,
+        hasDirect: directUids.contains(b.bbsUid),
+      );
+    }
+    for (final a in primaryCloudKa?.accounts ?? const <CloudKeepaliveAccountItem>[]) {
+      if (a.bbsUid <= 0 || byUid.containsKey(a.bbsUid)) continue;
+      byUid[a.bbsUid] = _ToolsAccountOption(
+        bbsUid: a.bbsUid,
+        bbsUsername: a.bbsUsername,
+        bindingId: a.bindingId > 0 ? a.bindingId : null,
+        isPrimaryCloud: a.isPrimary,
+        hasDirect: directUids.contains(a.bbsUid),
+      );
+    }
+    for (final a in primaryWater?.accounts ?? const <CloudWaterAccountItem>[]) {
+      if (a.bbsUid <= 0 || byUid.containsKey(a.bbsUid)) continue;
+      byUid[a.bbsUid] = _ToolsAccountOption(
+        bbsUid: a.bbsUid,
+        bbsUsername: a.bbsUsername,
+        bindingId: a.bindingId > 0 ? a.bindingId : null,
+        isPrimaryCloud: a.isPrimary,
+        hasDirect: directUids.contains(a.bbsUid),
+      );
+    }
+    for (final d in auth.hepanDirectAccounts) {
+      if (d.bbsUid <= 0) continue;
+      final existing = byUid[d.bbsUid];
+      if (existing != null) {
+        byUid[d.bbsUid] = _ToolsAccountOption(
+          bbsUid: existing.bbsUid,
+          bbsUsername: existing.bbsUsername.isNotEmpty
+              ? existing.bbsUsername
+              : d.bbsUsername,
+          bindingId: existing.bindingId,
+          isPrimaryCloud: existing.isPrimaryCloud,
+          hasDirect: true,
+        );
+      } else {
+        byUid[d.bbsUid] = _ToolsAccountOption(
+          bbsUid: d.bbsUid,
+          bbsUsername: d.bbsUsername,
+          hasDirect: true,
+        );
+      }
+    }
+    if (auth.hepanSession?.isValid == true &&
+        !byUid.containsKey(auth.hepanSession!.bbsUid)) {
+      final s = auth.hepanSession!;
+      byUid[s.bbsUid] = _ToolsAccountOption(
+        bbsUid: s.bbsUid,
+        bbsUsername: s.bbsUsername,
+        hasDirect: true,
+      );
+    }
+
+    final list = byUid.values.toList(growable: true);
+    final activeUid = auth.boundBbsUid ?? auth.hepanSession?.bbsUid;
+    list.sort((a, b) {
+      final aPrimary = a.bbsUid == activeUid ? 0 : (a.isPrimaryCloud ? 1 : 2);
+      final bPrimary = b.bbsUid == activeUid ? 0 : (b.isPrimaryCloud ? 1 : 2);
+      if (aPrimary != bPrimary) return aPrimary.compareTo(bPrimary);
+      return a.bbsUid.compareTo(b.bbsUid);
+    });
+    return list;
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     final auth = ref.watch(authSessionProvider);
-    final localKa = ref.watch(localKeepaliveProvider);
-    final cloudKaAsync = ref.watch(cloudKeepaliveProvider);
-    final cloudWaterAsync = ref.watch(cloudWaterProvider);
+    final localPool = ref.watch(localKeepalivePoolProvider);
+    final primaryCloudKaAsync = ref.watch(cloudKeepaliveProvider);
+    final primaryWaterAsync = ref.watch(cloudWaterProvider);
+
+    final accounts = _collectAccounts(
+      auth,
+      primaryCloudKaAsync.valueOrNull,
+      primaryWaterAsync.valueOrNull,
+    );
+
+    _ToolsAccountOption? selectedAccount;
+    if (accounts.isNotEmpty) {
+      if (_selectedBbsUid != null) {
+        for (final a in accounts) {
+          if (a.bbsUid == _selectedBbsUid) {
+            selectedAccount = a;
+            break;
+          }
+        }
+      }
+      selectedAccount ??= accounts.first;
+    }
+
+    final effectiveUid =
+        selectedAccount?.bbsUid ?? auth.hepanSession?.bbsUid ?? 0;
+    final effectiveBindingId = selectedAccount?.bindingId;
+    final isLocalOnlySelected =
+        selectedAccount != null && effectiveBindingId == null;
+    final usePrimaryCloud = selectedAccount == null ||
+        selectedAccount.isPrimaryCloud ||
+        effectiveBindingId == auth.bbsBinding?.id;
+
+    final localKa = effectiveUid > 0
+        ? ref.watch(localKeepaliveByUidProvider(effectiveUid))
+        : ref.watch(localKeepaliveProvider);
+
+    final cloudKaAsync = isLocalOnlySelected
+        ? const AsyncValue<CloudKeepaliveStatus?>.data(null)
+        : (usePrimaryCloud
+            ? primaryCloudKaAsync
+            : ref.watch(cloudKeepaliveByBindingProvider(effectiveBindingId)));
+
+    final cloudWaterAsync = isLocalOnlySelected
+        ? const AsyncValue<CloudWaterStatus?>.data(null)
+        : (usePrimaryCloud
+            ? primaryWaterAsync
+            : ref.watch(cloudWaterByBindingProvider(effectiveBindingId)));
 
     final cloudKa = cloudKaAsync.valueOrNull;
     final waterStatus = cloudWaterAsync.valueOrNull;
+
+    final hasDirectForSelected = selectedAccount != null
+        ? selectedAccount.hasDirect
+        : (auth.hepanSession?.isValid ?? false);
 
     final kaActive = localKa.enabled || (cloudKa?.enabled ?? false);
     final kaWarn = localKa.lastStatus == 'expired' ||
@@ -121,9 +269,99 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
                       color: palette.inkPrimary,
                     ),
                   ),
+                  if (selectedAccount != null && accounts.length == 1) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '@${selectedAccount.bbsUsername}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          color: palette.inkSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
+
+            // Multi-account selector strip (only when >1 Hepan account exists)
+            if (accounts.length > 1)
+              Container(
+                key: const Key('tools_account_selector_bar'),
+                height: 46,
+                decoration: BoxDecoration(
+                  color: palette.surface,
+                  border: Border(bottom: BorderSide(color: palette.divider)),
+                ),
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 7,
+                  ),
+                  itemCount: accounts.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (context, idx) {
+                    final acct = accounts[idx];
+                    final isSel = acct.bbsUid == selectedAccount?.bbsUid;
+                    final localOn = localPool[acct.bbsUid]?.enabled ?? false;
+                    final cloudKaOn = primaryCloudKaAsync.valueOrNull?.accounts
+                            .any((e) => e.bbsUid == acct.bbsUid && e.enabled) ??
+                        false;
+                    final cloudWaterOn = primaryWaterAsync.valueOrNull?.accounts
+                            .any((e) => e.bbsUid == acct.bbsUid && e.enabled) ??
+                        false;
+                    final running = localOn || cloudKaOn || cloudWaterOn;
+                    return GestureDetector(
+                      onTap: () =>
+                          setState(() => _selectedBbsUid = acct.bbsUid),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: isSel
+                              ? palette.inkPrimary
+                              : Colors.transparent,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: isSel ? palette.inkPrimary : palette.divider,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            if (running) ...<Widget>[
+                              Container(
+                                width: 6,
+                                height: 6,
+                                decoration: const BoxDecoration(
+                                  color: _kXGreen,
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            Text(
+                              '@${acct.bbsUsername}',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight:
+                                    isSel ? FontWeight.w700 : FontWeight.w600,
+                                color: isSel
+                                    ? palette.surface
+                                    : palette.inkPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
 
             // Clean 2-tab X underline bar
             Container(
@@ -191,30 +429,60 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
                 controller: _tabController,
                 children: <Widget>[
                   _KeepaliveTabPanel(
-                    hasDirectSession: auth.hepanSession?.isValid ?? false,
+                    hasDirectSession: hasDirectForSelected,
+                    hasMultipleAccounts: accounts.length > 1,
+                    selectedUsername: selectedAccount?.bbsUsername ?? '',
                     localState: localKa,
                     cloudStatus: cloudKa,
                     cloudBusy: _cloudBusy,
                     onOpenConnect: () => context.push('/hepan-connect'),
                     onToggleLocal: (val) => ref
-                        .read(localKeepaliveProvider.notifier)
-                        .setEnabled(val),
-                    onPingLocal: () =>
-                        ref.read(localKeepaliveProvider.notifier).pingNow(),
-                    onToggleCloud: _handleToggleCloudKeepalive,
-                    onPingCloud: _handlePingCloudKeepalive,
+                        .read(localKeepalivePoolProvider.notifier)
+                        .setEnabledForUid(effectiveUid, val),
+                    onPingLocal: () => ref
+                        .read(localKeepalivePoolProvider.notifier)
+                        .pingNowForUid(effectiveUid),
+                    onToggleCloud: (val) => _handleToggleCloudKeepalive(
+                      val,
+                      bindingId: effectiveBindingId,
+                    ),
+                    onPingCloud: () => _handlePingCloudKeepalive(
+                      bindingId: effectiveBindingId,
+                    ),
                   ),
                   _WaterTabPanel(
                     key: ValueKey<String>(
-                      'water_panel_${auth.bootstrap?.user.id ?? 0}_${auth.bbsBinding?.bbsUid ?? 0}',
+                      'water_panel_${auth.bootstrap?.user.id ?? 0}_${effectiveBindingId ?? 0}_$effectiveUid',
                     ),
                     status: waterStatus,
                     loading: cloudWaterAsync.isLoading && waterStatus == null,
                     busy: _waterBusy,
                     onOpenConnect: () => context.push('/hepan-connect'),
-                    onDisable: _handleDisableWater,
-                    onSave: _handleSaveWater,
-                    onRunOnce: _handleRunWaterOnce,
+                    onDisable: () =>
+                        _handleDisableWater(bindingId: effectiveBindingId),
+                    onSave: ({
+                      required enabled,
+                      required threadId,
+                      required burstCount,
+                      required intervalSeconds,
+                      required dailyLimit,
+                      required messageTemplate,
+                      required randomizeMessage,
+                    }) =>
+                        _handleSaveWater(
+                      bindingId: effectiveBindingId,
+                      enabled: enabled,
+                      threadId: threadId,
+                      burstCount: burstCount,
+                      intervalSeconds: intervalSeconds,
+                      dailyLimit: dailyLimit,
+                      messageTemplate: messageTemplate,
+                      randomizeMessage: randomizeMessage,
+                    ),
+                    onRunOnce: (tid) => _handleRunWaterOnce(
+                      tid,
+                      bindingId: effectiveBindingId,
+                    ),
                   ),
                 ],
               ),
@@ -225,14 +493,31 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     );
   }
 
-  Future<void> _handleToggleCloudKeepalive(bool val) async {
+  void _invalidateCloudKeepalive(int? bindingId) {
+    ref.invalidate(cloudKeepaliveProvider);
+    ref.invalidate(cloudKeepaliveByBindingProvider(null));
+    if (bindingId != null && bindingId > 0) {
+      ref.invalidate(cloudKeepaliveByBindingProvider(bindingId));
+    }
+  }
+
+  void _invalidateCloudWater(int? bindingId) {
+    ref.invalidate(cloudWaterProvider);
+    ref.invalidate(cloudWaterByBindingProvider(null));
+    if (bindingId != null && bindingId > 0) {
+      ref.invalidate(cloudWaterByBindingProvider(bindingId));
+    }
+  }
+
+  Future<void> _handleToggleCloudKeepalive(bool val, {int? bindingId}) async {
     setState(() => _cloudBusy = true);
     try {
-      await ref
-          .read(fuckUestcClientProvider)
-          .updateCloudKeepalive(enabled: val);
+      await ref.read(fuckUestcClientProvider).updateCloudKeepalive(
+            enabled: val,
+            bindingId: bindingId,
+          );
       if (!mounted) return;
-      ref.invalidate(cloudKeepaliveProvider);
+      _invalidateCloudKeepalive(bindingId);
       ref.read(xToastProvider.notifier).show(
             val ? '已开启云端 24×7 挂时长' : '已关闭云端挂时长',
             kind: XToastKind.success,
@@ -249,13 +534,14 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     }
   }
 
-  Future<void> _handlePingCloudKeepalive() async {
+  Future<void> _handlePingCloudKeepalive({int? bindingId}) async {
     setState(() => _cloudBusy = true);
     try {
-      final res =
-          await ref.read(fuckUestcClientProvider).pingCloudKeepalive();
+      final res = await ref
+          .read(fuckUestcClientProvider)
+          .pingCloudKeepalive(bindingId: bindingId);
       if (!mounted) return;
-      ref.invalidate(cloudKeepaliveProvider);
+      _invalidateCloudKeepalive(bindingId);
       final ok = res.lastStatus == 'ok' || res.lastStatus == 'renewed';
       ref.read(xToastProvider.notifier).show(
             ok
@@ -275,14 +561,15 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     }
   }
 
-  Future<void> _handleDisableWater() async {
+  Future<void> _handleDisableWater({int? bindingId}) async {
     setState(() => _waterBusy = true);
     try {
-      final updated = await ref
-          .read(fuckUestcClientProvider)
-          .updateCloudWater(enabled: false);
+      final updated = await ref.read(fuckUestcClientProvider).updateCloudWater(
+            enabled: false,
+            bindingId: bindingId,
+          );
       if (!mounted) return;
-      ref.invalidate(cloudWaterProvider);
+      _invalidateCloudWater(bindingId);
       ref.read(xToastProvider.notifier).show(
             updated.message.isNotEmpty ? updated.message : '已关闭大红楼自动水水',
             kind: XToastKind.success,
@@ -300,6 +587,7 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
   }
 
   Future<void> _handleSaveWater({
+    int? bindingId,
     required bool enabled,
     required int threadId,
     required int burstCount,
@@ -311,6 +599,7 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     setState(() => _waterBusy = true);
     try {
       final updated = await ref.read(fuckUestcClientProvider).updateCloudWater(
+            bindingId: bindingId,
             enabled: enabled,
             threadId: threadId,
             burstCount: burstCount,
@@ -320,7 +609,7 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
             randomizeMessage: randomizeMessage,
           );
       if (!mounted) return;
-      ref.invalidate(cloudWaterProvider);
+      _invalidateCloudWater(bindingId);
       ref.read(xToastProvider.notifier).show(
             updated.message.isNotEmpty
                 ? updated.message
@@ -339,14 +628,15 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     }
   }
 
-  Future<void> _handleRunWaterOnce(int threadId) async {
+  Future<void> _handleRunWaterOnce(int threadId, {int? bindingId}) async {
     setState(() => _waterBusy = true);
     try {
-      final res = await ref
-          .read(fuckUestcClientProvider)
-          .runCloudWaterOnce(threadId: threadId);
+      final res = await ref.read(fuckUestcClientProvider).runCloudWaterOnce(
+            threadId: threadId,
+            bindingId: bindingId,
+          );
       if (!mounted) return;
-      ref.invalidate(cloudWaterProvider);
+      _invalidateCloudWater(bindingId);
       ref.read(xToastProvider.notifier).show(
             res.message.isNotEmpty
                 ? res.message
@@ -371,6 +661,8 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
 class _KeepaliveTabPanel extends StatelessWidget {
   const _KeepaliveTabPanel({
     required this.hasDirectSession,
+    required this.hasMultipleAccounts,
+    required this.selectedUsername,
     required this.localState,
     required this.cloudStatus,
     required this.cloudBusy,
@@ -382,6 +674,8 @@ class _KeepaliveTabPanel extends StatelessWidget {
   });
 
   final bool hasDirectSession;
+  final bool hasMultipleAccounts;
+  final String selectedUsername;
   final LocalKeepaliveState localState;
   final CloudKeepaliveStatus? cloudStatus;
   final bool cloudBusy;
@@ -434,8 +728,8 @@ class _KeepaliveTabPanel extends StatelessWidget {
                         const SizedBox(height: 2),
                         Text(
                           hasDirectSession
-                              ? '全员免费 · 本机 IP 保活 · 成功 ${localState.pingSuccessCount} 次'
-                              : '需先连接本机河畔直连后开启',
+                              ? '${hasMultipleAccounts && selectedUsername.isNotEmpty ? '@$selectedUsername · ' : ''}全员免费 · 本机 IPv4 保活 · 成功 ${localState.pingSuccessCount} 次'
+                              : '需先连接${hasMultipleAccounts && selectedUsername.isNotEmpty ? ' @$selectedUsername 的' : ''}本机河畔直连后开启',
                           style: TextStyle(
                             fontSize: 13,
                             color: palette.inkSecondary,
@@ -582,7 +876,8 @@ class _KeepaliveTabPanel extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           child: Text(
-            '自动复用并合并旧版 /forum.php 会话保持活跃（周期 < 5 分钟），小时数按原站整点结算。',
+            '本机保活已强制纯 IPv4 复用 /forum.php 会话（规避 5G/校园网 IPv6 频繁重置 sid），云端保活由服务端固定 IPv4 独立错峰运行；小时数按原站累计满 60 分钟结算。'
+            '${hasMultipleAccounts ? '\n多账号模式下，上方切换仅用于分别查看/配置各账号，不会暂停其他账号的挂时长。' : ''}',
             style: TextStyle(
               fontSize: 12.5,
               height: 1.5,

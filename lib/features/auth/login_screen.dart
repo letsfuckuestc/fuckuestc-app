@@ -27,6 +27,11 @@ class LoginScreen extends ConsumerStatefulWidget {
 }
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
+  final TextEditingController _usernameController = TextEditingController();
+  final TextEditingController _passwordController = TextEditingController();
+  bool _obscurePassword = true;
+  bool _savePasswordLocally = true;
+  bool _busyPassword = false;
   bool _busyPkce = false;
   bool _busyDevice = false;
   bool _deviceCancelled = false;
@@ -36,7 +41,53 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   @override
   void dispose() {
     _deviceCancelled = true;
+    _usernameController.dispose();
+    _passwordController.dispose();
     super.dispose();
+  }
+
+  Future<void> _submitPasswordLogin() async {
+    final username = _usernameController.text.trim();
+    final password = _passwordController.text;
+    if (username.isEmpty || password.isEmpty) {
+      setState(() => _error = '请输入河畔档案馆账号名和密码。');
+      return;
+    }
+    ref.read(authSessionProvider.notifier).clearOAuthCallbackError();
+    setState(() {
+      _busyPassword = true;
+      _error = null;
+    });
+    try {
+      await ref.read(authSessionProvider.notifier).loginWithPassword(
+            username: username,
+            password: password,
+            savePasswordLocally: _savePasswordLocally,
+          );
+      _passwordController.clear();
+      if (!mounted) return;
+      ref.read(xToastProvider.notifier).show(
+            _savePasswordLocally
+                ? '登录成功，已在本机加密保存密码（支持自动重登）'
+                : '登录清水河畔成功',
+            kind: XToastKind.success,
+          );
+      context.go('/');
+    } on OAuthException catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _busyPassword = false;
+        _error = err.code == 'INVALID_GRANT'
+            ? '账号或密码错误，请核对后重试。'
+            : err.message;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _busyPassword = false;
+        _error = '登录失败，请检查网络连接或改用浏览器登录。';
+      });
+    }
   }
 
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;
@@ -260,14 +311,81 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                   ],
 
-                  const SizedBox(height: 24),
+                  const SizedBox(height: 22),
 
-                  // Primary OAuth PKCE Login Button
+                  // Native Account + Password Login (with local encrypted auto-login)
+                  TextField(
+                    key: const Key('x_main_username_field'),
+                    controller: _usernameController,
+                    textInputAction: TextInputAction.next,
+                    autofillHints: const <String>[AutofillHints.username],
+                    decoration: const InputDecoration(
+                      labelText: '河畔档案馆账号名',
+                      hintText: '输入 account.fuckuestc.com 用户名',
+                      prefixIcon: Icon(Icons.person_outline_rounded),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const Key('x_main_password_field'),
+                    controller: _passwordController,
+                    obscureText: _obscurePassword,
+                    textInputAction: TextInputAction.done,
+                    autofillHints: const <String>[AutofillHints.password],
+                    onSubmitted: (_) => _submitPasswordLogin(),
+                    decoration: InputDecoration(
+                      labelText: '密码',
+                      hintText: '输入主账号登录密码',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
+                      suffixIcon: IconButton(
+                        onPressed: () => setState(
+                          () => _obscurePassword = !_obscurePassword,
+                        ),
+                        icon: Icon(
+                          _obscurePassword
+                              ? Icons.visibility_outlined
+                              : Icons.visibility_off_outlined,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  SwitchListTile.adaptive(
+                    key: const Key('x_main_save_password_switch'),
+                    contentPadding: EdgeInsets.zero,
+                    dense: true,
+                    title: Text(
+                      '本机加密保存密码（自动登录）',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: palette.inkPrimary,
+                      ),
+                    ),
+                    subtitle: Text(
+                      !kIsWeb && Platform.isLinux
+                          ? '按本机设备特征加密并仅存于当前用户 0600 私有凭据文件，令牌过期自动续登'
+                          : '仅存于系统安全保险库，令牌过期时自动无感续登',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: palette.inkSecondary,
+                      ),
+                    ),
+                    value: _savePasswordLocally,
+                    onChanged: _busyPassword
+                        ? null
+                        : (v) => setState(() => _savePasswordLocally = v),
+                  ),
+                  const SizedBox(height: 10),
                   SizedBox(
                     height: 48,
-                    child: FilledButton.icon(
-                      onPressed: effectiveBusyPkce ? null : _startPkceLogin,
-                      icon: effectiveBusyPkce
+                    child: FilledButton(
+                      key: const Key('x_main_password_login_btn'),
+                      onPressed:
+                          (_busyPassword || effectiveBusyPkce || _busyDevice)
+                              ? null
+                              : _submitPasswordLogin,
+                      child: _busyPassword
                           ? SizedBox(
                               width: 18,
                               height: 18,
@@ -276,7 +394,45 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                                 color: palette.onAccent,
                               ),
                             )
-                          : const Icon(Icons.open_in_browser_rounded, size: 20),
+                          : const Text('账号密码登录'),
+                    ),
+                  ),
+
+                  const SizedBox(height: 18),
+                  Row(
+                    children: <Widget>[
+                      Expanded(child: Divider(color: palette.divider, height: 1)),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Text(
+                          '或使用 OAuth 浏览器 / 设备码',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: palette.inkTertiary,
+                          ),
+                        ),
+                      ),
+                      Expanded(child: Divider(color: palette.divider, height: 1)),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+
+                  // OAuth PKCE Login Button
+                  SizedBox(
+                    height: 46,
+                    child: OutlinedButton.icon(
+                      onPressed:
+                          (effectiveBusyPkce || _busyPassword) ? null : _startPkceLogin,
+                      icon: effectiveBusyPkce
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: palette.accent,
+                              ),
+                            )
+                          : const Icon(Icons.open_in_browser_rounded, size: 19),
                       label: Text(
                         authState.oauthCallbackBusy
                             ? '正在完成安全授权…'
@@ -287,13 +443,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     ),
                   ),
 
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 10),
 
                   // Secondary Device Code Flow Button
                   SizedBox(
                     height: 46,
                     child: OutlinedButton.icon(
-                      onPressed: _busyDevice ? null : _startDeviceCodeFlow,
+                      onPressed: (_busyDevice || _busyPassword)
+                          ? null
+                          : _startDeviceCodeFlow,
                       icon: const Icon(Icons.devices_rounded, size: 19),
                       label: const Text('使用 8 位设备码登录'),
                     ),

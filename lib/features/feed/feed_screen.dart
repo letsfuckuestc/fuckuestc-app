@@ -960,6 +960,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       current: currentSnap,
       fuckuestcUserId: session.bootstrap?.user.id,
       boundBbsUid: session.boundBbsUid,
+      bindingId: session.bbsBinding?.id,
       boundBbsUsername: session.boundBbsUsername,
       allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
       allowServerFallback: session.hasServerHepanFallback,

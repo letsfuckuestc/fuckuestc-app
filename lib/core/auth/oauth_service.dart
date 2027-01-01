@@ -367,7 +367,79 @@ class OAuthService {
     _sessionGeneration++;
     _inflightRefresh = null;
     await vault.writeOAuthTokens(tokens);
+    // Clear any previously saved password credentials so signing into another
+    // account via browser PKCE can never silently fall back to an older user.
+    await vault.clearMainAccountCreds();
     return tokens;
+  }
+
+  /// First-party native password login (`POST /oauth/token` with
+  /// `grant_type=password`), optionally storing credentials in the OS-encrypted
+  /// [SecureVault] so expired OAuth sessions can auto-relogin silently.
+  Future<OAuthTokens> loginWithPassword({
+    required String username,
+    required String password,
+    String? scope,
+    bool savePasswordLocally = false,
+  }) async {
+    final cleanUser = username.trim();
+    if (cleanUser.isEmpty || password.isEmpty) {
+      throw const OAuthException('INVALID_INPUT', '请输入账号名和密码。');
+    }
+    final resp = await _postTokenForm(<String, String>{
+      'grant_type': 'password',
+      'client_id': config.oauthClientId,
+      'username': cleanUser,
+      'password': password,
+      'scope': (scope ?? config.oauthScopes).trim(),
+    });
+    final tokens = OAuthTokens.fromTokenEndpoint(
+      resp,
+      clientId: config.oauthClientId,
+      now: _clock(),
+    );
+    if (tokens.accessToken.trim().isEmpty) {
+      throw const OAuthException(
+        'INVALID_TOKEN_RESPONSE',
+        'OAuth 令牌响应缺少 access_token。',
+      );
+    }
+    _sessionGeneration++;
+    _inflightRefresh = null;
+    await vault.writeOAuthTokens(tokens);
+    if (savePasswordLocally) {
+      await vault.writeMainAccountCreds(
+        MainAccountCredentials(username: cleanUser, password: password),
+      );
+    } else {
+      await vault.clearMainAccountCreds();
+    }
+    return tokens;
+  }
+
+  /// Attempts one-shot silent re-login using locally saved encrypted
+  /// FuckUESTC credentials. Clears stored credentials on `INVALID_GRANT` so
+  /// changed passwords never trigger repeated failed login attempts.
+  Future<OAuthTokens?> tryAutoLoginFromSavedCredentials() async {
+    final creds = await vault.readMainAccountCreds();
+    if (creds == null || !creds.isValid) return null;
+    try {
+      return await loginWithPassword(
+        username: creds.username,
+        password: creds.password,
+        savePasswordLocally: true,
+      );
+    } on OAuthException catch (err) {
+      final code = err.code.toUpperCase();
+      if (code == 'INVALID_GRANT' ||
+          code == 'UNAUTHORIZED_CLIENT' ||
+          code == 'ACCESS_DENIED') {
+        await vault.clearMainAccountCreds();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Starts OAuth 2.0 Device Authorization Grant (`POST /oauth/device_authorization`).
@@ -461,6 +533,7 @@ class OAuthService {
         _sessionGeneration++;
         _inflightRefresh = null;
         await vault.writeOAuthTokens(tokens);
+        await vault.clearMainAccountCreds();
         return tokens;
       }
 
@@ -534,6 +607,8 @@ class OAuthService {
             now: _clock(),
             leeway: Duration.zero,
           )) {
+        final relogged = await _trySavedPasswordRelogin(generation: gen);
+        if (relogged != null) return relogged.accessToken;
         if (_sessionGeneration == gen) {
           await vault.clearOAuthTokens();
         }
@@ -549,11 +624,51 @@ class OAuthService {
 
   /// Clears stored FuckUESTC OAuth credentials and invalidates any in-flight
   /// refresh so stale network responses can never write old tokens back.
-  Future<void> signOut() async {
+  Future<void> signOut({bool clearSavedCredentials = true}) async {
     _sessionGeneration++;
     _inflightRefresh = null;
     _inflightRefreshGen = -1;
     await vault.clearOAuthTokens();
+    if (clearSavedCredentials) {
+      await vault.clearMainAccountCreds();
+    }
+  }
+
+  Future<OAuthTokens?> _trySavedPasswordRelogin({required int generation}) async {
+    if (_sessionGeneration != generation) return null;
+    final creds = await vault.readMainAccountCreds();
+    if (creds == null || !creds.isValid || _sessionGeneration != generation) {
+      return null;
+    }
+    try {
+      final resp = await _postTokenForm(<String, String>{
+        'grant_type': 'password',
+        'client_id': config.oauthClientId,
+        'username': creds.username.trim(),
+        'password': creds.password,
+        'scope': config.oauthScopes.trim(),
+      });
+      if (_sessionGeneration != generation) return null;
+      final tokens = OAuthTokens.fromTokenEndpoint(
+        resp,
+        clientId: config.oauthClientId,
+        now: _clock(),
+      );
+      if (tokens.accessToken.trim().isEmpty) return null;
+      await vault.writeOAuthTokens(tokens);
+      return tokens;
+    } on OAuthException catch (err) {
+      final code = err.code.toUpperCase();
+      if (_sessionGeneration == generation &&
+          (code == 'INVALID_GRANT' ||
+              code == 'UNAUTHORIZED_CLIENT' ||
+              code == 'ACCESS_DENIED')) {
+        await vault.clearMainAccountCreds();
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<OAuthTokens?> _refreshSingleflight(
@@ -633,6 +748,10 @@ class OAuthService {
         status == 401 ||
         errCode == 'invalid_grant' ||
         errCode == 'invalid_token') {
+      final relogged = await _trySavedPasswordRelogin(generation: generation);
+      if (relogged != null) {
+        return relogged;
+      }
       if (_sessionGeneration == generation) {
         final stored = await vault.readOAuthTokens();
         if (_sessionGeneration == generation &&

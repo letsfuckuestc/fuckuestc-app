@@ -8,6 +8,7 @@ import '../../core/core.dart';
 import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/utils/sample_data.dart';
+import '../../shared/widgets/x_account_switcher_sheet.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_feed_card.dart';
 import '../../shared/widgets/x_mismatch_dialog.dart';
@@ -530,45 +531,68 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen>
                     ),
                     if (binding != null || hepan != null) ...<Widget>[
                       const SizedBox(height: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: palette.surfaceElevated,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: palette.divider),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Container(
-                              width: 8,
-                              height: 8,
-                              decoration: BoxDecoration(
-                                color: statusColor,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                binding != null
-                                    ? '清水河畔 · @${binding.bbsUsername} · UID ${binding.bbsUid}'
-                                        '${binding.savedPasswordEnabled ? ' · 云端已存密码' : ''}'
-                                    : '本机直连 · @${hepan!.bbsUsername} · UID ${hepan.bbsUid}',
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: palette.inkPrimary,
-                                  fontFeatures: XTheme.tabularFigures,
+                      InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: session.hasMultipleHepanAccounts
+                            ? () => showHepanAccountSwitcherSheet(context)
+                            : null,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: palette.surfaceElevated,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: palette.divider),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Container(
+                                width: 8,
+                                height: 8,
+                                decoration: BoxDecoration(
+                                  color: statusColor,
+                                  shape: BoxShape.circle,
                                 ),
                               ),
-                            ),
-                          ],
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  binding != null
+                                      ? '清水河畔 · @${binding.bbsUsername} · UID ${binding.bbsUid}'
+                                          '${binding.savedPasswordEnabled ? ' · 云端已存密码' : ''}'
+                                      : '本机直连 · @${hepan!.bbsUsername} · UID ${hepan.bbsUid}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.inkPrimary,
+                                    fontFeatures: XTheme.tabularFigures,
+                                  ),
+                                ),
+                              ),
+                              if (session.hasMultipleHepanAccounts) ...<Widget>[
+                                const SizedBox(width: 6),
+                                Text(
+                                  '切换 (${session.totalDistinctHepanAccounts})',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: palette.accent,
+                                    fontFeatures: XTheme.tabularFigures,
+                                  ),
+                                ),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 16,
+                                  color: palette.accent,
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
                     ],
@@ -937,6 +961,7 @@ class _ProfileLikesTabState extends ConsumerState<_ProfileLikesTab> {
           support: true,
           current: current,
           boundBbsUid: session.boundBbsUid,
+          bindingId: session.bbsBinding?.id,
           boundBbsUsername: session.boundBbsUsername,
           allowDirectOnlyOnMismatch: allowDirectOnlyOnMismatch,
           allowServerFallback: session.hasServerHepanFallback,

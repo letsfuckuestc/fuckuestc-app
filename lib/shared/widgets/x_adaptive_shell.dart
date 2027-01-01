@@ -8,6 +8,7 @@ import '../state/app_state.dart';
 import '../state/keyboard_signals.dart';
 import '../state/notifications_keepalive_providers.dart';
 import '../utils/time_format.dart';
+import 'x_account_switcher_sheet.dart';
 import 'x_avatar.dart';
 import 'x_brand_icon.dart';
 import 'x_display_dialog.dart';
@@ -585,8 +586,8 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     final width = MediaQuery.sizeOf(context).width;
     final palette = context.xPalette;
     final unreadNotifCount = ref.watch(unreadNotificationCountProvider);
-    // Keep device-local online-time pacemaker hydrated across the shell lifecycle.
-    ref.watch(localKeepaliveProvider);
+    // Keep multi-account device-local IPv4 online-time pacemakers hydrated across the shell lifecycle.
+    ref.watch(localKeepalivePoolProvider);
 
     final isDesktopThreeCol = width >= kDesktopShellBreakpoint;
     final isDesktopTwoCol =
@@ -967,6 +968,8 @@ class _DesktopLeftNav extends ConsumerWidget {
                       onTap: () {
                         if (!session.isAuthenticated && !session.isDemoMode) {
                           context.push('/login');
+                        } else if (session.hasMultipleHepanAccounts) {
+                          showHepanAccountSwitcherSheet(context);
                         } else {
                           onSelect(4);
                         }
@@ -1052,7 +1055,9 @@ class _DesktopLeftNav extends ConsumerWidget {
                               ),
                             ),
                             Icon(
-                              Icons.more_horiz_rounded,
+                              session.hasMultipleHepanAccounts
+                                  ? Icons.swap_horiz_rounded
+                                  : Icons.more_horiz_rounded,
                               size: 20,
                               color: palette.inkSecondary,
                             ),
@@ -1733,6 +1738,25 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
                         ),
                         child: const Text('河畔助手'),
                       ),
+                      if (session.hasMultipleHepanAccounts)
+                        OutlinedButton(
+                          onPressed: () =>
+                              showHepanAccountSwitcherSheet(context),
+                          style: OutlinedButton.styleFrom(
+                            shape: const StadiumBorder(),
+                            side: BorderSide(color: palette.divider),
+                            foregroundColor: palette.inkPrimary,
+                            minimumSize: const Size(0, 36),
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            textStyle: const TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          child: Text(
+                            '切换 (${session.totalDistinctHepanAccounts})',
+                          ),
+                        ),
                     ],
                   ),
                 ],
@@ -1996,6 +2020,19 @@ class _MobileXDrawer extends ConsumerWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
+                      if (session.hasMultipleHepanAccounts)
+                        TextButton(
+                          style: TextButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                          ),
+                          onPressed: () {
+                            final navCtx = Navigator.of(context).context;
+                            Navigator.of(context).pop();
+                            showHepanAccountSwitcherSheet(navCtx);
+                          },
+                          child: const Text('切号'),
+                        ),
                     ],
                   ),
                   if (boot != null) ...<Widget>[

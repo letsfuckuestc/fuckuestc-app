@@ -117,6 +117,7 @@ final hepanDirectClientProvider = Provider<HepanDirectClient>((ref) {
   final client = HepanDirectClient(
     config: ref.watch(appConfigProvider),
     vault: ref.watch(secureVaultProvider),
+    authService: ref.watch(hepanAuthServiceProvider),
     proxyConfig: proxy,
   );
   ref.listen<ProxyEndpointConfig>(

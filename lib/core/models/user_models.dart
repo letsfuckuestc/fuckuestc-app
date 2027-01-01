@@ -72,17 +72,21 @@ class AppUser {
 @immutable
 class BbsBindingInfo {
   const BbsBindingInfo({
+    this.id = 0,
     required this.bbsUid,
     required this.bbsUsername,
     this.showBbsAccount = true,
+    this.isPrimary = true,
     this.verifiedAt,
     this.credStatus,
     this.savedPasswordEnabled = false,
   });
 
+  final int id;
   final int bbsUid;
   final String bbsUsername;
   final bool showBbsAccount;
+  final bool isPrimary;
   final int? verifiedAt;
   final String? credStatus;
   final bool savedPasswordEnabled;
@@ -94,12 +98,14 @@ class BbsBindingInfo {
 
   factory BbsBindingInfo.fromJson(Map<String, dynamic> json) {
     return BbsBindingInfo(
+      id: jsonIntOr(json['id'] ?? json['binding_id'], 0),
       bbsUid: jsonIntOr(json['bbs_uid'], 0),
       bbsUsername: jsonStringOr(json['bbs_username']),
       showBbsAccount: jsonBool(
         json['show_bbs_account'] ?? json['show_public_binding'],
         fallback: true,
       ),
+      isPrimary: jsonBool(json['is_primary'], fallback: true),
       verifiedAt: jsonInt(json['verified_at']),
       credStatus: jsonString(json['cred_status']),
       savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
@@ -107,26 +113,33 @@ class BbsBindingInfo {
   }
 
   Map<String, dynamic> toJson() => <String, dynamic>{
+        if (id > 0) 'id': id,
+        if (id > 0) 'binding_id': id,
         'bbs_uid': bbsUid,
         'bbs_username': bbsUsername,
         'show_bbs_account': showBbsAccount,
+        'is_primary': isPrimary,
         if (verifiedAt != null) 'verified_at': verifiedAt,
         if (credStatus != null) 'cred_status': credStatus,
         'saved_password_enabled': savedPasswordEnabled,
       };
 
   BbsBindingInfo copyWith({
+    int? id,
     int? bbsUid,
     String? bbsUsername,
     bool? showBbsAccount,
+    bool? isPrimary,
     int? verifiedAt,
     String? credStatus,
     bool? savedPasswordEnabled,
   }) {
     return BbsBindingInfo(
+      id: id ?? this.id,
       bbsUid: bbsUid ?? this.bbsUid,
       bbsUsername: bbsUsername ?? this.bbsUsername,
       showBbsAccount: showBbsAccount ?? this.showBbsAccount,
+      isPrimary: isPrimary ?? this.isPrimary,
       verifiedAt: verifiedAt ?? this.verifiedAt,
       credStatus: credStatus ?? this.credStatus,
       savedPasswordEnabled: savedPasswordEnabled ?? this.savedPasswordEnabled,
@@ -137,9 +150,11 @@ class BbsBindingInfo {
   bool operator ==(Object other) {
     return identical(this, other) ||
         (other is BbsBindingInfo &&
+            other.id == id &&
             other.bbsUid == bbsUid &&
             other.bbsUsername == bbsUsername &&
             other.showBbsAccount == showBbsAccount &&
+            other.isPrimary == isPrimary &&
             other.verifiedAt == verifiedAt &&
             other.credStatus == credStatus &&
             other.savedPasswordEnabled == savedPasswordEnabled);
@@ -147,9 +162,11 @@ class BbsBindingInfo {
 
   @override
   int get hashCode => Object.hash(
+        id,
         bbsUid,
         bbsUsername,
         showBbsAccount,
+        isPrimary,
         verifiedAt,
         credStatus,
         savedPasswordEnabled,
@@ -162,6 +179,8 @@ class AppBootstrap {
   const AppBootstrap({
     required this.user,
     this.bbsBinding,
+    this.bbsBindings = const <BbsBindingInfo>[],
+    this.maxBbsBindings = 5,
     this.likedCount = 0,
     this.followingCount = 0,
     this.bookmarkCount = 0,
@@ -172,6 +191,8 @@ class AppBootstrap {
 
   final AppUser user;
   final BbsBindingInfo? bbsBinding;
+  final List<BbsBindingInfo> bbsBindings;
+  final int maxBbsBindings;
   final int likedCount;
   final int followingCount;
   final int bookmarkCount;
@@ -179,14 +200,41 @@ class AppBootstrap {
   final bool clientReportEnabled;
   final bool isTrustedReporter;
 
+  /// Effective ordered bindings list (active/primary first), guaranteeing
+  /// backwards-compatibility even when only singular [bbsBinding] was set.
+  List<BbsBindingInfo> get effectiveBindings {
+    if (bbsBindings.isNotEmpty) return bbsBindings;
+    if (bbsBinding != null && bbsBinding!.bbsUid > 0) {
+      return <BbsBindingInfo>[bbsBinding!];
+    }
+    return const <BbsBindingInfo>[];
+  }
+
   factory AppBootstrap.fromJson(Map<String, dynamic> json) {
     final userMap = jsonMap(json['user']) ?? const <String, dynamic>{};
     final bindingMap = jsonMap(json['bbs_binding'] ?? json['binding']);
+    final parsedSingle =
+        bindingMap != null && jsonIntOr(bindingMap['bbs_uid'], 0) > 0
+            ? BbsBindingInfo.fromJson(bindingMap)
+            : null;
+    final parsedList = jsonList(json['bbs_bindings'] ?? json['bindings'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(BbsBindingInfo.fromJson)
+        .where((b) => b.bbsUid > 0)
+        .toList(growable: false);
+    final effectiveList = parsedList.isNotEmpty
+        ? parsedList
+        : (parsedSingle != null
+            ? <BbsBindingInfo>[parsedSingle]
+            : const <BbsBindingInfo>[]);
+    final resolvedPrimary = parsedSingle ??
+        (effectiveList.isNotEmpty ? effectiveList.first : null);
     return AppBootstrap(
       user: AppUser.fromJson(userMap),
-      bbsBinding: bindingMap != null && jsonIntOr(bindingMap['bbs_uid'], 0) > 0
-          ? BbsBindingInfo.fromJson(bindingMap)
-          : null,
+      bbsBinding: resolvedPrimary,
+      bbsBindings: effectiveList,
+      maxBbsBindings: jsonIntOr(json['max_bbs_bindings'], 5),
       likedCount: jsonIntOr(json['liked_count'], 0),
       followingCount: jsonIntOr(json['following_count'], 0),
       bookmarkCount: jsonIntOr(json['bookmark_count'], 0),
@@ -202,6 +250,9 @@ class AppBootstrap {
   Map<String, dynamic> toJson() => <String, dynamic>{
         'user': user.toJson(),
         'bbs_binding': bbsBinding?.toJson(),
+        'bbs_bindings':
+            effectiveBindings.map((b) => b.toJson()).toList(growable: false),
+        'max_bbs_bindings': maxBbsBindings,
         'liked_count': likedCount,
         'following_count': followingCount,
         'bookmark_count': bookmarkCount,
@@ -214,6 +265,8 @@ class AppBootstrap {
     AppUser? user,
     BbsBindingInfo? bbsBinding,
     bool clearBbsBinding = false,
+    List<BbsBindingInfo>? bbsBindings,
+    int? maxBbsBindings,
     int? likedCount,
     int? followingCount,
     int? bookmarkCount,
@@ -221,9 +274,19 @@ class AppBootstrap {
     bool? clientReportEnabled,
     bool? isTrustedReporter,
   }) {
+    final nextBinding =
+        clearBbsBinding ? null : (bbsBinding ?? this.bbsBinding);
+    final nextList = bbsBindings ??
+        (clearBbsBinding
+            ? const <BbsBindingInfo>[]
+            : (bbsBinding != null && this.bbsBindings.isEmpty
+                ? <BbsBindingInfo>[bbsBinding]
+                : this.bbsBindings));
     return AppBootstrap(
       user: user ?? this.user,
-      bbsBinding: clearBbsBinding ? null : (bbsBinding ?? this.bbsBinding),
+      bbsBinding: nextBinding,
+      bbsBindings: nextList,
+      maxBbsBindings: maxBbsBindings ?? this.maxBbsBindings,
       likedCount: likedCount ?? this.likedCount,
       followingCount: followingCount ?? this.followingCount,
       bookmarkCount: bookmarkCount ?? this.bookmarkCount,
@@ -239,6 +302,8 @@ class AppBootstrap {
         (other is AppBootstrap &&
             other.user == user &&
             other.bbsBinding == bbsBinding &&
+            _listEq.equals(other.bbsBindings, bbsBindings) &&
+            other.maxBbsBindings == maxBbsBindings &&
             other.likedCount == likedCount &&
             other.followingCount == followingCount &&
             other.bookmarkCount == bookmarkCount &&
@@ -251,6 +316,8 @@ class AppBootstrap {
   int get hashCode => Object.hash(
         user,
         bbsBinding,
+        _listEq.hash(bbsBindings),
+        maxBbsBindings,
         likedCount,
         followingCount,
         bookmarkCount,
@@ -258,6 +325,193 @@ class AppBootstrap {
         clientReportEnabled,
         isTrustedReporter,
       );
+}
+
+/// Opt-in device-local encrypted credentials for the FuckUESTC main account,
+/// enabling silent automatic re-login when OAuth refresh tokens expire.
+@immutable
+class MainAccountCredentials {
+  const MainAccountCredentials({
+    required this.username,
+    required this.password,
+  });
+
+  final String username;
+  final String password;
+
+  bool get isValid => username.trim().isNotEmpty && password.isNotEmpty;
+
+  factory MainAccountCredentials.fromJson(Map<String, dynamic> json) {
+    return MainAccountCredentials(
+      username: jsonStringOr(json['username']),
+      password: jsonStringOr(json['password']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'username': username,
+        'password': password,
+      };
+
+  @override
+  String toString() =>
+      'MainAccountCredentials(username: $username, password: [REDACTED])';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is MainAccountCredentials &&
+          other.username == username &&
+          other.password == password);
+
+  @override
+  int get hashCode => Object.hash(username, password);
+}
+
+/// Single device-local direct Qingshuihepan account entry combining its live
+/// session and optional OS-encrypted login credentials for automatic renewal.
+@immutable
+class HepanDirectAccountEntry {
+  const HepanDirectAccountEntry({
+    required this.session,
+    this.savedLoginUsername,
+    this.savedPassword,
+  });
+
+  final HepanDirectSession session;
+  final String? savedLoginUsername;
+  final String? savedPassword;
+
+  int get bbsUid => session.bbsUid;
+  String get bbsUsername => session.bbsUsername;
+
+  bool get hasSavedPassword =>
+      (savedLoginUsername ?? '').trim().isNotEmpty &&
+      (savedPassword ?? '').isNotEmpty;
+
+  HepanDirectAccountEntry copyWith({
+    HepanDirectSession? session,
+    String? savedLoginUsername,
+    String? savedPassword,
+    bool clearSavedPassword = false,
+  }) {
+    return HepanDirectAccountEntry(
+      session: session ?? this.session,
+      savedLoginUsername: clearSavedPassword
+          ? null
+          : (savedLoginUsername ?? this.savedLoginUsername),
+      savedPassword: clearSavedPassword
+          ? null
+          : (savedPassword ?? this.savedPassword),
+    );
+  }
+
+  factory HepanDirectAccountEntry.fromJson(Map<String, dynamic> json) {
+    final sessMap = jsonMap(json['session']) ?? json;
+    return HepanDirectAccountEntry(
+      session: HepanDirectSession.fromJson(sessMap),
+      savedLoginUsername: jsonString(json['saved_login_username']),
+      savedPassword: jsonString(json['saved_password']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'session': session.toJson(),
+        if (hasSavedPassword) 'saved_login_username': savedLoginUsername,
+        if (hasSavedPassword) 'saved_password': savedPassword,
+      };
+
+  @override
+  String toString() =>
+      'HepanDirectAccountEntry(bbsUid: $bbsUid, bbsUsername: $bbsUsername, '
+      'hasSavedPassword: $hasSavedPassword)';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is HepanDirectAccountEntry &&
+          other.session == session &&
+          other.savedLoginUsername == savedLoginUsername &&
+          other.savedPassword == savedPassword);
+
+  @override
+  int get hashCode => Object.hash(session, savedLoginUsername, savedPassword);
+}
+
+/// Multi-account device-local direct Qingshuihepan vault snapshot (v2).
+@immutable
+class HepanDirectVaultState {
+  const HepanDirectVaultState({
+    this.activeBbsUid,
+    this.accounts = const <int, HepanDirectAccountEntry>{},
+  });
+
+  static const HepanDirectVaultState empty = HepanDirectVaultState();
+
+  final int? activeBbsUid;
+  final Map<int, HepanDirectAccountEntry> accounts;
+
+  bool get isEmpty => accounts.isEmpty;
+  bool get isNotEmpty => accounts.isNotEmpty;
+
+  HepanDirectAccountEntry? get activeEntry {
+    if (accounts.isEmpty || activeBbsUid == null) return null;
+    return accounts[activeBbsUid];
+  }
+
+  HepanDirectSession? get activeSession => activeEntry?.session;
+
+  /// Returns all valid entries ordered with active account first, then newest.
+  List<HepanDirectAccountEntry> get orderedEntries {
+    if (accounts.isEmpty) return const <HepanDirectAccountEntry>[];
+    final list = accounts.values.toList(growable: true);
+    list.sort((a, b) {
+      final aActive = a.bbsUid == activeBbsUid ? 0 : 1;
+      final bActive = b.bbsUid == activeBbsUid ? 0 : 1;
+      if (aActive != bActive) return aActive.compareTo(bActive);
+      return b.session.refreshedAt.compareTo(a.session.refreshedAt);
+    });
+    return List<HepanDirectAccountEntry>.unmodifiable(list);
+  }
+
+  factory HepanDirectVaultState.fromJson(Map<String, dynamic> json) {
+    final hasExplicitActive = json.containsKey('active_bbs_uid');
+    final activeUid = jsonInt(json['active_bbs_uid']);
+    final rawMap = jsonMap(json['accounts']) ?? const <String, dynamic>{};
+    final out = <int, HepanDirectAccountEntry>{};
+    for (final val in rawMap.values) {
+      final entryMap = jsonMap(val);
+      if (entryMap == null) continue;
+      final entry = HepanDirectAccountEntry.fromJson(entryMap);
+      if (entry.session.isValid) {
+        out[entry.bbsUid] = entry;
+      }
+    }
+    final resolvedActive = (activeUid != null && out.containsKey(activeUid))
+        ? activeUid
+        : (hasExplicitActive ? null : (out.isNotEmpty ? out.keys.first : null));
+    return HepanDirectVaultState(
+      activeBbsUid: resolvedActive,
+      accounts: Map<int, HepanDirectAccountEntry>.unmodifiable(out),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'active_bbs_uid': activeBbsUid,
+        'accounts': <String, dynamic>{
+          for (final e in accounts.entries) e.key.toString(): e.value.toJson(),
+        },
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is HepanDirectVaultState &&
+          other.activeBbsUid == activeBbsUid &&
+          _mapEq.equals(other.accounts, accounts));
+
+  @override
+  int get hashCode => Object.hash(activeBbsUid, _mapEq.hash(accounts));
 }
 
 /// Device-local direct Qingshuihepan session stored exclusively inside OS secure
@@ -788,15 +1042,27 @@ class AuthorPostItem {
 class BbsBindingStatusResponse {
   const BbsBindingStatusResponse({
     this.binding,
+    this.bindings = const <BbsBindingInfo>[],
+    this.maxBindings = 5,
     this.replyEnabled = true,
     this.passwordSaveAllowed = true,
   });
 
   final BbsBindingInfo? binding;
+  final List<BbsBindingInfo> bindings;
+  final int maxBindings;
   final bool replyEnabled;
   final bool passwordSaveAllowed;
 
   bool get isBound => binding != null && binding!.bbsUid > 0;
+
+  List<BbsBindingInfo> get effectiveBindings {
+    if (bindings.isNotEmpty) return bindings;
+    if (binding != null && binding!.bbsUid > 0) {
+      return <BbsBindingInfo>[binding!];
+    }
+    return const <BbsBindingInfo>[];
+  }
 
   factory BbsBindingStatusResponse.fromJson(Map<String, dynamic> json) {
     final rawBinding = jsonMap(json['binding'] ?? json['bbs_binding']);
@@ -806,8 +1072,22 @@ class BbsBindingStatusResponse {
         : (jsonIntOr(json['bbs_uid'], 0) > 0
             ? BbsBindingInfo.fromJson(json)
             : null);
+    final parsedList = jsonList(json['bindings'] ?? json['bbs_bindings'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(BbsBindingInfo.fromJson)
+        .where((b) => b.bbsUid > 0)
+        .toList(growable: false);
+    final effectiveList = parsedList.isNotEmpty
+        ? parsedList
+        : (parsedBinding != null
+            ? <BbsBindingInfo>[parsedBinding]
+            : const <BbsBindingInfo>[]);
     return BbsBindingStatusResponse(
-      binding: parsedBinding,
+      binding: parsedBinding ??
+          (effectiveList.isNotEmpty ? effectiveList.first : null),
+      bindings: effectiveList,
+      maxBindings: jsonIntOr(json['max_bindings'], 5),
       replyEnabled: jsonBool(json['reply_enabled'], fallback: true),
       passwordSaveAllowed: jsonBool(
         json['password_save_allowed'] ?? json['allow_save_password'],
@@ -818,6 +1098,9 @@ class BbsBindingStatusResponse {
 
   Map<String, dynamic> toJson() => <String, dynamic>{
         'binding': binding?.toJson(),
+        'bindings':
+            effectiveBindings.map((b) => b.toJson()).toList(growable: false),
+        'max_bindings': maxBindings,
         'reply_enabled': replyEnabled,
         'password_save_allowed': passwordSaveAllowed,
       };
@@ -827,11 +1110,19 @@ class BbsBindingStatusResponse {
       identical(this, other) ||
       (other is BbsBindingStatusResponse &&
           other.binding == binding &&
+          _listEq.equals(other.bindings, bindings) &&
+          other.maxBindings == maxBindings &&
           other.replyEnabled == replyEnabled &&
           other.passwordSaveAllowed == passwordSaveAllowed);
 
   @override
-  int get hashCode => Object.hash(binding, replyEnabled, passwordSaveAllowed);
+  int get hashCode => Object.hash(
+        binding,
+        _listEq.hash(bindings),
+        maxBindings,
+        replyEnabled,
+        passwordSaveAllowed,
+      );
 }
 
 /// Snapshot returned by `POST /api/bookmarks/remove` so a removed bookmark can

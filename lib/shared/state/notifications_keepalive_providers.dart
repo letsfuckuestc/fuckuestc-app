@@ -77,8 +77,15 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
     final myReq = ++_reqGen;
     _inFlightForGen = myIdentity;
     try {
-      // 1. Prefer direct device IP call when local Hepan session is valid.
-      if (auth.hepanSession?.isValid ?? false) {
+      final hasDirect = auth.hepanSession?.isValid ?? false;
+      final hasCloud = auth.isAuthenticated && auth.hasServerHepanFallback;
+      final directMatchesActive = hasDirect &&
+          (auth.boundBbsUid == null ||
+              auth.hepanSession!.bbsUid == auth.boundBbsUid);
+
+      // 1. Prefer direct device IP call ONLY when the local direct session
+      //    matches the currently active Hepan account (or no cloud binding).
+      if (directMatchesActive) {
         try {
           final summary =
               await _ref.read(hepanDirectClientProvider).fetchMessagesSummary();
@@ -101,7 +108,7 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
       if (!mounted || myIdentity != _identityGen || myReq != _reqGen) return;
 
       // 2. Cloud fallback when authenticated and server Hepan session exists.
-      if (auth.isAuthenticated && auth.hasServerHepanFallback) {
+      if (hasCloud) {
         try {
           final summary = await _ref
               .read(fuckUestcClientProvider)
@@ -109,9 +116,21 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
           if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
             state = summary.unreadTotal;
           }
+          return;
         } catch (_) {
           // Keep last known badge silently.
         }
+      }
+
+      // 3. Fallback to direct session if cloud wasn't usable.
+      if (!directMatchesActive && hasDirect) {
+        try {
+          final summary =
+              await _ref.read(hepanDirectClientProvider).fetchMessagesSummary();
+          if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
+            state = summary.unreadTotal;
+          }
+        } catch (_) {}
       }
     } finally {
       if (_inFlightForGen == myIdentity && myReq == _reqGen) {
@@ -133,32 +152,34 @@ final unreadNotificationCountProvider =
   return UnreadNotificationCountNotifier(ref);
 });
 
-/// Device-local Qingshuihepan online-time keepalive pacemaker.
+/// Multi-account device-local Qingshuihepan online-time keepalive pool.
 ///
-/// Uses the user's own device IP & local `HepanDirectSession` to send a
-/// lightweight legacy `GET https://bbs.uestc.edu.cn/forum.php` heartbeat every
-/// ~3.5–4.1 minutes (strictly under the 5-minute Discuz offline cutoff),
-/// merging returned `Set-Cookie` headers and periodically reading `online_time`.
-class LocalKeepaliveNotifier extends StateNotifier<LocalKeepaliveState> {
-  LocalKeepaliveNotifier(this._ref) : super(const LocalKeepaliveState()) {
+/// Each locally connected direct Hepan account (`bbsUid`) runs its own
+/// independent IPv4-only pacemaker (`GET https://bbs.uestc.edu.cn/forum.php`
+/// every ~3.5–4.1 minutes), so switching active accounts NEVER stops another
+/// account's background online-time keepalive.
+class LocalKeepalivePoolNotifier
+    extends StateNotifier<Map<int, LocalKeepaliveState>> {
+  LocalKeepalivePoolNotifier(this._ref) : super(const <int, LocalKeepaliveState>{}) {
     _authSub = _ref.listen<AuthSessionState>(
       authSessionProvider,
       (prev, next) {
-        if (prev?.hepanSession != null &&
-            !(next.hepanSession?.isValid ?? false) &&
-            state.enabled) {
-          _timer?.cancel();
-          _timer = null;
-          state = state.copyWith(
-            enabled: false,
-            pinging: false,
-            nextPingAt: 0,
-            lastStatus: 'idle',
-            lastError: '',
-          );
-          unawaited(
-            _ref.read(localStoreProvider).writeLocalKeepaliveEnabled(false),
-          );
+        final liveUids = next.hepanVaultState.accounts.keys.toSet();
+        final removed = <int>[];
+        for (final uid in state.keys) {
+          if (!liveUids.contains(uid)) {
+            removed.add(uid);
+          }
+        }
+        if (removed.isNotEmpty) {
+          final nextMap = Map<int, LocalKeepaliveState>.from(state);
+          for (final uid in removed) {
+            _timers.remove(uid)?.cancel();
+            _lastProfileCheckedSec.remove(uid);
+            nextMap.remove(uid);
+          }
+          state = Map<int, LocalKeepaliveState>.unmodifiable(nextMap);
+          unawaited(_persistEnabledUids());
         }
       },
     );
@@ -168,198 +189,316 @@ class LocalKeepaliveNotifier extends StateNotifier<LocalKeepaliveState> {
   final Ref _ref;
   final Random _rng = Random();
   ProviderSubscription<AuthSessionState>? _authSub;
-  Timer? _timer;
-  int _lastProfileCheckedSec = 0;
+  final Map<int, Timer> _timers = <int, Timer>{};
+  final Map<int, int> _lastProfileCheckedSec = <int, int>{};
   bool _hydrated = false;
 
+  LocalKeepaliveState stateForUid(int bbsUid) =>
+      state[bbsUid] ?? const LocalKeepaliveState();
+
+  void _put(int bbsUid, LocalKeepaliveState nextItem) {
+    if (!mounted) return;
+    final nextMap = Map<int, LocalKeepaliveState>.from(state);
+    nextMap[bbsUid] = nextItem;
+    state = Map<int, LocalKeepaliveState>.unmodifiable(nextMap);
+  }
+
+  Future<void> _persistEnabledUids() async {
+    final enabledUids = state.entries
+        .where((e) => e.value.enabled && e.key > 0)
+        .map((e) => e.key)
+        .toSet();
+    await _ref.read(localStoreProvider).writeLocalKeepaliveUids(enabledUids);
+  }
+
   Future<void> _hydrate() async {
-    final enabled =
-        await _ref.read(localStoreProvider).readLocalKeepaliveEnabled();
+    final store = _ref.read(localStoreProvider);
+    final savedUids = await store.readLocalKeepaliveUids();
+    final legacyEnabled = await store.readLocalKeepaliveEnabled();
+    final vaultState =
+        await _ref.read(secureVaultProvider).readHepanVaultState();
     if (!mounted) return;
     _hydrated = true;
-    if (enabled) {
-      state = state.copyWith(enabled: true, lastStatus: 'scheduled');
-      _scheduleNext(immediateDelaySeconds: 5);
+
+    final toStart = <int>{...savedUids};
+    if (toStart.isEmpty && legacyEnabled && vaultState.activeSession != null) {
+      toStart.add(vaultState.activeSession!.bbsUid);
+    }
+
+    var stagger = 5;
+    for (final uid in toStart) {
+      if (!vaultState.accounts.containsKey(uid)) continue;
+      _put(
+        uid,
+        stateForUid(uid).copyWith(enabled: true, lastStatus: 'scheduled'),
+      );
+      _scheduleNext(uid, immediateDelaySeconds: stagger);
+      stagger += 4;
     }
   }
 
-  Future<void> setEnabled(bool enabled) async {
-    await _ref.read(localStoreProvider).writeLocalKeepaliveEnabled(enabled);
-    if (!mounted) return;
-    _timer?.cancel();
-    _timer = null;
+  Future<void> setEnabledForUid(int bbsUid, bool enabled) async {
+    if (bbsUid <= 0) return;
+    _timers.remove(bbsUid)?.cancel();
     if (!enabled) {
-      state = state.copyWith(
-        enabled: false,
-        pinging: false,
-        nextPingAt: 0,
-        lastStatus: 'idle',
-        lastError: '',
+      _put(
+        bbsUid,
+        stateForUid(bbsUid).copyWith(
+          enabled: false,
+          pinging: false,
+          nextPingAt: 0,
+          lastStatus: 'idle',
+          lastError: '',
+        ),
       );
+      await _persistEnabledUids();
       return;
     }
-    state = state.copyWith(
-      enabled: true,
-      lastStatus: 'scheduled',
-      lastError: '',
+    _put(
+      bbsUid,
+      stateForUid(bbsUid).copyWith(
+        enabled: true,
+        lastStatus: 'scheduled',
+        lastError: '',
+      ),
     );
-    unawaited(pingNow());
+    await _persistEnabledUids();
+    unawaited(pingNowForUid(bbsUid));
   }
 
-  void _scheduleNext({int? immediateDelaySeconds}) {
-    _timer?.cancel();
-    if (!mounted || !state.enabled) return;
+  /// Convenience toggle for the currently active local direct Hepan account.
+  Future<void> setEnabled(bool enabled) async {
+    final activeUid = _ref.read(authSessionProvider).hepanSession?.bbsUid ?? 0;
+    if (activeUid <= 0) return;
+    await setEnabledForUid(activeUid, enabled);
+  }
+
+  void _scheduleNext(int bbsUid, {int? immediateDelaySeconds}) {
+    _timers.remove(bbsUid)?.cancel();
+    final cur = stateForUid(bbsUid);
+    if (!mounted || !cur.enabled) return;
     final delaySec = immediateDelaySeconds ??
-        (state.intervalSeconds + _rng.nextInt(31) - 15).clamp(180, 260);
+        (cur.intervalSeconds + _rng.nextInt(31) - 15).clamp(180, 260);
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    state = state.copyWith(nextPingAt: nowSec + delaySec);
-    _timer = Timer(Duration(seconds: delaySec), () {
-      if (mounted && state.enabled) {
-        unawaited(pingNow(forceProfileRefresh: false));
+    _put(bbsUid, cur.copyWith(nextPingAt: nowSec + delaySec));
+    _timers[bbsUid] = Timer(Duration(seconds: delaySec), () {
+      if (mounted && stateForUid(bbsUid).enabled) {
+        unawaited(pingNowForUid(bbsUid, forceProfileRefresh: false));
       }
     });
   }
 
   Future<void> pingNow({bool forceProfileRefresh = true}) async {
-    if (!mounted || state.pinging) return;
-    final auth = _ref.read(authSessionProvider);
-    if (!(auth.hepanSession?.isValid ?? false)) {
-      state = state.copyWith(
-        enabled: false,
-        pinging: false,
-        nextPingAt: 0,
-        lastStatus: 'expired',
-        lastError: '尚未连接本机河畔直连会话，请先前往「河畔直连管理」登录。',
+    final activeUid = _ref.read(authSessionProvider).hepanSession?.bbsUid ?? 0;
+    if (activeUid <= 0) return;
+    await pingNowForUid(activeUid, forceProfileRefresh: forceProfileRefresh);
+  }
+
+  Future<void> pingNowForUid(
+    int bbsUid, {
+    bool forceProfileRefresh = true,
+  }) async {
+    if (!mounted || bbsUid <= 0) return;
+    final cur = stateForUid(bbsUid);
+    if (cur.pinging) return;
+
+    final session = await _ref
+        .read(secureVaultProvider)
+        .readHepanSessionByUid(bbsUid);
+    if (session == null || !session.isValid) {
+      _put(
+        bbsUid,
+        cur.copyWith(
+          enabled: false,
+          pinging: false,
+          nextPingAt: 0,
+          lastStatus: 'expired',
+          lastError: '该河畔账号尚未建立本机直连会话，请前往「河畔直连管理」登录。',
+        ),
       );
       if (_hydrated) {
-        await _ref.read(localStoreProvider).writeLocalKeepaliveEnabled(false);
+        await _persistEnabledUids();
       }
       return;
     }
 
-    final expectedUid = auth.hepanSession!.bbsUid;
-    final expectedAuth = auth.hepanSession!.authorization;
-    state = state.copyWith(pinging: true, lastError: '');
+    final expectedAuth = session.authorization;
+    _put(bbsUid, cur.copyWith(pinging: true, lastError: ''));
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final hepan = _ref.read(hepanDirectClientProvider);
     try {
-      await hepan.pingLegacyOnlineKeepalive();
-      var onlineHours = state.onlineHours;
+      await hepan.pingLegacyOnlineKeepalive(bbsUid: bbsUid);
+      var onlineHours = stateForUid(bbsUid).onlineHours;
+      final lastChecked = _lastProfileCheckedSec[bbsUid] ?? 0;
       if (forceProfileRefresh ||
-          _lastProfileCheckedSec <= 0 ||
-          (nowSec - _lastProfileCheckedSec) >= 900) {
+          lastChecked <= 0 ||
+          (nowSec - lastChecked) >= 900) {
         try {
-          final fetched = await hepan.fetchSelfOnlineHours();
+          final fetched = await hepan.fetchSelfOnlineHours(bbsUid: bbsUid);
           if (fetched != null) {
             onlineHours = fetched;
-            _lastProfileCheckedSec = nowSec;
+            _lastProfileCheckedSec[bbsUid] = nowSec;
           }
         } catch (_) {
           // Profile fetch is informational only.
         }
       }
+      if (!mounted) return;
+      final latest = stateForUid(bbsUid);
       var addMins = 0;
-      if (state.lastPingAt > 0) {
-        final elapsed = nowSec - state.lastPingAt;
+      if (latest.lastPingAt > 0) {
+        final elapsed = nowSec - latest.lastPingAt;
         if (elapsed >= 60 && elapsed <= 300) {
           addMins = (elapsed / 60.0).round().clamp(1, 5);
         }
       }
-      if (!mounted) return;
-      state = state.copyWith(
-        pinging: false,
-        lastPingAt: nowSec,
-        lastStatus: 'ok',
-        lastError: '',
-        pingSuccessCount: state.pingSuccessCount + 1,
-        estimatedMinutes: state.estimatedMinutes + addMins,
-        onlineHours: onlineHours,
+      _put(
+        bbsUid,
+        latest.copyWith(
+          pinging: false,
+          lastPingAt: nowSec,
+          lastStatus: 'ok',
+          lastError: '',
+          pingSuccessCount: latest.pingSuccessCount + 1,
+          estimatedMinutes: latest.estimatedMinutes + addMins,
+          onlineHours: onlineHours,
+        ),
       );
-      if (state.enabled) {
-        _scheduleNext();
+      if (stateForUid(bbsUid).enabled) {
+        _scheduleNext(bbsUid);
       }
     } on HepanSessionExpiredException catch (e) {
-      final latestSession = _ref.read(authSessionProvider).hepanSession;
-      final sessionReplaced = latestSession != null &&
-          (latestSession.bbsUid != expectedUid ||
-              latestSession.authorization != expectedAuth);
-      if (sessionReplaced) {
+      final latestSess = await _ref
+          .read(secureVaultProvider)
+          .readHepanSessionByUid(bbsUid);
+      if (latestSess != null && latestSess.authorization != expectedAuth) {
         if (!mounted) return;
-        state = state.copyWith(pinging: false);
-        if (state.enabled) _scheduleNext(immediateDelaySeconds: 5);
+        _put(bbsUid, stateForUid(bbsUid).copyWith(pinging: false));
+        if (stateForUid(bbsUid).enabled) {
+          _scheduleNext(bbsUid, immediateDelaySeconds: 5);
+        }
         return;
       }
       unawaited(
         _ref.read(authSessionProvider.notifier).refreshHepanSession(),
       );
       if (!mounted) return;
-      state = state.copyWith(
-        enabled: false,
-        pinging: false,
-        nextPingAt: 0,
-        lastStatus: 'expired',
-        lastError: e.message,
+      _put(
+        bbsUid,
+        stateForUid(bbsUid).copyWith(
+          enabled: false,
+          pinging: false,
+          nextPingAt: 0,
+          lastStatus: 'expired',
+          lastError: e.message,
+        ),
       );
-      await _ref.read(localStoreProvider).writeLocalKeepaliveEnabled(false);
+      await _persistEnabledUids();
     } on HepanDirectException catch (e) {
       if (!mounted) return;
       final isRate = e.code == 'UPSTREAM_RATE_LIMITED';
-      state = state.copyWith(
-        pinging: false,
-        lastStatus: isRate ? 'rate_limited' : 'error',
-        lastError: e.message,
+      _put(
+        bbsUid,
+        stateForUid(bbsUid).copyWith(
+          pinging: false,
+          lastStatus: isRate ? 'rate_limited' : 'error',
+          lastError: e.message,
+        ),
       );
-      if (state.enabled) {
-        _scheduleNext(immediateDelaySeconds: isRate ? 600 : null);
+      if (stateForUid(bbsUid).enabled) {
+        _scheduleNext(bbsUid, immediateDelaySeconds: isRate ? 600 : null);
       }
     } catch (e) {
       if (!mounted) return;
-      state = state.copyWith(
-        pinging: false,
-        lastStatus: 'error',
-        lastError: '本机心跳失败：$e',
+      _put(
+        bbsUid,
+        stateForUid(bbsUid).copyWith(
+          pinging: false,
+          lastStatus: 'error',
+          lastError: '本机心跳失败：$e',
+        ),
       );
-      if (state.enabled) {
-        _scheduleNext();
+      if (stateForUid(bbsUid).enabled) {
+        _scheduleNext(bbsUid);
       }
     }
   }
 
   @override
   void dispose() {
-    _timer?.cancel();
+    for (final t in _timers.values) {
+      t.cancel();
+    }
+    _timers.clear();
     _authSub?.close();
     super.dispose();
   }
 }
 
-final localKeepaliveProvider =
-    StateNotifierProvider<LocalKeepaliveNotifier, LocalKeepaliveState>((ref) {
-  return LocalKeepaliveNotifier(ref);
+final localKeepalivePoolProvider = StateNotifierProvider<
+    LocalKeepalivePoolNotifier, Map<int, LocalKeepaliveState>>((ref) {
+  return LocalKeepalivePoolNotifier(ref);
 });
 
-/// Server-hosted whitelist keepalive status (`/api/bbs/keepalive`).
+/// Returns the local keepalive state for a specific [bbsUid].
+final localKeepaliveByUidProvider =
+    Provider.family<LocalKeepaliveState, int>((ref, bbsUid) {
+  final pool = ref.watch(localKeepalivePoolProvider);
+  return pool[bbsUid] ?? const LocalKeepaliveState();
+});
+
+/// Backwards-compatible provider exposing the active local Hepan account's
+/// keepalive state.
+final localKeepaliveProvider = Provider<LocalKeepaliveState>((ref) {
+  final activeUid = ref.watch(
+    authSessionProvider.select((s) => s.hepanSession?.bbsUid ?? 0),
+  );
+  if (activeUid <= 0) return const LocalKeepaliveState();
+  return ref.watch(localKeepaliveByUidProvider(activeUid));
+});
+
+/// Server-hosted whitelist keepalive status (`/api/bbs/keepalive?binding_id=...`).
+final cloudKeepaliveByBindingProvider =
+    FutureProvider.autoDispose.family<CloudKeepaliveStatus?, int?>(
+  (ref, bindingId) async {
+    final auth = ref.watch(authSessionProvider);
+    if (!auth.isAuthenticated || auth.isDemoMode) return null;
+    try {
+      return await ref
+          .read(fuckUestcClientProvider)
+          .fetchCloudKeepalive(bindingId: bindingId);
+    } catch (_) {
+      return null;
+    }
+  },
+);
+
+/// Server-hosted whitelist keepalive status for primary binding (`/api/bbs/keepalive`).
 final cloudKeepaliveProvider =
     FutureProvider.autoDispose<CloudKeepaliveStatus?>((ref) async {
-  final auth = ref.watch(authSessionProvider);
-  if (!auth.isAuthenticated || auth.isDemoMode) return null;
-  try {
-    return await ref.read(fuckUestcClientProvider).fetchCloudKeepalive();
-  } catch (_) {
-    return null;
-  }
+  return ref.watch(cloudKeepaliveByBindingProvider(null).future);
 });
 
-/// Server-hosted whitelist 大红楼 auto-water status (`/api/bbs/water`).
+/// Server-hosted whitelist 大红楼 auto-water status (`/api/bbs/water?binding_id=...`).
+final cloudWaterByBindingProvider =
+    FutureProvider.autoDispose.family<CloudWaterStatus?, int?>(
+  (ref, bindingId) async {
+    final auth = ref.watch(authSessionProvider);
+    if (!auth.isAuthenticated || auth.isDemoMode) return null;
+    try {
+      return await ref
+          .read(fuckUestcClientProvider)
+          .fetchCloudWater(bindingId: bindingId);
+    } catch (_) {
+      return null;
+    }
+  },
+);
+
+/// Server-hosted whitelist 大红楼 auto-water status for primary binding (`/api/bbs/water`).
 final cloudWaterProvider =
     FutureProvider.autoDispose<CloudWaterStatus?>((ref) async {
-  final auth = ref.watch(authSessionProvider);
-  if (!auth.isAuthenticated || auth.isDemoMode) return null;
-  try {
-    return await ref.read(fuckUestcClientProvider).fetchCloudWater();
-  } catch (_) {
-    return null;
-  }
+  return ref.watch(cloudWaterByBindingProvider(null).future);
 });
 
 /// Live X-style Uptime & Crawler/AI Tagging telemetry (`/api/uptime`).

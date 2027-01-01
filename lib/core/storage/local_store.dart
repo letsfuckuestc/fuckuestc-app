@@ -174,6 +174,9 @@ abstract interface class LocalStore {
   Future<bool> readLocalKeepaliveEnabled();
   Future<void> writeLocalKeepaliveEnabled(bool enabled);
 
+  Future<Set<int>> readLocalKeepaliveUids();
+  Future<void> writeLocalKeepaliveUids(Set<int> uids);
+
   Future<List<FeedCardItem>> readFeedCache(String feedKey);
   Future<void> writeFeedCache(String feedKey, List<FeedCardItem> items);
 
@@ -207,6 +210,7 @@ class MemoryLocalStore implements LocalStore {
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
   bool _localKeepaliveEnabled = false;
+  Set<int> _localKeepaliveUids = <int>{};
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -253,6 +257,16 @@ class MemoryLocalStore implements LocalStore {
   @override
   Future<void> writeLocalKeepaliveEnabled(bool enabled) async {
     _localKeepaliveEnabled = enabled;
+  }
+
+  @override
+  Future<Set<int>> readLocalKeepaliveUids() async =>
+      Set<int>.unmodifiable(_localKeepaliveUids);
+
+  @override
+  Future<void> writeLocalKeepaliveUids(Set<int> uids) async {
+    _localKeepaliveUids = Set<int>.from(uids.where((u) => u > 0));
+    _localKeepaliveEnabled = _localKeepaliveUids.isNotEmpty;
   }
 
   @override
@@ -367,6 +381,7 @@ class FileLocalStore implements LocalStore {
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
   bool _localKeepaliveEnabled = false;
+  Set<int> _localKeepaliveUids = <int>{};
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -394,6 +409,11 @@ class FileLocalStore implements LocalStore {
       }
       _skippedUpdateVersion = jsonString(root['skipped_update_version']);
       _localKeepaliveEnabled = jsonBool(root['local_keepalive_enabled']);
+      _localKeepaliveUids = jsonList(root['local_keepalive_uids'])
+          .map(jsonInt)
+          .whereType<int>()
+          .where((u) => u > 0)
+          .toSet();
 
       final feedsMap = jsonMap(root['feed_cache']);
       if (feedsMap != null) {
@@ -442,6 +462,7 @@ class FileLocalStore implements LocalStore {
       if (_skippedUpdateVersion != null)
         'skipped_update_version': _skippedUpdateVersion,
       'local_keepalive_enabled': _localKeepaliveEnabled,
+      'local_keepalive_uids': _localKeepaliveUids.toList(growable: false),
       'feed_cache': _feeds.map(
         (k, v) => MapEntry(k, v.map((item) => item.toJson()).toList()),
       ),
@@ -527,6 +548,20 @@ class FileLocalStore implements LocalStore {
   Future<void> writeLocalKeepaliveEnabled(bool enabled) async {
     await _ensureLoaded();
     _localKeepaliveEnabled = enabled;
+    await _persist();
+  }
+
+  @override
+  Future<Set<int>> readLocalKeepaliveUids() async {
+    await _ensureLoaded();
+    return Set<int>.unmodifiable(_localKeepaliveUids);
+  }
+
+  @override
+  Future<void> writeLocalKeepaliveUids(Set<int> uids) async {
+    await _ensureLoaded();
+    _localKeepaliveUids = Set<int>.from(uids.where((u) => u > 0));
+    _localKeepaliveEnabled = _localKeepaliveUids.isNotEmpty;
     await _persist();
   }
 

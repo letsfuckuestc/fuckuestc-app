@@ -1143,6 +1143,7 @@ class FuckUestcClient {
     required int threadId,
     required String sourcePostId,
     required bool support,
+    int? bindingId,
   }) async {
     return postJsonMap(
       '/api/bbs/react',
@@ -1150,6 +1151,7 @@ class FuckUestcClient {
         'thread_id': threadId,
         'source_post_id': sourcePostId,
         'action': support ? 'support' : 'against',
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
       },
     );
   }
@@ -1163,6 +1165,7 @@ class FuckUestcClient {
     int? replyToPostId,
     bool isAnonymous = false,
     String? idempotencyKey,
+    int? bindingId,
   }) async {
     final key = (idempotencyKey != null && idempotencyKey.trim().isNotEmpty)
         ? idempotencyKey.trim()
@@ -1176,6 +1179,7 @@ class FuckUestcClient {
         if (replyToPostId != null && replyToPostId > 0)
           'reply_to_post_id': replyToPostId,
         if (isAnonymous) 'is_anonymous': true,
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
       },
     );
     if (resp['ok'] == false) {
@@ -1277,8 +1281,13 @@ class FuckUestcClient {
   }
 
   /// `GET /api/bbs/keepalive` — read server-hosted whitelist keepalive status.
-  Future<CloudKeepaliveStatus> fetchCloudKeepalive() async {
-    final data = await getJsonMap('/api/bbs/keepalive');
+  Future<CloudKeepaliveStatus> fetchCloudKeepalive({int? bindingId}) async {
+    final data = await getJsonMap(
+      '/api/bbs/keepalive',
+      queryParameters: (bindingId != null && bindingId > 0)
+          ? <String, dynamic>{'binding_id': bindingId}
+          : null,
+    );
     return CloudKeepaliveStatus.fromJson(data);
   }
 
@@ -1286,26 +1295,38 @@ class FuckUestcClient {
   Future<CloudKeepaliveStatus> updateCloudKeepalive({
     required bool enabled,
     int? intervalSeconds,
+    int? bindingId,
   }) async {
     final data = await postJsonMap(
       '/api/bbs/keepalive',
       body: <String, dynamic>{
         'enabled': enabled,
         if (intervalSeconds != null) 'interval_seconds': intervalSeconds,
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
       },
     );
     return CloudKeepaliveStatus.fromJson(data);
   }
 
   /// `POST /api/bbs/keepalive/ping` — trigger immediate server keepalive ping & profile sync.
-  Future<CloudKeepaliveStatus> pingCloudKeepalive() async {
-    final data = await postJsonMap('/api/bbs/keepalive/ping', body: const <String, dynamic>{});
+  Future<CloudKeepaliveStatus> pingCloudKeepalive({int? bindingId}) async {
+    final data = await postJsonMap(
+      '/api/bbs/keepalive/ping',
+      body: <String, dynamic>{
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
+      },
+    );
     return CloudKeepaliveStatus.fromJson(data);
   }
 
   /// `GET /api/bbs/water` — read whitelist 大红楼 auto-water config, allowed threads & status.
-  Future<CloudWaterStatus> fetchCloudWater() async {
-    final data = await getJsonMap('/api/bbs/water');
+  Future<CloudWaterStatus> fetchCloudWater({int? bindingId}) async {
+    final data = await getJsonMap(
+      '/api/bbs/water',
+      queryParameters: (bindingId != null && bindingId > 0)
+          ? <String, dynamic>{'binding_id': bindingId}
+          : null,
+    );
     return CloudWaterStatus.fromJson(data);
   }
 
@@ -1318,6 +1339,7 @@ class FuckUestcClient {
     int? dailyLimit,
     String? messageTemplate,
     bool? randomizeMessage,
+    int? bindingId,
   }) async {
     final data = await postJsonMap(
       '/api/bbs/water',
@@ -1329,17 +1351,22 @@ class FuckUestcClient {
         if (dailyLimit != null) 'daily_limit': dailyLimit,
         if (messageTemplate != null) 'message_template': messageTemplate,
         if (randomizeMessage != null) 'randomize_message': randomizeMessage,
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
       },
     );
     return CloudWaterStatus.fromJson(data);
   }
 
   /// `POST /api/bbs/water/run` — trigger a single 9-streak-guarded water reply immediately.
-  Future<CloudWaterStatus> runCloudWaterOnce({int? threadId}) async {
+  Future<CloudWaterStatus> runCloudWaterOnce({
+    int? threadId,
+    int? bindingId,
+  }) async {
     final data = await postJsonMap(
       '/api/bbs/water/run',
       body: <String, dynamic>{
         if (threadId != null && threadId > 0) 'thread_id': threadId,
+        if (bindingId != null && bindingId > 0) 'binding_id': bindingId,
       },
     );
     return CloudWaterStatus.fromJson(data);

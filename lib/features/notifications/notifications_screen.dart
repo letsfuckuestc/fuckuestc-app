@@ -9,6 +9,7 @@ import '../../core/core.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/state/notifications_keepalive_providers.dart';
 import '../../shared/utils/time_format.dart';
+import '../../shared/widgets/x_account_switcher_sheet.dart';
 import '../../shared/widgets/x_adaptive_shell.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_toast.dart';
@@ -91,8 +92,11 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     HepanNotificationsPage? result;
     String? errMsg;
     var expired = false;
+    final directMatchesActive = hasDirect &&
+        (auth.boundBbsUid == null ||
+            auth.hepanSession!.bbsUid == auth.boundBbsUid);
 
-    if (hasDirect) {
+    if (directMatchesActive) {
       try {
         result = await ref
             .read(hepanDirectClientProvider)
@@ -122,6 +126,19 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         errMsg = e.message;
       } catch (e) {
         errMsg = '云端同步原站通知失败：$e';
+      }
+    }
+
+    if (result == null && !directMatchesActive && hasDirect && !expired) {
+      try {
+        result = await ref
+            .read(hepanDirectClientProvider)
+            .fetchNotifications(kind: reqKind, page: reqPage);
+      } on HepanSessionExpiredException catch (e) {
+        expired = true;
+        errMsg = e.message;
+      } catch (e) {
+        errMsg ??= '直连拉取原站通知失败：$e';
       }
     }
 
@@ -380,6 +397,49 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                       color: palette.inkPrimary,
                     ),
                   ),
+                  if (auth.hasMultipleHepanAccounts) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: InkWell(
+                        key: const Key('notif_account_switch_btn'),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => showHepanAccountSwitcherSheet(context),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: palette.divider),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Flexible(
+                                child: Text(
+                                  '@${auth.boundBbsUsername.isNotEmpty ? auth.boundBbsUsername : (auth.hepanSession?.bbsUsername ?? '切换')}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.inkSecondary,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.keyboard_arrow_down_rounded,
+                                size: 16,
+                                color: palette.inkSecondary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
                   const Spacer(),
                   if (unreadVisible > 0)
                     TextButton(

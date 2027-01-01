@@ -407,6 +407,7 @@ class ReactionCoordinator {
     required ReactionSnapshot current,
     int? fuckuestcUserId,
     int? boundBbsUid,
+    int? bindingId,
     String boundBbsUsername = '',
     bool allowDirectOnlyOnMismatch = false,
     bool allowServerFallback = false,
@@ -422,6 +423,7 @@ class ReactionCoordinator {
           postId: postId,
           support: support,
           current: current,
+          bindingId: bindingId,
           onOptimistic: onOptimistic,
           onRollback: onRollback,
         );
@@ -513,6 +515,7 @@ class ReactionCoordinator {
           postId: postId,
           support: support,
           current: current,
+          bindingId: bindingId,
           onRollback: onRollback,
         );
       }
@@ -547,6 +550,7 @@ class ReactionCoordinator {
     required int postId,
     required bool support,
     required ReactionSnapshot current,
+    int? bindingId,
     void Function(ReactionSnapshot optimistic)? onOptimistic,
     void Function(ReactionSnapshot restored)? onRollback,
   }) async {
@@ -558,6 +562,7 @@ class ReactionCoordinator {
         threadId: threadId,
         sourcePostId: '$postId',
         support: support,
+        bindingId: bindingId,
       );
       final statusStr = jsonStringOr(resp['status']).toLowerCase();
       final rawRx = jsonString(resp['user_reaction'] ?? resp['reaction']);

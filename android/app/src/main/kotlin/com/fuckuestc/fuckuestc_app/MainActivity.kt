@@ -1,6 +1,11 @@
 package com.fuckuestc.fuckuestc_app
 
+import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
@@ -31,9 +36,14 @@ class MainActivity : FlutterActivity() {
         private const val APP_UPDATER_CHANNEL = "com.fuckuestc.app/app_updater"
         private const val NATIVE_SHARE_CHANNEL = "com.fuckuestc.app/native_share"
         private const val APP_ICON_CHANNEL = "com.fuckuestc.app/app_icon"
+        private const val LOCAL_NOTIFICATIONS_CHANNEL = "com.fuckuestc.app/local_notifications"
+        private const val EXTRA_NOTIFICATION_ROUTE = "com.fuckuestc.app.NOTIFICATION_ROUTE"
+        private const val CHANNEL_ID_MESSAGES = "hepan_messages"
+        private const val CHANNEL_ID_MESSAGES_SILENT = "hepan_messages_badge"
         private const val ALLOWED_HEPAN_HOST = "bbs.uestc.edu.cn"
         private const val ALLOWED_HEPAN_URL = "https://bbs.uestc.edu.cn"
         private const val REQUEST_CODE_PICK_IMAGE = 9402
+        private const val REQUEST_CODE_POST_NOTIFICATIONS = 9403
         private const val MAX_PICKED_IMAGE_BYTES = 20 * 1024 * 1024
 
         private val LAUNCHER_ALIASES = linkedMapOf(
@@ -50,14 +60,19 @@ class MainActivity : FlutterActivity() {
     }
 
     private var oauthLinksChannel: MethodChannel? = null
+    private var localNotificationsChannel: MethodChannel? = null
     private var pendingInitialOAuthUri: String? = null
+    private var pendingInitialNotifRoute: String? = null
     private var pendingImagePickResult: MethodChannel.Result? = null
+    private var pendingNotifPermResult: MethodChannel.Result? = null
 
     override fun getInitialRoute(): String {
         // Never pass custom-scheme OAuth callback URIs (`com.fuckuestc.app://oauth/callback?...`)
         // to Flutter's GoRouter — they are handled out-of-band by oauthLinksChannel.
         if (extractOAuthCallbackUri(intent) != null) {
             captureOAuthIntent(intent)
+        captureNotificationIntent(intent)
+        ensureNotificationChannels()
             return "/"
         }
         return super.getInitialRoute() ?: "/"
@@ -67,6 +82,8 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
 
         captureOAuthIntent(intent)
+        captureNotificationIntent(intent)
+        ensureNotificationChannels()
 
         // Strictly domain-scoped HttpOnly cookie bridge for Qingshuihepan WebView login.
         // Never reads cookies from idas.uestc.edu.cn or any third-party host.
@@ -407,6 +424,178 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        // Native OS heads-up notifications & Android launcher icon badge dots.
+        localNotificationsChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            LOCAL_NOTIFICATIONS_CHANNEL
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getInitialRoute" -> {
+                        val route = pendingInitialNotifRoute
+                        pendingInitialNotifRoute = null
+                        result.success(route)
+                    }
+
+                    "ensurePermission" -> {
+                        val requestIfNeeded = call.argument<Boolean>("request") ?: false
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (granted || !requestIfNeeded) {
+                                result.success(granted)
+                            } else {
+                                pendingNotifPermResult?.success(false)
+                                pendingNotifPermResult = result
+                                requestPermissions(
+                                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                    REQUEST_CODE_POST_NOTIFICATIONS
+                                )
+                            }
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            result.success(nm.areNotificationsEnabled())
+                        } else {
+                            result.success(true)
+                        }
+                    }
+
+                    "showNotification" -> {
+                        val id = call.argument<Int>("id") ?: 1001
+                        val title = call.argument<String>("title")?.trim().orEmpty().ifEmpty { "清水河畔新消息" }
+                        val body = call.argument<String>("body")?.trim().orEmpty()
+                        val route = call.argument<String>("route")?.trim().orEmpty().ifEmpty { "/notifications" }
+                        val unreadCount = (call.argument<Int>("unreadCount") ?: 1).coerceAtLeast(0)
+                        val silent = call.argument<Boolean>("silent") ?: false
+                        val shown = postLocalNotification(
+                            id = id,
+                            title = title,
+                            body = body,
+                            route = route,
+                            unreadCount = unreadCount,
+                            silent = silent
+                        )
+                        result.success(shown)
+                    }
+
+                    "clearNotifications" -> {
+                        runCatching {
+                            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                            nm.cancelAll()
+                        }
+                        result.success(null)
+                    }
+
+                    else -> result.notImplemented()
+                }
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        if (requestCode == REQUEST_CODE_POST_NOTIFICATIONS) {
+            val cb = pendingNotifPermResult
+            pendingNotifPermResult = null
+            val granted = grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            cb?.success(granted)
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
+    private fun ensureNotificationChannels() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val headsUp = NotificationChannel(
+            CHANNEL_ID_MESSAGES,
+            "清水河畔消息通知",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "收到清水河畔回复、点评、@提及与站内信时弹出提醒并点亮桌面消息小点"
+            setShowBadge(true)
+            enableVibration(true)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        val silentBadge = NotificationChannel(
+            CHANNEL_ID_MESSAGES_SILENT,
+            "未读消息角标同步",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "静默同步桌面应用图标未读小点，不发出声音或横幅"
+            setShowBadge(true)
+            enableVibration(false)
+            setSound(null, null)
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
+        }
+        nm.createNotificationChannel(headsUp)
+        nm.createNotificationChannel(silentBadge)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun postLocalNotification(
+        id: Int,
+        title: String,
+        body: String,
+        route: String,
+        unreadCount: Int,
+        silent: Boolean
+    ): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return runCatching {
+            ensureNotificationChannels()
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val safeRoute = if (route.startsWith("/")) route else "/notifications"
+            val tapIntent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_NOTIFICATION_ROUTE, safeRoute)
+            }
+            val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) PendingIntent.FLAG_IMMUTABLE else 0
+            val pendingIntent = PendingIntent.getActivity(
+                this,
+                id.and(0x7FFFFFFF),
+                tapIntent,
+                pendingFlags
+            )
+            val channelId = if (silent) CHANNEL_ID_MESSAGES_SILENT else CHANNEL_ID_MESSAGES
+            val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Notification.Builder(this, channelId)
+            } else {
+                Notification.Builder(this)
+            }
+            builder
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body.ifEmpty { "点击查看清水河畔通知" })
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent)
+                .setWhen(System.currentTimeMillis())
+                .setShowWhen(true)
+                .setNumber(unreadCount)
+                .setColor(0xFF1D9BF0.toInt())
+                .setStyle(Notification.BigTextStyle().bigText(body.ifEmpty { "点击查看清水河畔通知" }))
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                builder.setPriority(
+                    if (silent) Notification.PRIORITY_LOW else Notification.PRIORITY_HIGH
+                )
+                if (!silent) {
+                    builder.setDefaults(Notification.DEFAULT_ALL)
+                }
+            }
+            nm.notify(id.and(0x7FFFFFFF), builder.build())
+            true
+        }.getOrDefault(false)
     }
 
     @Suppress("DEPRECATION")
@@ -593,8 +782,32 @@ class MainActivity : FlutterActivity() {
                 ?: run { pendingInitialOAuthUri = captured }
             return
         }
+        val notifRoute = extractNotificationRoute(intent)
+        if (notifRoute != null) {
+            val sanitized = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_MAIN
+                addCategory(Intent.CATEGORY_LAUNCHER)
+            }
+            super.onNewIntent(sanitized)
+            setIntent(sanitized)
+            localNotificationsChannel?.invokeMethod("onNotificationTap", notifRoute)
+                ?: run { pendingInitialNotifRoute = notifRoute }
+            return
+        }
         super.onNewIntent(intent)
         setIntent(intent)
+    }
+
+    private fun captureNotificationIntent(intent: Intent?) {
+        val route = extractNotificationRoute(intent)
+        if (route != null) {
+            pendingInitialNotifRoute = route
+        }
+    }
+
+    private fun extractNotificationRoute(intent: Intent?): String? {
+        val raw = intent?.getStringExtra(EXTRA_NOTIFICATION_ROUTE)?.trim().orEmpty()
+        return if (raw.startsWith("/")) raw else null
     }
 
     private fun captureOAuthIntent(intent: Intent?) {

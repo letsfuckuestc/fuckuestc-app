@@ -9,6 +9,7 @@ export 'network/fuckuestc_client.dart';
 export 'network/hepan_direct_client.dart';
 export 'network/log_redactor.dart';
 export 'network/proxy_router.dart';
+export 'platform/local_notification_service.dart';
 export 'platform/system_app_icon.dart';
 export 'providers.dart';
 export 'share/native_share_service.dart';

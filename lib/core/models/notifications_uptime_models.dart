@@ -357,12 +357,44 @@ class HepanChatPreview {
 }
 
 @immutable
+class HepanBindingUnreadItem {
+  const HepanBindingUnreadItem({
+    required this.bindingId,
+    required this.bbsUid,
+    required this.bbsUsername,
+    this.isPrimary = false,
+    this.unreadTotal = 0,
+    this.syncedAt = 0,
+  });
+
+  final int bindingId;
+  final int bbsUid;
+  final String bbsUsername;
+  final bool isPrimary;
+  final int unreadTotal;
+  final int syncedAt;
+
+  factory HepanBindingUnreadItem.fromJson(Map<String, dynamic> json) {
+    return HepanBindingUnreadItem(
+      bindingId: jsonIntOr(json['binding_id'], 0),
+      bbsUid: jsonIntOr(json['bbs_uid'], 0),
+      bbsUsername: jsonStringOr(json['bbs_username']),
+      isPrimary: jsonBool(json['is_primary']),
+      unreadTotal: jsonIntOr(json['unread_total'], 0).clamp(0, 99999),
+      syncedAt: jsonIntOr(json['synced_at'], 0),
+    );
+  }
+}
+
+@immutable
 class HepanNotificationsSummary {
   const HepanNotificationsSummary({
     required this.unreadTotal,
     required this.counts,
     this.newNotifications = const <HepanNotificationItem>[],
     this.newChats = const <HepanChatPreview>[],
+    this.byBindingUnread = const <HepanBindingUnreadItem>[],
+    this.otherBindingsUnreadTotal = 0,
     this.viaDirect = false,
     this.bbsBound = true,
     this.credValid = true,
@@ -374,6 +406,8 @@ class HepanNotificationsSummary {
   final HepanNotificationCounts counts;
   final List<HepanNotificationItem> newNotifications;
   final List<HepanChatPreview> newChats;
+  final List<HepanBindingUnreadItem> byBindingUnread;
+  final int otherBindingsUnreadTotal;
   final bool viaDirect;
   final bool bbsBound;
   final bool credValid;

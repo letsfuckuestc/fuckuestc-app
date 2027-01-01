@@ -177,6 +177,12 @@ abstract interface class LocalStore {
   Future<Set<int>> readLocalKeepaliveUids();
   Future<void> writeLocalKeepaliveUids(Set<int> uids);
 
+  Future<bool> readNotificationsPopupEnabled();
+  Future<void> writeNotificationsPopupEnabled(bool enabled);
+
+  Future<List<int>> readSeenNotificationIds(int bbsUid);
+  Future<void> writeSeenNotificationIds(int bbsUid, List<int> ids);
+
   Future<List<FeedCardItem>> readFeedCache(String feedKey);
   Future<void> writeFeedCache(String feedKey, List<FeedCardItem> items);
 
@@ -211,6 +217,8 @@ class MemoryLocalStore implements LocalStore {
   String? _skippedUpdateVersion;
   bool _localKeepaliveEnabled = false;
   Set<int> _localKeepaliveUids = <int>{};
+  bool _notificationsPopupEnabled = true;
+  final Map<int, List<int>> _seenNotificationIds = <int, List<int>>{};
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -267,6 +275,26 @@ class MemoryLocalStore implements LocalStore {
   Future<void> writeLocalKeepaliveUids(Set<int> uids) async {
     _localKeepaliveUids = Set<int>.from(uids.where((u) => u > 0));
     _localKeepaliveEnabled = _localKeepaliveUids.isNotEmpty;
+  }
+
+  @override
+  Future<bool> readNotificationsPopupEnabled() async =>
+      _notificationsPopupEnabled;
+
+  @override
+  Future<void> writeNotificationsPopupEnabled(bool enabled) async {
+    _notificationsPopupEnabled = enabled;
+  }
+
+  @override
+  Future<List<int>> readSeenNotificationIds(int bbsUid) async =>
+      List<int>.unmodifiable(_seenNotificationIds[bbsUid] ?? const <int>[]);
+
+  @override
+  Future<void> writeSeenNotificationIds(int bbsUid, List<int> ids) async {
+    if (bbsUid <= 0) return;
+    _seenNotificationIds[bbsUid] =
+        ids.where((v) => v > 0).take(50).toList(growable: false);
   }
 
   @override
@@ -382,6 +410,8 @@ class FileLocalStore implements LocalStore {
   String? _skippedUpdateVersion;
   bool _localKeepaliveEnabled = false;
   Set<int> _localKeepaliveUids = <int>{};
+  bool _notificationsPopupEnabled = true;
+  final Map<int, List<int>> _seenNotificationIds = <int, List<int>>{};
   final Map<String, List<FeedCardItem>> _feeds = <String, List<FeedCardItem>>{};
   final Map<String, ThreadDetailResponse> _threads =
       <String, ThreadDetailResponse>{};
@@ -414,6 +444,24 @@ class FileLocalStore implements LocalStore {
           .whereType<int>()
           .where((u) => u > 0)
           .toSet();
+      _notificationsPopupEnabled =
+          jsonBool(root['notifications_popup_enabled'], fallback: true);
+      final seenMap = jsonMap(root['seen_notification_ids']);
+      if (seenMap != null) {
+        for (final entry in seenMap.entries) {
+          final uid = int.tryParse(entry.key);
+          if (uid == null || uid <= 0) continue;
+          final list = jsonList(entry.value)
+              .map(jsonInt)
+              .whereType<int>()
+              .where((v) => v > 0)
+              .take(50)
+              .toList(growable: false);
+          if (list.isNotEmpty) {
+            _seenNotificationIds[uid] = list;
+          }
+        }
+      }
 
       final feedsMap = jsonMap(root['feed_cache']);
       if (feedsMap != null) {
@@ -463,6 +511,11 @@ class FileLocalStore implements LocalStore {
         'skipped_update_version': _skippedUpdateVersion,
       'local_keepalive_enabled': _localKeepaliveEnabled,
       'local_keepalive_uids': _localKeepaliveUids.toList(growable: false),
+      'notifications_popup_enabled': _notificationsPopupEnabled,
+      if (_seenNotificationIds.isNotEmpty)
+        'seen_notification_ids': _seenNotificationIds.map(
+          (k, v) => MapEntry(k.toString(), v),
+        ),
       'feed_cache': _feeds.map(
         (k, v) => MapEntry(k, v.map((item) => item.toJson()).toList()),
       ),
@@ -562,6 +615,43 @@ class FileLocalStore implements LocalStore {
     await _ensureLoaded();
     _localKeepaliveUids = Set<int>.from(uids.where((u) => u > 0));
     _localKeepaliveEnabled = _localKeepaliveUids.isNotEmpty;
+    await _persist();
+  }
+
+  @override
+  Future<bool> readNotificationsPopupEnabled() async {
+    await _ensureLoaded();
+    return _notificationsPopupEnabled;
+  }
+
+  @override
+  Future<void> writeNotificationsPopupEnabled(bool enabled) async {
+    await _ensureLoaded();
+    _notificationsPopupEnabled = enabled;
+    await _persist();
+  }
+
+  @override
+  Future<List<int>> readSeenNotificationIds(int bbsUid) async {
+    await _ensureLoaded();
+    return List<int>.unmodifiable(
+      _seenNotificationIds[bbsUid] ?? const <int>[],
+    );
+  }
+
+  @override
+  Future<void> writeSeenNotificationIds(int bbsUid, List<int> ids) async {
+    if (bbsUid <= 0) return;
+    await _ensureLoaded();
+    final next = ids.where((v) => v > 0).take(50).toList(growable: false);
+    final prev = _seenNotificationIds[bbsUid];
+    if (prev != null &&
+        prev.length == next.length &&
+        List<int>.generate(next.length, (i) => i)
+            .every((i) => prev[i] == next[i])) {
+      return;
+    }
+    _seenNotificationIds[bbsUid] = next;
     await _persist();
   }
 

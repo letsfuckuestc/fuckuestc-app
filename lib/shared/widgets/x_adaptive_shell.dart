@@ -196,6 +196,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   bool _poppingBranchHistory = false;
   DateTime? _lastBackExitPromptAt;
   DateTime? _lastDetailPopAt;
+  bool? _activeScrollFromHiddenOffstage;
   int _navSeq = 0;
   int _actionSeq = 0;
 
@@ -386,14 +387,24 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
 
   bool _handleMobileScroll(ScrollNotification notification) {
     if (notification.metrics.axis != Axis.vertical) return false;
-    if (_isFromHiddenOffstage(notification)) return false;
 
     final metrics = notification.metrics;
     final collapse = ref.read(mobileChromeCollapseProvider);
 
     if (notification is ScrollStartNotification) {
+      // Check hidden-offstage ONCE per drag gesture instead of walking the
+      // entire Flutter Element tree 60–120 times per second on every pixel.
+      _activeScrollFromHiddenOffstage = _isFromHiddenOffstage(notification);
+      if (_activeScrollFromHiddenOffstage == true) return false;
       // Interrupt any release settle immediately the instant a new gesture begins.
       _stopChromeSettle();
+      return false;
+    }
+
+    if (_activeScrollFromHiddenOffstage ?? _isFromHiddenOffstage(notification)) {
+      if (notification is ScrollEndNotification) {
+        _activeScrollFromHiddenOffstage = null;
+      }
       return false;
     }
 
@@ -436,6 +447,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     }
 
     if (notification is ScrollEndNotification) {
+      _activeScrollFromHiddenOffstage = null;
       _settleMobileChrome(metrics);
     }
     return false;
@@ -585,9 +597,13 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final palette = context.xPalette;
-    final unreadNotifCount = ref.watch(unreadNotificationCountProvider);
-    // Keep multi-account device-local IPv4 online-time pacemakers hydrated across the shell lifecycle.
-    ref.watch(localKeepalivePoolProvider);
+    // Keep background unread-poller & multi-account local IPv4 keepalive pool
+    // alive via `ref.listen` (ZERO root-shell rebuilds on ticks or polls!).
+    ref.listen<int>(unreadNotificationCountProvider, (_, __) {});
+    ref.listen<Map<int, LocalKeepaliveState>>(
+      localKeepalivePoolProvider,
+      (_, __) {},
+    );
 
     final isDesktopThreeCol = width >= kDesktopShellBreakpoint;
     final isDesktopTwoCol =
@@ -613,7 +629,6 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                     width: 275,
                     child: _DesktopLeftNav(
                       selectedIndex: widget.selectedBranchIndex,
-                      unreadNotifCount: unreadNotifCount,
                       onSelect: _handleBranchSelection,
                       onQuickJump: _openQuickJumpSheet,
                     ),
@@ -661,7 +676,6 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
               width: 76,
               child: _TabletIconRail(
                 selectedIndex: widget.selectedBranchIndex,
-                unreadNotifCount: unreadNotifCount,
                 onSelect: _handleBranchSelection,
                 onQuickJump: _openQuickJumpSheet,
               ),
@@ -754,7 +768,6 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
                     },
                     child: _MobileBottomTabBar(
                       selectedIndex: widget.selectedBranchIndex,
-                      unreadNotifCount: unreadNotifCount,
                       onSelect: _handleBranchSelection,
                       onQuickJump: _openQuickJumpSheet,
                     ),
@@ -841,13 +854,11 @@ String _hepanStatusLabel(AuthSessionState session) {
 class _DesktopLeftNav extends ConsumerWidget {
   const _DesktopLeftNav({
     required this.selectedIndex,
-    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
-  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -899,8 +910,7 @@ class _DesktopLeftNav extends ConsumerWidget {
                       _DesktopNavCapsule(
                         destination: dest,
                         selected: selectedIndex == dest.branchIndex,
-                        badgeCount:
-                            dest.branchIndex == 6 ? unreadNotifCount : 0,
+                        watchNotifBadge: dest.branchIndex == 6,
                         onTap: () => onSelect(dest.branchIndex),
                       ),
                       const SizedBox(height: 4),
@@ -1075,22 +1085,26 @@ class _DesktopLeftNav extends ConsumerWidget {
   }
 }
 
-class _DesktopNavCapsule extends StatelessWidget {
+class _DesktopNavCapsule extends ConsumerWidget {
   const _DesktopNavCapsule({
     required this.destination,
     required this.selected,
-    this.badgeCount = 0,
+    this.watchNotifBadge = false,
     required this.onTap,
   });
 
   final _NavDestination destination;
   final bool selected;
-  final int badgeCount;
+  final bool watchNotifBadge;
   final VoidCallback onTap;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final palette = context.xPalette;
+    final badgeCount =
+        watchNotifBadge ? ref.watch(unreadNotificationCountProvider) : 0;
+    final otherUnread =
+        watchNotifBadge ? ref.watch(otherBindingsUnreadCountProvider) : 0;
     // Authentic X (Twitter) left-rail item: zero heavy colored active pill;
     // uses solid filled icon + bold primary ink for the active destination and
     // a clean content-hugging neutral pill strictly on mouse hover.
@@ -1146,6 +1160,23 @@ class _DesktopNavCapsule extends StatelessWidget {
                           ),
                         ),
                       ),
+                    )
+                  else if (otherUnread > 0)
+                    Positioned(
+                      right: -2,
+                      top: -2,
+                      child: Container(
+                        width: 8.5,
+                        height: 8.5,
+                        decoration: BoxDecoration(
+                          color: _kXNotificationBlue,
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: palette.surface,
+                            width: 1.5,
+                          ),
+                        ),
+                      ),
                     ),
                 ],
               ),
@@ -1173,13 +1204,11 @@ class _DesktopNavCapsule extends StatelessWidget {
 class _TabletIconRail extends ConsumerWidget {
   const _TabletIconRail({
     required this.selectedIndex,
-    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
-  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -1225,38 +1254,48 @@ class _TabletIconRail extends ConsumerWidget {
                                   ? palette.inkPrimary
                                   : palette.inkSecondary,
                             ),
-                            if (dest.branchIndex == 6 && unreadNotifCount > 0)
+                            if (dest.branchIndex == 6)
                               Positioned(
                                 right: -5,
                                 top: -4,
-                                child: Container(
-                                  constraints: const BoxConstraints(
-                                    minWidth: 16,
-                                    minHeight: 16,
-                                  ),
-                                  padding:
-                                      const EdgeInsets.symmetric(horizontal: 4),
-                                  decoration: BoxDecoration(
-                                    color: _kXNotificationBlue,
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(
-                                      color: palette.surface,
-                                      width: 1.5,
-                                    ),
-                                  ),
-                                  alignment: Alignment.center,
-                                  child: Text(
-                                    unreadNotifCount > 99
-                                        ? '99+'
-                                        : '$unreadNotifCount',
-                                    style: const TextStyle(
-                                      fontSize: 9.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: Colors.white,
-                                      height: 1.0,
-                                      fontFeatures: XTheme.tabularFigures,
-                                    ),
-                                  ),
+                                child: Consumer(
+                                  builder: (context, innerRef, _) {
+                                    final cnt = innerRef.watch(
+                                      unreadNotificationCountProvider,
+                                    );
+                                    if (cnt <= 0) {
+                                      return const SizedBox.shrink();
+                                    }
+                                    return Container(
+                                      constraints: const BoxConstraints(
+                                        minWidth: 16,
+                                        minHeight: 16,
+                                      ),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 4,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: _kXNotificationBlue,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: palette.surface,
+                                          width: 1.5,
+                                        ),
+                                      ),
+                                      alignment: Alignment.center,
+                                      child: Text(
+                                        cnt > 99 ? '99+' : '$cnt',
+                                        style: const TextStyle(
+                                          fontSize: 9.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: Colors.white,
+                                          height: 1.0,
+                                          fontFeatures: XTheme.tabularFigures,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                           ],
@@ -1830,13 +1869,11 @@ class _DesktopRightSidebarState extends ConsumerState<_DesktopRightSidebar> {
 class _MobileBottomTabBar extends StatelessWidget {
   const _MobileBottomTabBar({
     required this.selectedIndex,
-    required this.unreadNotifCount,
     required this.onSelect,
     required this.onQuickJump,
   });
 
   final int selectedIndex;
-  final int unreadNotifCount;
   final ValueChanged<int> onSelect;
   final VoidCallback onQuickJump;
 
@@ -1906,25 +1943,82 @@ class _MobileBottomTabBar extends StatelessWidget {
                                           ? palette.inkPrimary
                                           : palette.inkSecondary,
                                     ),
-                                    if (dest.branchIndex == 6 &&
-                                        unreadNotifCount > 0)
+                                    if (dest.branchIndex == 6)
                                       Positioned(
-                                        right: -2,
-                                        top: -1,
-                                        child: Container(
-                                          key: const Key(
-                                            'mobile_notif_blue_dot',
-                                          ),
-                                          width: 8.5,
-                                          height: 8.5,
-                                          decoration: BoxDecoration(
-                                            color: _kXNotificationBlue,
-                                            shape: BoxShape.circle,
-                                            border: Border.all(
-                                              color: palette.surface,
-                                              width: 1.5,
-                                            ),
-                                          ),
+                                        right: -6,
+                                        top: -4,
+                                        child: Consumer(
+                                          builder: (context, innerRef, _) {
+                                            final cnt = innerRef.watch(
+                                              unreadNotificationCountProvider,
+                                            );
+                                            final otherCnt = innerRef.watch(
+                                              otherBindingsUnreadCountProvider,
+                                            );
+                                            if (cnt <= 0 && otherCnt <= 0) {
+                                              return const SizedBox.shrink();
+                                            }
+                                            if (cnt > 0) {
+                                              return Container(
+                                                key: const Key(
+                                                  'mobile_notif_blue_dot',
+                                                ),
+                                                constraints:
+                                                    const BoxConstraints(
+                                                  minWidth: 16,
+                                                  minHeight: 16,
+                                                ),
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 4,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: _kXNotificationBlue,
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    999,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: palette.surface,
+                                                    width: 1.5,
+                                                  ),
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: Text(
+                                                  cnt > 99 ? '99+' : '$cnt',
+                                                  style: const TextStyle(
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: Colors.white,
+                                                    height: 1.0,
+                                                    fontFeatures:
+                                                        XTheme.tabularFigures,
+                                                  ),
+                                                ),
+                                              );
+                                            }
+                                            return Padding(
+                                              padding: const EdgeInsets.only(
+                                                top: 3,
+                                                right: 3,
+                                              ),
+                                              child: Container(
+                                                key: const Key(
+                                                  'mobile_notif_blue_dot',
+                                                ),
+                                                width: 9,
+                                                height: 9,
+                                                decoration: BoxDecoration(
+                                                  color: _kXNotificationBlue,
+                                                  shape: BoxShape.circle,
+                                                  border: Border.all(
+                                                    color: palette.surface,
+                                                    width: 1.5,
+                                                  ),
+                                                ),
+                                              ),
+                                            );
+                                          },
                                         ),
                                       ),
                                   ],
@@ -2072,6 +2166,44 @@ class _MobileXDrawer extends ConsumerWidget {
                     onTap: () {
                       Navigator.of(context).pop();
                       context.go('/profile');
+                    },
+                  ),
+                  Consumer(
+                    builder: (context, innerRef, _) {
+                      final unread =
+                          innerRef.watch(unreadNotificationCountProvider);
+                      return ListTile(
+                        leading: Icon(
+                          Icons.notifications_none_rounded,
+                          color: palette.inkPrimary,
+                        ),
+                        title: const Text('消息通知'),
+                        trailing: unread > 0
+                            ? Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: _kXNotificationBlue,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  unread > 99 ? '99+' : '$unread',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w800,
+                                    color: Colors.white,
+                                    fontFeatures: XTheme.tabularFigures,
+                                  ),
+                                ),
+                              )
+                            : null,
+                        onTap: () {
+                          Navigator.of(context).pop();
+                          context.go('/notifications');
+                        },
+                      );
                     },
                   ),
                   ListTile(

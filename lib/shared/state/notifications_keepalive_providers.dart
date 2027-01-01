@@ -1,15 +1,84 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/core.dart';
+import '../widgets/x_notification_banner.dart';
 import 'app_state.dart';
 
-/// Global X-blue unread notification counter powering desktop rail pill,
-/// tablet icon badge, and mobile bottom bar blue dot.
-class UnreadNotificationCountNotifier extends StateNotifier<int> {
+/// Platform bridge for native OS heads-up notifications & Android launcher
+/// badge dots (automatically no-op under `flutter test` & web).
+final localNotificationServiceProvider =
+    Provider<LocalNotificationService>((ref) {
+  if (kIsWeb || Platform.environment['FLUTTER_TEST'] == 'true') {
+    return const NoopLocalNotificationService();
+  }
+  return NativeLocalNotificationService();
+});
+
+/// Total unread notifications across non-primary bound Hepan accounts.
+final otherBindingsUnreadCountProvider = StateProvider<int>((ref) => 0);
+
+/// Whether new-message popups (in-app top banner + OS system notification &
+/// launcher icon dot) are enabled. Persisted in [LocalStore], default ON.
+class NotificationsPopupEnabledNotifier extends StateNotifier<bool> {
+  NotificationsPopupEnabledNotifier(this._ref) : super(true) {
+    _hydrateFuture = _hydrate();
+    unawaited(_hydrateFuture);
+  }
+
+  final Ref _ref;
+  late final Future<bool> _hydrateFuture;
+  bool _hasLocalChange = false;
+
+  Future<bool> ensureLoaded() async {
+    if (_hasLocalChange) return state;
+    await _hydrateFuture;
+    return state;
+  }
+
+  Future<bool> _hydrate() async {
+    try {
+      final saved =
+          await _ref.read(localStoreProvider).readNotificationsPopupEnabled();
+      if (mounted && !_hasLocalChange) {
+        state = saved;
+      }
+    } catch (_) {
+      // Keep default true on read failure.
+    }
+    return state;
+  }
+
+  Future<bool> setEnabled(bool enabled) async {
+    _hasLocalChange = true;
+    state = enabled;
+    await _ref.read(localStoreProvider).writeNotificationsPopupEnabled(enabled);
+    final svc = _ref.read(localNotificationServiceProvider);
+    if (!enabled) {
+      await svc.clearAll();
+      return true;
+    }
+    return svc.ensurePermission(requestIfNeeded: true);
+  }
+}
+
+final notificationsPopupEnabledProvider =
+    StateNotifierProvider<NotificationsPopupEnabledNotifier, bool>((ref) {
+  return NotificationsPopupEnabledNotifier(ref);
+});
+
+/// Global X-blue unread notification counter + live popup & OS badge controller
+/// powering desktop rail pill, tablet icon badge, mobile bottom bar blue dot,
+/// top-left avatar blue dot, in-app heads-up banner, and OS notifications.
+class UnreadNotificationCountNotifier extends StateNotifier<int>
+    with WidgetsBindingObserver {
   UnreadNotificationCountNotifier(this._ref) : super(0) {
+    WidgetsBinding.instance.addObserver(this);
     _sub = _ref.listen<AuthSessionState>(
       authSessionProvider,
       (prev, next) {
@@ -28,10 +97,17 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
         if (identityChanged || prev == null) {
           _identityGen++;
           _inFlightForGen = -1;
+          if (prev != null) {
+            state = 0;
+            _ref.read(otherBindingsUnreadCountProvider.notifier).state = 0;
+            _ref.read(inAppNotificationBannerProvider.notifier).dismiss();
+            unawaited(_ref.read(localNotificationServiceProvider).clearAll());
+          }
           if (!canPoll) {
             state = 0;
+            _ref.read(otherBindingsUnreadCountProvider.notifier).state = 0;
+            unawaited(_ref.read(localNotificationServiceProvider).clearAll());
           } else {
-            if (prev != null) state = 0;
             unawaited(refresh());
           }
         }
@@ -46,6 +122,20 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
   int _identityGen = 0;
   int _reqGen = 0;
   int _inFlightForGen = -1;
+  bool _isForeground = true;
+  final Map<int, int> _lastAlertedUnreadByUid = <int, int>{};
+  final Map<int, int> _lastSyncedOsBadgeByUid = <int, int>{};
+  final Set<int> _baselinedUids = <int>{};
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final nextFg = state == AppLifecycleState.resumed;
+    final becameResumed = nextFg && !_isForeground;
+    _isForeground = nextFg;
+    if (becameResumed) {
+      unawaited(refresh());
+    }
+  }
 
   void _syncTimer(bool active) {
     if (!active) {
@@ -54,14 +144,203 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
       return;
     }
     _pollTimer ??= Timer.periodic(
-      const Duration(seconds: 90),
+      const Duration(seconds: 45),
       (_) => unawaited(refresh()),
     );
   }
 
   void setCount(int count) {
     if (!mounted) return;
-    state = count < 0 ? 0 : count;
+    final next = count < 0 ? 0 : count;
+    state = next;
+    if (next == 0) {
+      unawaited(_ref.read(localNotificationServiceProvider).clearAll());
+    }
+  }
+
+  String _routeForNotification(HepanNotificationItem item) {
+    if (item.threadId <= 0) return '/notifications';
+    final params = <String, String>{};
+    final localUri = Uri.tryParse(item.localUrl);
+    final pageStr = localUri?.queryParameters['page'];
+    if (pageStr != null && int.tryParse(pageStr) != null) {
+      params['page'] = pageStr;
+    }
+    if (item.sequenceNo != null && item.sequenceNo! > 0) {
+      params['floor'] = '${item.sequenceNo}';
+    }
+    if (item.postId > 0) {
+      params['pid'] = '${item.postId}';
+    }
+    return Uri(
+      path: '/thread/${item.threadId}',
+      queryParameters: params.isEmpty ? null : params,
+    ).toString();
+  }
+
+  Future<void> _handleSummaryAlerts({
+    required HepanNotificationsSummary summary,
+    required int activeUid,
+    required int expectedIdentityGen,
+  }) async {
+    if (!mounted || expectedIdentityGen != _identityGen) return;
+    _ref.read(otherBindingsUnreadCountProvider.notifier).state =
+        summary.otherBindingsUnreadTotal;
+
+    final notifSvc = _ref.read(localNotificationServiceProvider);
+    final total = summary.unreadTotal;
+    if (total <= 0) {
+      if (activeUid > 0) {
+        _lastAlertedUnreadByUid[activeUid] = 0;
+        _lastSyncedOsBadgeByUid[activeUid] = 0;
+        _baselinedUids.add(activeUid);
+      }
+      await notifSvc.clearAll();
+      return;
+    }
+
+    final popupsEnabled = await _ref
+        .read(notificationsPopupEnabledProvider.notifier)
+        .ensureLoaded();
+    if (!mounted || expectedIdentityGen != _identityGen || !popupsEnabled) {
+      return;
+    }
+
+    final store = _ref.read(localStoreProvider);
+    final persistedSeen = activeUid > 0
+        ? await store.readSeenNotificationIds(activeUid)
+        : const <int>[];
+    if (!mounted || expectedIdentityGen != _identityGen) return;
+
+    final seenSet = persistedSeen.toSet();
+    final prevMaxId = persistedSeen.isEmpty
+        ? 0
+        : persistedSeen.reduce((a, b) => a > b ? a : b);
+    final unreadItems = summary.newNotifications
+        .where((it) => it.unread && it.id > 0)
+        .toList(growable: false);
+    final currentIds = unreadItems.map((it) => it.id).toList(growable: false);
+    // Only treat items strictly newer than the watermark (`id > prevMaxId`) as
+    // newly arrived so older unread notifications sliding into the top-10 window
+    // after marking a newer one read never trigger false popups.
+    final freshItems = unreadItems
+        .where((it) => it.id > prevMaxId && !seenSet.contains(it.id))
+        .toList(growable: false);
+
+    final isFirstPoll = !_baselinedUids.contains(activeUid);
+    final prevUnread = _lastAlertedUnreadByUid[activeUid] ?? 0;
+    final grew = !isFirstPoll && total > prevUnread;
+    _baselinedUids.add(activeUid);
+    _lastAlertedUnreadByUid[activeUid] = total;
+
+    if (activeUid > 0 && currentIds.isNotEmpty) {
+      final merged = <int>[
+        ...currentIds,
+        ...persistedSeen.where((id) => !currentIds.contains(id)),
+      ]..sort((a, b) => b.compareTo(a));
+      final capped = merged.take(50).toList(growable: false);
+      if (!listEquals(capped, persistedSeen)) {
+        unawaited(store.writeSeenNotificationIds(activeUid, capped));
+      }
+    }
+
+    final hasNewAlert =
+        (!isFirstPoll && (freshItems.isNotEmpty || grew)) ||
+            (isFirstPoll && persistedSeen.isNotEmpty && freshItems.isNotEmpty);
+
+    final topItem = freshItems.isNotEmpty ? freshItems.first : null;
+    final unreadChat = summary.newChats.cast<HepanChatPreview?>().firstWhere(
+          (c) => c != null && c.unread,
+          orElse: () => null,
+        );
+    final String title;
+    final String body;
+    final String route;
+    // Use one canonical OS notification ID per binding so subsequent badge
+    // updates replace cleanly instead of piling up duplicate shade cards.
+    final int notifId = activeUid > 0 ? (202600 + (activeUid % 10000)) : 202601;
+    if (topItem != null) {
+      title =
+          '${topItem.author.isNotEmpty ? topItem.author : '清水河畔'} ${topItem.actionText}';
+      body = topItem.subject.isNotEmpty ? topItem.subject : topItem.summary;
+      route = _routeForNotification(topItem);
+    } else if (hasNewAlert && unreadChat != null) {
+      title = '站内信 · ${unreadChat.subject}';
+      body = unreadChat.lastSummary.isNotEmpty
+          ? unreadChat.lastSummary
+          : '收到新的清水河畔站内信';
+      route = '/notifications';
+    } else {
+      title = '收到 $total 条清水河畔未读消息';
+      body = '点击查看通知中心';
+      route = '/notifications';
+    }
+
+    if (!hasNewAlert) {
+      // Only sync silent OS launcher badge on cold-start baseline or when the
+      // unread count itself changed, never reposting a user-dismissed alert on
+      // unchanged 45-second polls.
+      final lastSyncedBadge = _lastSyncedOsBadgeByUid[activeUid];
+      if (isFirstPoll || lastSyncedBadge != total) {
+        _lastSyncedOsBadgeByUid[activeUid] = total;
+        unawaited(
+          notifSvc.showMessageNotification(
+            id: notifId,
+            title: title,
+            body: body,
+            route: route,
+            unreadCount: total,
+            silent: true,
+          ),
+        );
+      }
+      return;
+    }
+
+    _lastSyncedOsBadgeByUid[activeUid] = total;
+    if (_isForeground) {
+      _ref.read(inAppNotificationBannerProvider.notifier).show(
+            title: title,
+            body: body,
+            route: route,
+            author: topItem?.author ?? '',
+            authorId: topItem?.authorId,
+            unreadCount: total,
+          );
+    }
+    unawaited(
+      notifSvc.showMessageNotification(
+        id: notifId,
+        title: title,
+        body: body,
+        route: route,
+        unreadCount: total,
+        silent: _isForeground,
+      ),
+    );
+  }
+
+  /// Sends a local preview alert exercising BOTH the in-app X-style top popup
+  /// banner AND the native OS heads-up notification + Android launcher dot.
+  Future<bool> sendTestNotification() async {
+    final notifSvc = _ref.read(localNotificationServiceProvider);
+    final granted = await notifSvc.ensurePermission(requestIfNeeded: true);
+    if (!mounted) return granted;
+    const title = '清水河畔消息提醒已就绪';
+    const body = '收到新回复、点评或 @提及 时，将弹出横幅并点亮消息蓝点。';
+    _ref.read(inAppNotificationBannerProvider.notifier).show(
+          title: title,
+          body: body,
+          unreadCount: state > 0 ? state : 1,
+        );
+    final shownOs = await notifSvc.showMessageNotification(
+      id: 990001,
+      title: title,
+      body: body,
+      route: '/notifications',
+      unreadCount: state > 0 ? state : 1,
+    );
+    return granted || shownOs;
   }
 
   Future<void> refresh({bool forceCloudRefresh = false}) async {
@@ -71,11 +350,15 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
     final auth = _ref.read(authSessionProvider);
     if (auth.isDemoMode ||
         (!auth.isAuthenticated && !(auth.hepanSession?.isValid ?? false))) {
-      if (mounted && myIdentity == _identityGen) state = 0;
+      if (mounted && myIdentity == _identityGen) {
+        state = 0;
+        _ref.read(otherBindingsUnreadCountProvider.notifier).state = 0;
+      }
       return;
     }
     final myReq = ++_reqGen;
     _inFlightForGen = myIdentity;
+    final activeUid = auth.boundBbsUid ?? auth.hepanSession?.bbsUid ?? 0;
     try {
       final hasDirect = auth.hepanSession?.isValid ?? false;
       final hasCloud = auth.isAuthenticated && auth.hasServerHepanFallback;
@@ -92,6 +375,13 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
               .fetchNotificationsSummary(refresh: forceCloudRefresh);
           if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
             state = summary.unreadTotal;
+            unawaited(
+              _handleSummaryAlerts(
+                summary: summary,
+                activeUid: activeUid,
+                expectedIdentityGen: myIdentity,
+              ),
+            );
           }
           return;
         } catch (_) {
@@ -109,6 +399,13 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
               await _ref.read(hepanDirectClientProvider).fetchMessagesSummary();
           if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
             state = summary.unreadTotal;
+            unawaited(
+              _handleSummaryAlerts(
+                summary: summary,
+                activeUid: activeUid,
+                expectedIdentityGen: myIdentity,
+              ),
+            );
           }
           return;
         } on HepanSessionExpiredException {
@@ -130,6 +427,7 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _pollTimer?.cancel();
     _sub?.close();
     super.dispose();

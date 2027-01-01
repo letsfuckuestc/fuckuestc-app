@@ -1215,11 +1215,19 @@ class FuckUestcClient {
         .whereType<Map<String, dynamic>>()
         .map(HepanChatPreview.fromJson)
         .toList(growable: false);
+    final byBinding = jsonList(data['by_binding_unread'])
+        .map(jsonMap)
+        .whereType<Map<String, dynamic>>()
+        .map(HepanBindingUnreadItem.fromJson)
+        .toList(growable: false);
     return HepanNotificationsSummary(
       unreadTotal: jsonIntOr(data['unread_total'], counts.total),
       counts: counts,
       newNotifications: notifs,
       newChats: chats,
+      byBindingUnread: byBinding,
+      otherBindingsUnreadTotal:
+          jsonIntOr(data['other_bindings_unread_total'], 0).clamp(0, 99999),
       bbsBound: jsonBool(data['bbs_bound']),
       credValid: jsonBool(data['cred_valid']),
       syncedAt: jsonIntOr(data['synced_at'], 0),

@@ -18,9 +18,75 @@ struct _MyApplication {
   GtkWindow* main_window;
   FlMethodChannel* native_share_channel;
   FlMethodChannel* app_icon_channel;
+  FlMethodChannel* local_notifications_channel;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
+
+// Non-blocking freedesktop desktop notifications via `notify-send` (`g_spawn_async`).
+static void local_notifications_method_call_cb(FlMethodChannel* /*channel*/,
+                                               FlMethodCall* method_call,
+                                               gpointer /*user_data*/) {
+  const gchar* method = fl_method_call_get_name(method_call);
+  FlValue* args = fl_method_call_get_args(method_call);
+  g_autoptr(FlMethodResponse) response = nullptr;
+
+  if (std::strcmp(method, "showNotification") == 0) {
+    const gchar* title = "清水河畔新消息";
+    const gchar* body = "";
+    gboolean silent = FALSE;
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_MAP) {
+      FlValue* tv = fl_value_lookup_string(args, "title");
+      if (tv != nullptr && fl_value_get_type(tv) == FL_VALUE_TYPE_STRING) {
+        const gchar* s = fl_value_get_string(tv);
+        if (s != nullptr && s[0] != '\0') title = s;
+      }
+      FlValue* bv = fl_value_lookup_string(args, "body");
+      if (bv != nullptr && fl_value_get_type(bv) == FL_VALUE_TYPE_STRING) {
+        const gchar* s = fl_value_get_string(bv);
+        if (s != nullptr) body = s;
+      }
+      FlValue* sv = fl_value_lookup_string(args, "silent");
+      if (sv != nullptr && fl_value_get_type(sv) == FL_VALUE_TYPE_BOOL) {
+        silent = fl_value_get_bool(sv);
+      }
+    }
+    if (silent) {
+      g_autoptr(FlValue) ok = fl_value_new_bool(FALSE);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+    } else {
+      gchar* argv[] = {
+          const_cast<gchar*>("notify-send"),
+          const_cast<gchar*>("--app-name=清水河畔"),
+          const_cast<gchar*>("--urgency=normal"),
+          const_cast<gchar*>("--"),
+          const_cast<gchar*>(title),
+          const_cast<gchar*>(body),
+          nullptr,
+      };
+      g_autoptr(GError) spawn_err = nullptr;
+      gboolean launched = g_spawn_async(
+          nullptr, argv, nullptr, G_SPAWN_SEARCH_PATH, nullptr, nullptr,
+          nullptr, &spawn_err);
+      g_autoptr(FlValue) ok = fl_value_new_bool(launched);
+      response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+    }
+  } else if (std::strcmp(method, "ensurePermission") == 0) {
+    g_autoptr(FlValue) ok = fl_value_new_bool(TRUE);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(ok));
+  } else if (std::strcmp(method, "clearNotifications") == 0 ||
+             std::strcmp(method, "getInitialRoute") == 0) {
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else {
+    response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());
+  }
+
+  g_autoptr(GError) respond_error = nullptr;
+  if (!fl_method_call_respond(method_call, response, &respond_error)) {
+    g_warning("Failed to respond to local_notifications call '%s': %s", method,
+              respond_error != nullptr ? respond_error->message : "unknown");
+  }
+}
 
 // Handles `com.fuckuestc.app/native_share` MethodChannel calls on Linux using
 // native GTK3/GDK-Pixbuf (works seamlessly on both X11 and Wayland).
@@ -341,6 +407,14 @@ static void my_application_activate(GApplication* application) {
         messenger, "com.fuckuestc.app/app_icon", FL_METHOD_CODEC(codec));
     fl_method_channel_set_method_call_handler(
         self->app_icon_channel, app_icon_method_call_cb, self, nullptr);
+
+    g_clear_object(&self->local_notifications_channel);
+    self->local_notifications_channel = fl_method_channel_new(
+        messenger, "com.fuckuestc.app/local_notifications",
+        FL_METHOD_CODEC(codec));
+    fl_method_channel_set_method_call_handler(
+        self->local_notifications_channel, local_notifications_method_call_cb,
+        self, nullptr);
   }
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
@@ -394,8 +468,13 @@ static void my_application_dispose(GObject* object) {
     fl_method_channel_set_method_call_handler(self->app_icon_channel,
                                               nullptr, nullptr, nullptr);
   }
+  if (self->local_notifications_channel != nullptr) {
+    fl_method_channel_set_method_call_handler(
+        self->local_notifications_channel, nullptr, nullptr, nullptr);
+  }
   g_clear_object(&self->native_share_channel);
   g_clear_object(&self->app_icon_channel);
+  g_clear_object(&self->local_notifications_channel);
   self->main_window = nullptr;
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);

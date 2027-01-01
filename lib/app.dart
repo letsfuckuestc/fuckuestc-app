@@ -24,7 +24,9 @@ import 'features/thread/thread_screen.dart';
 import 'features/tools/hepan_tools_screen.dart';
 import 'features/uptime/uptime_screen.dart';
 import 'shared/state/app_state.dart';
+import 'shared/state/notifications_keepalive_providers.dart';
 import 'shared/widgets/x_adaptive_shell.dart';
+import 'shared/widgets/x_notification_banner.dart';
 import 'shared/widgets/x_toast.dart';
 import 'shared/widgets/x_update_dialog.dart';
 
@@ -422,6 +424,8 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
       MethodChannel('com.fuckuestc.app/oauth_links');
 
   Timer? _startupUpdateTimer;
+  Timer? _notifPermTimer;
+  LocalNotificationService? _notifService;
   bool _promptedUpdate = false;
 
   bool get _isAndroid => !kIsWeb && Platform.isAndroid;
@@ -429,25 +433,71 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
   @override
   void initState() {
     super.initState();
+    final notifSvc = ref.read(localNotificationServiceProvider);
+    _notifService = notifSvc;
+    notifSvc.setOnNotificationTap(_navigateFromNotification);
     if (_isAndroid) {
       _oauthLinksChannel.setMethodCallHandler(_handleOAuthChannelCall);
       unawaited(_drainInitialAndroidOAuthUri());
+      unawaited(_drainInitialNotificationRoute());
     }
     if (widget.enableAutoUpdateCheck) {
       _startupUpdateTimer = Timer(
         const Duration(milliseconds: 1800),
         _runSilentUpdateCheck,
       );
+      if (_isAndroid) {
+        _notifPermTimer = Timer(
+          const Duration(milliseconds: 2800),
+          _requestNotificationPermissionIfBound,
+        );
+      }
     }
   }
 
   @override
   void dispose() {
+    _notifService?.setOnNotificationTap(null);
+    _notifService = null;
     if (_isAndroid) {
       _oauthLinksChannel.setMethodCallHandler(null);
     }
     _startupUpdateTimer?.cancel();
+    _notifPermTimer?.cancel();
     super.dispose();
+  }
+
+  Future<void> _drainInitialNotificationRoute() async {
+    final route =
+        await ref.read(localNotificationServiceProvider).takeInitialRoute();
+    if (!mounted || route == null || route.isEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _navigateFromNotification(route);
+    });
+  }
+
+  void _navigateFromNotification(String route) {
+    if (!mounted || !route.startsWith('/')) return;
+    final GoRouter router = widget.routerOverride ?? ref.read(appRouterProvider);
+    if (route == '/notifications') {
+      router.go('/notifications');
+    } else {
+      unawaited(router.push(route));
+    }
+  }
+
+  Future<void> _requestNotificationPermissionIfBound() async {
+    if (!mounted) return;
+    final enabled = await ref
+        .read(notificationsPopupEnabledProvider.notifier)
+        .ensureLoaded();
+    if (!mounted || !enabled) return;
+    final auth = ref.read(authSessionProvider);
+    if (auth.isDemoMode) return;
+    if (!auth.isAuthenticated && !(auth.hepanSession?.isValid ?? false)) return;
+    await ref
+        .read(localNotificationServiceProvider)
+        .ensurePermission(requestIfNeeded: true);
   }
 
   Future<void> _drainInitialAndroidOAuthUri() async {
@@ -515,8 +565,11 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
       theme: XTheme.build(mode, accent: accent),
       routerConfig: router,
       builder: (context, child) {
-        final content = XToastOverlay(
-          child: child ?? const SizedBox.shrink(),
+        final content = XNotificationBannerOverlay(
+          onNavigate: _navigateFromNotification,
+          child: XToastOverlay(
+            child: child ?? const SizedBox.shrink(),
+          ),
         );
         if ((readingPrefs.fontScale - 1.0).abs() <= 0.001) {
           return content;

@@ -41,6 +41,9 @@ class NotificationsScreen extends ConsumerStatefulWidget {
 }
 
 class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
+  static final Map<String, HepanNotificationsPage> _memoryCache =
+      <String, HepanNotificationsPage>{};
+
   String _activeKind = 'all';
   int _page = 1;
   int _loadGen = 0;
@@ -50,9 +53,27 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   bool _needsAuth = false;
   HepanNotificationsPage? _data;
 
+  String _cacheKeyFor(AuthSessionState auth, String kind, int page) {
+    final uid = auth.boundBbsUid ?? auth.hepanSession?.bbsUid ?? 0;
+    return '$uid:$kind:$page';
+  }
+
+  void _storeInCache(String key, HepanNotificationsPage value) {
+    _memoryCache.remove(key);
+    _memoryCache[key] = value;
+    while (_memoryCache.length > 16) {
+      _memoryCache.remove(_memoryCache.keys.first);
+    }
+  }
+
   @override
   void initState() {
     super.initState();
+    final auth = ref.read(authSessionProvider);
+    final cached = _memoryCache[_cacheKeyFor(auth, _activeKind, _page)];
+    if (cached != null) {
+      _data = cached;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_load());
     });
@@ -81,15 +102,17 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       return;
     }
 
+    final cacheKey = _cacheKeyFor(auth, reqKind, reqPage);
+    final cachedSnapshot = forceRefresh ? null : _memoryCache[cacheKey];
     final switchingView =
         _data != null && (_data!.kind != reqKind || _data!.page != reqPage);
     setState(() {
       _loading = true;
       _error = null;
       _needsAuth = false;
-      // Only clear previous list during tab switches when NOT doing an instant
-      // cloud DB read, preventing jarring skeleton flashes on <20ms tab switches.
-      if (switchingView && (!hasCloud || forceRefresh)) {
+      if (cachedSnapshot != null) {
+        _data = cachedSnapshot;
+      } else if (switchingView && (!hasCloud || forceRefresh)) {
         _data = null;
       }
     });
@@ -157,7 +180,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         _data = null;
       }
       _error = resolvedErr;
-      if (result != null) _data = result;
+      if (result != null) {
+        _data = result;
+        _storeInCache(cacheKey, result);
+      }
     });
     if (result != null) {
       ref.read(unreadNotificationCountProvider.notifier).setCount(
@@ -272,39 +298,47 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     final cur = _data;
     final opGen = _loadGen;
     if (item.unread && item.id > 0 && cur != null) {
-      final marked = await _markItemsRead(
-        <({int id, String kind})>[(id: item.id, kind: item.kind)],
-        preferDirect: cur.viaDirect,
+      // Optimistically update local read state & badge immediately so tapping
+      // a notification navigates at 0ms without blocking on upstream Hepan.
+      final updatedItems = cur.items
+          .map((e) => e.id == item.id ? e.copyWith(unread: false) : e)
+          .toList(growable: false);
+      final nextCounts = cur.counts.decrementKind(item.kind);
+      final nextUnread = (cur.unreadTotal - 1).clamp(0, 99999);
+      final updatedPage = HepanNotificationsPage(
+        kind: cur.kind,
+        page: cur.page,
+        pageSize: cur.pageSize,
+        total: cur.total,
+        hasMore: cur.hasMore,
+        unreadTotal: nextUnread,
+        counts: nextCounts,
+        items: updatedItems,
+        chats: cur.chats,
+        viaDirect: cur.viaDirect,
+        syncedAt: cur.syncedAt,
+        fromDb: cur.fromDb,
       );
-      if (marked > 0 && mounted && opGen == _loadGen && _data != null) {
-        final updatedItems = _data!.items
-            .map((e) => e.id == item.id ? e.copyWith(unread: false) : e)
-            .toList(growable: false);
-        final nextCounts = _data!.counts.decrementKind(item.kind);
-        final nextUnread = (_data!.unreadTotal - 1).clamp(0, 99999);
-        setState(() {
-          _data = HepanNotificationsPage(
-            kind: _data!.kind,
-            page: _data!.page,
-            pageSize: _data!.pageSize,
-            total: _data!.total,
-            hasMore: _data!.hasMore,
-            unreadTotal: nextUnread,
-            counts: nextCounts,
-            items: updatedItems,
-            chats: _data!.chats,
-            viaDirect: _data!.viaDirect,
-            syncedAt: _data!.syncedAt,
-            fromDb: _data!.fromDb,
+      final auth = ref.read(authSessionProvider);
+      _storeInCache(_cacheKeyFor(auth, cur.kind, cur.page), updatedPage);
+      setState(() {
+        _data = updatedPage;
+      });
+      ref.read(unreadNotificationCountProvider.notifier).setCount(nextUnread);
+      unawaited(
+        _markItemsRead(
+          <({int id, String kind})>[(id: item.id, kind: item.kind)],
+          preferDirect: cur.viaDirect,
+        ).then((marked) {
+          if (!mounted || opGen != _loadGen) return;
+          if (marked <= 0) {
+            unawaited(_load());
+          }
+          unawaited(
+            ref.read(unreadNotificationCountProvider.notifier).refresh(),
           );
-        });
-        ref
-            .read(unreadNotificationCountProvider.notifier)
-            .setCount(nextUnread);
-        unawaited(
-          ref.read(unreadNotificationCountProvider.notifier).refresh(),
-        );
-      }
+        }),
+      );
     }
     if (!mounted) return;
     if (item.threadId > 0) {
@@ -356,12 +390,21 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       if (changed && mounted) {
         _loadGen++;
         setState(() {
-          _data = null;
+          _data = _memoryCache[_cacheKeyFor(next, _activeKind, 1)];
           _error = null;
           _page = 1;
           _markingAll = false;
         });
         unawaited(_load(resetPage: true));
+      }
+    });
+    // Auto-refresh from SQLite silently whenever global unread count grows
+    // (critical because IndexedStack keeps NotificationsScreen alive off-tab).
+    ref.listen<int>(unreadNotificationCountProvider, (prev, next) {
+      if (prev != null && next != prev && mounted && !_loading) {
+        if (_data == null || next != _data!.unreadTotal) {
+          unawaited(_load());
+        }
       }
     });
     final auth = ref.watch(authSessionProvider);

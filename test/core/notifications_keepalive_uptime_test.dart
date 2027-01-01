@@ -11,6 +11,58 @@ import 'package:fuckuestc_app/features/tools/hepan_tools_screen.dart';
 import 'package:fuckuestc_app/features/uptime/uptime_screen.dart';
 import 'package:fuckuestc_app/shared/state/notifications_keepalive_providers.dart';
 import 'package:fuckuestc_app/shared/widgets/x_adaptive_shell.dart';
+import 'package:fuckuestc_app/shared/widgets/x_notification_banner.dart';
+
+class _RecordingLocalNotificationService implements LocalNotificationService {
+  final List<({int id, String title, String body, String route, int unread, bool silent})>
+      shown = <({
+    int id,
+    String title,
+    String body,
+    String route,
+    int unread,
+    bool silent,
+  })>[];
+  int clearCalls = 0;
+  int permissionRequests = 0;
+
+  @override
+  Future<bool> ensurePermission({bool requestIfNeeded = false}) async {
+    if (requestIfNeeded) permissionRequests++;
+    return true;
+  }
+
+  @override
+  Future<bool> showMessageNotification({
+    required int id,
+    required String title,
+    required String body,
+    required String route,
+    required int unreadCount,
+    bool silent = false,
+  }) async {
+    shown.add((
+      id: id,
+      title: title,
+      body: body,
+      route: route,
+      unread: unreadCount,
+      silent: silent,
+    ));
+    return true;
+  }
+
+  @override
+  Future<void> clearAll() async {
+    clearCalls++;
+  }
+
+  @override
+  Future<String?> takeInitialRoute() async => null;
+
+  @override
+  void setOnNotificationTap(void Function(String route)? handler) {}
+}
 
 class _MockAdapter implements HttpClientAdapter {
   _MockAdapter(this.handler);
@@ -934,6 +986,58 @@ void main() {
       );
       expect(seenQueries.last['refresh'], '1');
       expect(livePage.fromDb, isFalse);
+    });
+
+    testWidgets(
+        'XNotificationBannerOverlay displays incoming alert and navigates on tap; test notification fires both banner and OS notification',
+        (tester) async {
+      final recordedRoutes = <String>[];
+      final fakeOs = _RecordingLocalNotificationService();
+      final store = MemoryLocalStore();
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(store),
+            localNotificationServiceProvider.overrideWithValue(fakeOs),
+            secureVaultProvider.overrideWithValue(
+              SecureVault(backing: MemoryKeyValueVault()),
+            ),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: XNotificationBannerOverlay(
+              onNavigate: recordedRoutes.add,
+              child: const Scaffold(body: Center(child: Text('Home'))),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(XNotificationBannerOverlay)),
+      );
+      await container
+          .read(unreadNotificationCountProvider.notifier)
+          .sendTestNotification();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 250));
+
+      expect(find.text('清水河畔消息提醒已就绪'), findsOneWidget);
+      expect(fakeOs.permissionRequests, 1);
+      expect(fakeOs.shown, hasLength(1));
+      expect(fakeOs.shown.single.silent, isFalse);
+
+      await tester.tap(find.byKey(const Key('in_app_notification_banner')));
+      await tester.pumpAndSettle();
+      expect(recordedRoutes, <String>['/notifications']);
+
+      // Setting unread count back to 0 clears OS notifications & launcher dot.
+      container.read(unreadNotificationCountProvider.notifier).setCount(0);
+      await tester.pump();
+      expect(fakeOs.clearCalls, greaterThanOrEqualTo(1));
+      expect(tester.takeException(), isNull);
     });
   });
 }

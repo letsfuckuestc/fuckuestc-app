@@ -7,6 +7,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/core.dart';
 import '../../shared/state/app_state.dart';
 import '../../shared/state/keyboard_signals.dart';
+import '../../shared/state/notifications_keepalive_providers.dart';
 import '../../shared/utils/sample_data.dart';
 import '../../shared/widgets/x_adaptive_shell.dart';
 import '../../shared/widgets/x_avatar.dart';
@@ -255,12 +256,50 @@ class _FeedScreenState extends ConsumerState<FeedScreen>
                       padding: const EdgeInsets.symmetric(horizontal: 14),
                       child: Row(
                         children: <Widget>[
-                          XAvatar(
-                            name: user?.username ?? '访客',
-                            authorId: session.boundBbsUid,
-                            avatarUrl: user?.avatarUrl,
-                            size: 30,
-                            onTap: () => XShellScope.openDrawerOf(context),
+                          Consumer(
+                            builder: (context, innerRef, _) {
+                              final hasUnread = innerRef.watch(
+                                        unreadNotificationCountProvider,
+                                      ) >
+                                      0 ||
+                                  innerRef.watch(
+                                        otherBindingsUnreadCountProvider,
+                                      ) >
+                                      0;
+                              return Stack(
+                                clipBehavior: Clip.none,
+                                children: <Widget>[
+                                  XAvatar(
+                                    name: user?.username ?? '访客',
+                                    authorId: session.boundBbsUid,
+                                    avatarUrl: user?.avatarUrl,
+                                    size: 30,
+                                    onTap: () =>
+                                        XShellScope.openDrawerOf(context),
+                                  ),
+                                  if (hasUnread)
+                                    Positioned(
+                                      right: -1,
+                                      top: -1,
+                                      child: Container(
+                                        key: const Key(
+                                          'mobile_avatar_notif_blue_dot',
+                                        ),
+                                        width: 9,
+                                        height: 9,
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF1D9BF0),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: palette.surface,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              );
+                            },
                           ),
                           const Spacer(),
                           const XBrandIcon(size: 28),
@@ -359,6 +398,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   bool _dismissingRead = false;
 
   int _lastPreheatedStart = -1;
+  int _lastApproxScrollIndex = 0;
 
   // P0-4 Web-parity viewport skip/impression tracking:
   // Only cards that become >=50% visible, dwell >=600ms, leave viewport,
@@ -450,7 +490,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     if (!_supportsSkipImpressions || !_isActiveCurrentTab) return;
     final now = DateTime.now();
     final last = _lastImpressionSampleAt;
-    if (last == null || now.difference(last).inMilliseconds >= 200) {
+    if (last == null || now.difference(last).inMilliseconds >= 500) {
       _lastImpressionSampleAt = now;
       _impressionThrottleTimer?.cancel();
       _impressionThrottleTimer = null;
@@ -458,7 +498,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
       return;
     }
     _impressionThrottleTimer ??= Timer(
-      const Duration(milliseconds: 200),
+      const Duration(milliseconds: 500),
       () {
         _impressionThrottleTimer = null;
         if (!mounted) return;
@@ -479,6 +519,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
             0,
             _items.length - 1,
           );
+      _lastApproxScrollIndex = approxStart;
       if ((approxStart - _lastPreheatedStart).abs() >= 3) {
         _lastPreheatedStart = approxStart;
         _preheatAvatarsAround(approxStart);
@@ -525,14 +566,17 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
     final now = DateTime.now();
     final currentlyVisible = <int>{};
-    for (final item in _items) {
+    final winStart = (_lastApproxScrollIndex - 6).clamp(0, _items.length);
+    final winEnd = (_lastApproxScrollIndex + 18).clamp(winStart, _items.length);
+    for (var i = winStart; i < winEnd; i++) {
+      final item = _items[i];
       final tid = item.threadId;
       if (tid <= 0 ||
           _engagedThreadIds.contains(tid) ||
           _reportedImpressions.contains(tid)) {
         continue;
       }
-      final ctx = _cardKeyFor(item).currentContext;
+      final ctx = _cardKeys[tid]?.currentContext;
       final ro = ctx?.findRenderObject();
       if (ro is! RenderBox || !ro.hasSize || !ro.attached) continue;
       final height = ro.size.height;
@@ -1649,18 +1693,15 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
                     return _buildCaughtUpDivider(palette);
                   }
                   final item = _items[index];
-                  final card = XStaggerReveal(
-                    index: index,
-                    child: XFeedCard(
-                      key: _cardKeyFor(item),
-                      item: item,
-                      highlighted: index == _selectedIdx,
-                      onTap: () => _openThreadAt(index),
-                      onLikeTap: () => _handleReaction(index, true),
-                      onDislikeTap: () => _handleReaction(index, false),
-                      onBookmarkTap: () => _handleBookmark(index),
-                      onNotInterested: () => _handleNotInterested(index),
-                    ),
+                  final card = XFeedCard(
+                    key: _cardKeyFor(item),
+                    item: item,
+                    highlighted: index == _selectedIdx,
+                    onTap: () => _openThreadAt(index),
+                    onLikeTap: () => _handleReaction(index, true),
+                    onDislikeTap: () => _handleReaction(index, false),
+                    onBookmarkTap: () => _handleBookmark(index),
+                    onNotInterested: () => _handleNotInterested(index),
                   );
                   if (dividerIdx != null && index == dividerIdx) {
                     return Column(

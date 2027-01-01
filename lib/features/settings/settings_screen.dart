@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/core.dart';
 import '../../core/network/account_parity_api.dart';
 import '../../shared/state/app_state.dart';
+import '../../shared/state/notifications_keepalive_providers.dart';
 import '../../shared/widgets/x_account_switcher_sheet.dart';
 import '../../shared/widgets/x_avatar.dart';
 import '../../shared/widgets/x_display_dialog.dart';
@@ -531,6 +532,78 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                         ? '已开启直连帖子数据自动上报'
                                         : '已关闭直连帖子数据自动上报',
                                   );
+                            },
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          Consumer(
+                            builder: (context, innerRef, _) {
+                              final popupOn = innerRef.watch(
+                                notificationsPopupEnabledProvider,
+                              );
+                              return SwitchListTile.adaptive(
+                                key: const Key('x_notif_popup_switch'),
+                                secondary: Icon(
+                                  popupOn
+                                      ? Icons.notifications_active_outlined
+                                      : Icons.notifications_off_outlined,
+                                  color: popupOn
+                                      ? const Color(0xFF1D9BF0)
+                                      : palette.inkSecondary,
+                                ),
+                                title: const Text('新消息弹窗与桌面小点'),
+                                subtitle: Text(
+                                  popupOn
+                                      ? '已开启 · 前台顶部横幅弹窗，后台发送系统通知并点亮桌面角标小点'
+                                      : '已关闭 · 仅在应用内导航栏显示未读蓝点，不弹出提醒',
+                                ),
+                                value: popupOn,
+                                onChanged: (value) async {
+                                  final granted = await innerRef
+                                      .read(
+                                        notificationsPopupEnabledProvider
+                                            .notifier,
+                                      )
+                                      .setEnabled(value);
+                                  if (!context.mounted) return;
+                                  innerRef.read(xToastProvider.notifier).show(
+                                        !value
+                                            ? '已关闭新消息弹窗提醒'
+                                            : (granted
+                                                ? '已开启新消息弹窗与系统通知'
+                                                : '已开启应用内弹窗，请在系统设置授予通知权限以启用系统弹窗与桌面小点'),
+                                        kind: (!value || granted)
+                                            ? XToastKind.success
+                                            : XToastKind.warning,
+                                      );
+                                },
+                              );
+                            },
+                          ),
+                          Divider(color: palette.divider, height: 1),
+                          ListTile(
+                            key: const Key('x_notif_test_btn'),
+                            leading: const Icon(
+                              Icons.campaign_outlined,
+                              color: Color(0xFF1D9BF0),
+                            ),
+                            title: const Text('发送测试消息弹窗'),
+                            subtitle: const Text(
+                              '立即验证应用内顶部弹窗、系统通知权限与桌面消息小点',
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            onTap: () async {
+                              final ok = await ref
+                                  .read(
+                                    unreadNotificationCountProvider.notifier,
+                                  )
+                                  .sendTestNotification();
+                              if (!context.mounted) return;
+                              if (!ok) {
+                                ref.read(xToastProvider.notifier).show(
+                                      '已展示应用内弹窗；若未见系统弹窗，请允许「清水河畔」通知权限',
+                                      kind: XToastKind.warning,
+                                    );
+                              }
                             },
                           ),
                         ],

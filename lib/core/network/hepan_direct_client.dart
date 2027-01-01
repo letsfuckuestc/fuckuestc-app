@@ -956,6 +956,50 @@ class HepanDirectClient {
           var anySubHasUnfetched = false;
 
           final maxSubPages = safePage.clamp(1, 10);
+          // Merge `summary.new_notifications` on page 1 so unread `rate`,
+          // `post_other`, `thread_collect`, and system sub-kinds are immediately
+          // visible and clearable in direct mode too.
+          if (safePage == 1) {
+            try {
+              final sumResp = await _sendDirect(
+                () => _dio.get<dynamic>(
+                  '/_/messages/summary',
+                  options: Options(
+                    headers: <String, String>{
+                      'Accept': 'application/json, text/plain, */*',
+                      'Authorization': session.authorization,
+                      'Cookie': session.cookie,
+                      'Referer': '${config.normalizedHepanOrigin}/messages/posts',
+                      'X-UESTC-BBS': '1',
+                    },
+                    responseType: ResponseType.plain,
+                  ),
+                ),
+              );
+              final sumPayload = await _parseAndCheckAuth(sumResp);
+              final sumData =
+                  jsonMap(sumPayload['data']) ?? const <String, dynamic>{};
+              if (sumData['new_messages'] != null) {
+                latestNewMessages = jsonMap(sumData['new_messages']);
+              }
+              for (final m in jsonList(sumData['new_notifications'])
+                  .map(jsonMap)
+                  .whereType<Map<String, dynamic>>()) {
+                final item = HepanNotificationItem.fromUpstreamJson(
+                  m,
+                  sourceOrigin: config.normalizedHepanOrigin,
+                );
+                final dedupKey = item.id > 0
+                    ? '${item.kind}:${item.id}'
+                    : '${item.kind}:${item.threadId}:${item.postId}:${item.dateline}';
+                if (seenKeys.add(dedupKey)) {
+                  merged.add(item);
+                }
+              }
+            } catch (_) {
+              // Best-effort summary merge; proceed with core kinds below.
+            }
+          }
           for (final sub in const <String>['reply', 'comment', 'at']) {
             var subFetchedCount = 0;
             var subTotal = 0;

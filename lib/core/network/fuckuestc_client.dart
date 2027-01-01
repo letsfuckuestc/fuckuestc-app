@@ -1335,18 +1335,25 @@ class FuckUestcClient {
     );
   }
 
-  /// `POST /api/bbs/notifications/read` — mark one or more notifications read via cloud relay.
+  /// `POST /api/bbs/notifications/read` — mark one or more notifications (or all
+  /// unread in a tab via [markAll]) read via cloud relay.
   Future<int> markNotificationsRead(
-    List<({int id, String kind})> items,
-  ) async {
-    if (items.isEmpty) return 0;
+    List<({int id, String kind})> items, {
+    bool markAll = false,
+    String kind = '',
+  }) async {
+    if (items.isEmpty && !markAll) return 0;
+    final cleanKind = kind.trim().toLowerCase();
     final data = await postJsonMap(
       '/api/bbs/notifications/read',
       body: <String, dynamic>{
-        'items': items
-            .take(20)
-            .map((e) => <String, dynamic>{'id': e.id, 'kind': e.kind})
-            .toList(growable: false),
+        if (markAll) 'mark_all': true,
+        if (markAll && cleanKind.isNotEmpty) 'kind': cleanKind,
+        if (items.isNotEmpty)
+          'items': items
+              .take(50)
+              .map((e) => <String, dynamic>{'id': e.id, 'kind': e.kind})
+              .toList(growable: false),
       },
     );
     return jsonIntOr(data['marked'], 0);

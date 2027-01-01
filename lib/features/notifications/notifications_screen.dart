@@ -279,19 +279,41 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     return 0;
   }
 
+  void _clearCacheForActiveUser() {
+    final auth = ref.read(authSessionProvider);
+    final uid = auth.boundBbsUid ?? auth.hepanSession?.bbsUid ?? 0;
+    final prefix = '$uid:';
+    _memoryCache.removeWhere((k, _) => k.startsWith(prefix));
+  }
+
   Future<void> _markAllVisibleRead() async {
     final cur = _data;
-    if (cur == null || _markingAll) return;
+    if (cur == null || _markingAll || _activeKind == 'chat') return;
     final unread = cur.items
         .where((it) => it.unread && it.id > 0)
         .map((it) => (id: it.id, kind: it.kind))
         .toList(growable: false);
-    if (unread.isEmpty) return;
+    final tabUnread = _tabBadgeCount(_activeKind);
+    if (unread.isEmpty && tabUnread <= 0) return;
     final opGen = _loadGen;
     setState(() => _markingAll = true);
     var marked = 0;
+    var usedCloudMarkAll = false;
     try {
-      marked = await _markItemsRead(unread, preferDirect: cur.viaDirect);
+      final auth = ref.read(authSessionProvider);
+      final hasCloud = auth.isAuthenticated && auth.hasServerHepanFallback;
+      if (!cur.viaDirect && hasCloud) {
+        usedCloudMarkAll = true;
+        marked = await ref.read(fuckUestcClientProvider).markNotificationsRead(
+              unread,
+              markAll: true,
+              kind: cur.kind,
+            );
+      } else if (unread.isNotEmpty) {
+        marked = await _markItemsRead(unread, preferDirect: cur.viaDirect);
+      }
+    } catch (_) {
+      usedCloudMarkAll = false;
     } finally {
       // P1-10: Always clear `_markingAll` even when tab switching or refresh
       // bumped `_loadGen` while batch mark-read was running.
@@ -300,7 +322,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       }
     }
     if (!mounted || opGen != _loadGen) return;
-    if (marked >= unread.length) {
+    if (usedCloudMarkAll || marked >= unread.length && marked > 0) {
+      _clearCacheForActiveUser();
       ref.read(xToastProvider.notifier).show(
             '已标为已读',
             kind: XToastKind.success,
@@ -308,6 +331,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       unawaited(_load());
       unawaited(ref.read(unreadNotificationCountProvider.notifier).refresh());
     } else if (marked > 0) {
+      _clearCacheForActiveUser();
       ref.read(xToastProvider.notifier).show(
             '已标记 $marked/${unread.length} 条为已读，其余请稍后重试',
             kind: XToastKind.warning,
@@ -348,6 +372,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         fromDb: cur.fromDb,
       );
       final auth = ref.read(authSessionProvider);
+      _clearCacheForActiveUser();
       _storeInCache(_cacheKeyFor(auth, cur.kind, cur.page), updatedPage);
       setState(() {
         _data = updatedPage;
@@ -398,7 +423,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   int _tabBadgeCount(String kind) {
     final c = _data?.counts;
     if (c == null) return 0;
-    if (kind == 'all') return c.posts;
+    if (kind == 'all') return c.posts + c.system;
     if (kind == 'chat') return c.chat;
     if (kind == 'system') return c.system;
     return c.byKind[kind] ?? 0;
@@ -536,7 +561,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                     ),
                   ],
                   const Spacer(),
-                  if (unreadVisible > 0)
+                  if (unreadVisible > 0 ||
+                      (_activeKind != 'chat' &&
+                          _tabBadgeCount(_activeKind) > 0))
                     TextButton(
                       onPressed: _markingAll ? null : _markAllVisibleRead,
                       style: TextButton.styleFrom(

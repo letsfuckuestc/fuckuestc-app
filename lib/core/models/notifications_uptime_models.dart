@@ -29,6 +29,7 @@ String hepanNotificationKindLabel(String kind) {
     'at' => '提到我',
     'rate' => '评分',
     'post_other' => '其他互动',
+    'thread_collect' => '淘专辑',
     'friend' => '好友',
     'space' => '空间',
     'task' => '任务',
@@ -104,18 +105,29 @@ class HepanNotificationCounts {
   HepanNotificationCounts decrementKind(String kind) {
     final k = kind.trim().toLowerCase();
     final nextByKind = Map<String, int>.from(byKind);
-    final curKind = nextByKind[k] ?? 0;
-    if (curKind > 0) {
-      nextByKind[k] = curKind - 1;
-    }
     var nextPosts = posts;
     var nextSystem = system;
     var nextChat = chat;
     if (k == 'chat') {
+      if ((nextByKind['chat'] ?? 0) > 0) nextByKind['chat'] = nextByKind['chat']! - 1;
       if (nextChat > 0) nextChat -= 1;
     } else if (kHepanNotificationSystemKinds.contains(k)) {
+      if ((nextByKind[k] ?? 0) > 0) nextByKind[k] = nextByKind[k]! - 1;
       if (nextSystem > 0) nextSystem -= 1;
+    } else if (k == 'thread_collect') {
+      if ((nextByKind['post_other'] ?? 0) > 0) {
+        nextByKind['post_other'] = nextByKind['post_other']! - 1;
+        if (nextPosts > 0) nextPosts -= 1;
+      } else if ((nextByKind['system'] ?? 0) > 0) {
+        nextByKind['system'] = nextByKind['system']! - 1;
+        if (nextSystem > 0) nextSystem -= 1;
+      } else if (nextPosts > 0) {
+        nextPosts -= 1;
+      } else if (nextSystem > 0) {
+        nextSystem -= 1;
+      }
     } else {
+      if ((nextByKind[k] ?? 0) > 0) nextByKind[k] = nextByKind[k]! - 1;
       if (nextPosts > 0) nextPosts -= 1;
     }
     final nextTotal = total > 0 ? total - 1 : 0;
@@ -154,7 +166,11 @@ class HepanNotificationCounts {
     final byKind = <String, int>{};
     var postsTotal = 0;
     for (final k in kHepanNotificationPostKinds) {
-      final v = jsonIntOr(rawPosts[k], 0).clamp(0, 99999);
+      var v = jsonIntOr(rawPosts[k], 0).clamp(0, 99999);
+      if (k == 'post_other') {
+        final otherV = jsonIntOr(rawPosts['other'], 0).clamp(0, 99999);
+        if (otherV > v) v = otherV;
+      }
       byKind[k] = v;
       postsTotal += v;
     }

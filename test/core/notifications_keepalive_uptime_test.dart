@@ -1299,5 +1299,93 @@ void main() {
       expect(fakeOs.clearCalls, greaterThanOrEqualTo(1));
       expect(tester.takeException(), isNull);
     });
+
+    test(
+        'counts parse upstream posts.other, decrement thread_collect, and direct kind=all includes rate from summary',
+        () async {
+      final counts = HepanNotificationCounts.fromUpstreamNewMessages(
+        <String, dynamic>{
+          'chat': 0,
+          'posts': <String, dynamic>{
+            'reply': 0,
+            'comment': 0,
+            'at': 0,
+            'rate': 1,
+            'other': 1,
+          },
+          'system': <String, dynamic>{'friend': 1},
+        },
+      );
+      expect(counts.total, 3);
+      expect(counts.posts, 2);
+      expect(counts.system, 1);
+      expect(counts.byKind['rate'], 1);
+      expect(counts.byKind['post_other'], 1);
+      expect(counts.byKind['friend'], 1);
+
+      final afterCollect = counts.decrementKind('thread_collect');
+      expect(afterCollect.total, 2);
+      expect(afterCollect.posts, 1);
+      expect(afterCollect.byKind['post_other'], 0);
+
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      await vault.writeHepanSession(_sampleHepanSession());
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'https://bbs.uestc.edu.cn',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      )..httpClientAdapter = _MockAdapter((options) async {
+          if (options.path == '/_/messages/summary') {
+            return _jsonBody(<String, dynamic>{
+              'code': 0,
+              'data': <String, dynamic>{
+                'new_messages': <String, dynamic>{
+                  'chat': 0,
+                  'posts': <String, dynamic>{'reply': 0, 'rate': 1},
+                  'system': <String, dynamic>{},
+                },
+                'new_notifications': <dynamic>[
+                  <String, dynamic>{
+                    'id': 5795579,
+                    'kind': 'rate',
+                    'unread': true,
+                    'author': 'Ah!',
+                    'author_id': 2001,
+                    'dateline': 1798807774,
+                    'thread_id': 2484012,
+                    'post_id': 41912102,
+                    'subject': '大红16号楼',
+                    'summary': '评分 水滴 +20',
+                  },
+                ],
+                'new_chats': <dynamic>[],
+              },
+            });
+          }
+          if (options.path == '/_/messages/notifications') {
+            return _jsonBody(<String, dynamic>{
+              'code': 0,
+              'data': <String, dynamic>{
+                'total': 0,
+                'page_size': 20,
+                'rows': <dynamic>[],
+              },
+            });
+          }
+          return _jsonBody(<String, dynamic>{'code': 404}, statusCode: 404);
+        });
+      final direct = HepanDirectClient(
+        config: const AppConfig(),
+        vault: vault,
+        dio: dio,
+      );
+      final page = await direct.fetchNotifications();
+      expect(page.unreadTotal, 1);
+      expect(page.items, hasLength(1));
+      expect(page.items.single.id, 5795579);
+      expect(page.items.single.kind, 'rate');
+      expect(page.items.single.unread, isTrue);
+    });
   });
 }

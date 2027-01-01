@@ -377,6 +377,15 @@ class _XShareSheetBodyState extends ConsumerState<_XShareSheetBody> {
     }
   }
 
+  void _stepLayout(int delta) {
+    const values = XShareLayout.values;
+    final idx = values.indexOf(_layout);
+    final nextIdx = (idx + delta) % values.length;
+    setState(() {
+      _layout = values[nextIdx < 0 ? nextIdx + values.length : nextIdx];
+    });
+  }
+
   String _buildFileName() {
     final ts = DateTime.now().millisecondsSinceEpoch;
     final suffix = widget.payload.isMultiFloor
@@ -707,88 +716,111 @@ class _XShareSheetBodyState extends ConsumerState<_XShareSheetBody> {
             ),
             const SizedBox(height: 10),
 
-            // Live High-DPI Rich-Media Preview
+            // Live High-DPI Rich-Media Preview with floating left/right style arrows
             Flexible(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: <Widget>[
-                    Theme(
-                      data: cardThemeData,
-                      child: LayoutBuilder(
-                        builder: (context, constraints) {
-                          final logicalW = _widthMode.logicalWidth;
-                          final preview = SizedBox(
-                            width: logicalW,
-                            child: RepaintBoundary(
-                              key: _cardBoundaryKey,
-                              child: ColoredBox(
-                                color: _outerBackdropColor(
-                                  cardPalette,
-                                  _layout,
-                                ),
-                                child: _XShareCardCanvas(
-                                  payload: payload,
-                                  layout: _layout,
-                                  widthMode: _widthMode,
-                                  config: config,
-                                  hideMirror: _hideMirror,
-                                  showQr: _showQr,
-                                ),
-                              ),
-                            ),
-                          );
-                          return Center(
-                            child: ConstrainedBox(
-                              constraints: BoxConstraints(
-                                maxWidth: constraints.maxWidth,
-                              ),
-                              child: FittedBox(
-                                fit: BoxFit.scaleDown,
-                                alignment: Alignment.topCenter,
-                                child: preview,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
-                    ),
-                    if (_savedPath != null) ...<Widget>[
-                      const SizedBox(height: 10),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 8,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              palette.statusConnected.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: SelectionArea(
-                                child: Text(
-                                  '${_savedToGallery ? '已存相册' : '已保存 PNG'}：$_savedPath',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: palette.statusConnected,
+              child: Stack(
+                alignment: Alignment.center,
+                children: <Widget>[
+                  SingleChildScrollView(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        Theme(
+                          data: cardThemeData,
+                          child: LayoutBuilder(
+                            builder: (context, constraints) {
+                              final logicalW = _widthMode.logicalWidth;
+                              final preview = SizedBox(
+                                width: logicalW,
+                                child: RepaintBoundary(
+                                  key: _cardBoundaryKey,
+                                  child: ColoredBox(
+                                    color: _outerBackdropColor(
+                                      cardPalette,
+                                      _layout,
+                                    ),
+                                    child: _XShareCardCanvas(
+                                      payload: payload,
+                                      layout: _layout,
+                                      widthMode: _widthMode,
+                                      config: config,
+                                      hideMirror: _hideMirror,
+                                      showQr: _showQr,
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                            TextButton(
-                              onPressed: () =>
-                                  shareService.revealSavedFile(_savedPath!),
-                              child: const Text('定位文件'),
-                            ),
-                          ],
+                              );
+                              return Center(
+                                child: ConstrainedBox(
+                                  constraints: BoxConstraints(
+                                    maxWidth: constraints.maxWidth,
+                                  ),
+                                  child: FittedBox(
+                                    fit: BoxFit.scaleDown,
+                                    alignment: Alignment.topCenter,
+                                    child: preview,
+                                  ),
+                                ),
+                              );
+                            },
+                          ),
                         ),
-                      ),
-                    ],
-                  ],
-                ),
+                        if (_savedPath != null) ...<Widget>[
+                          const SizedBox(height: 10),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 8,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.statusConnected
+                                  .withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: SelectionArea(
+                                    child: Text(
+                                      '${_savedToGallery ? '已存相册' : '已保存 PNG'}：$_savedPath',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: palette.statusConnected,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: () =>
+                                      shareService.revealSavedFile(_savedPath!),
+                                  child: const Text('定位文件'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  Positioned(
+                    left: 6,
+                    child: _PreviewStyleArrowButton(
+                      key: const Key('x_share_style_prev_btn'),
+                      icon: Icons.chevron_left_rounded,
+                      tooltip: '上一种样式',
+                      onTap: () => _stepLayout(-1),
+                    ),
+                  ),
+                  Positioned(
+                    right: 6,
+                    child: _PreviewStyleArrowButton(
+                      key: const Key('x_share_style_next_btn'),
+                      icon: Icons.chevron_right_rounded,
+                      tooltip: '下一种样式',
+                      onTap: () => _stepLayout(1),
+                    ),
+                  ),
+                ],
               ),
             ),
 
@@ -945,6 +977,48 @@ class _XShareSheetBodyState extends ConsumerState<_XShareSheetBody> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PreviewStyleArrowButton extends StatelessWidget {
+  const _PreviewStyleArrowButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = context.xPalette;
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: palette.surface.withValues(alpha: 0.88),
+        elevation: 3,
+        shadowColor: Colors.black.withValues(alpha: 0.22),
+        shape: CircleBorder(
+          side: BorderSide(color: palette.divider),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: SizedBox(
+            width: 36,
+            height: 36,
+            child: Icon(
+              icon,
+              size: 22,
+              color: palette.inkPrimary,
+            ),
+          ),
         ),
       ),
     );

@@ -605,6 +605,24 @@ void main() {
         );
       }
 
+      // Verify floating left/right preview arrows cycle seamlessly across all 8 styles (wrapping)
+      expect(find.byKey(const Key('x_share_style_prev_btn')), findsOneWidget);
+      expect(find.byKey(const Key('x_share_style_next_btn')), findsOneWidget);
+      // Currently on last style (`webEditorial`); tapping next wraps back to `thread`
+      await tester.tap(find.byKey(const Key('x_share_style_next_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('x_share_card_thread')), findsOneWidget);
+      // Tapping prev wraps back to `webEditorial`
+      await tester.tap(find.byKey(const Key('x_share_style_prev_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('x_share_card_webEditorial')), findsOneWidget);
+      // Tapping next twice lands on `chat`
+      await tester.tap(find.byKey(const Key('x_share_style_next_btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('x_share_style_next_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('x_share_card_chat')), findsOneWidget);
+
       // Switch to poster theme and verify 100% opaque backdrop & gradient colors (WYSIWYG)
       final posterChip = find.byKey(const Key('x_share_layout_poster'));
       await tester.ensureVisible(posterChip);

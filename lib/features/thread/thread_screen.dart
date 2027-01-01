@@ -429,9 +429,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
     String? pid,
     String? date,
   }) async {
+    final navSeq = ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      await _loadThread(page: 1, scrollToTarget: true);
+      await _loadThread(page: 1, scrollToTarget: true, reuseSeq: navSeq);
       return;
     }
 
@@ -441,13 +442,14 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
     });
 
     int resolvedPage = _page;
-    int? resolvedFloor = floor;
-    String? resolvedPid = pid;
+    int? resolvedFloor;
+    String? resolvedPid;
     final readingPrefs =
         await ref.read(readingPreferencesProvider.notifier).ensureLoaded();
-    if (!mounted) return;
+    if (!mounted || _loadSeq != navSeq) return;
     final postsPerPage = readingPrefs.postsPerPage;
     var fellBackToAll = false;
+    var located = false;
 
     try {
       final loc = await ref.read(fuckUestcClientProvider).locateThreadFloor(
@@ -458,33 +460,45 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
             filter: _filter,
             pageSize: postsPerPage,
           );
+      if (!mounted || _loadSeq != navSeq) return;
       if (loc.found) {
+        located = true;
         resolvedPage = loc.page;
-        resolvedFloor = loc.floor ?? resolvedFloor;
-        resolvedPid = loc.sourcePostId ?? resolvedPid;
+        resolvedFloor = loc.floor ?? floor;
+        resolvedPid = loc.sourcePostId ?? pid;
         fellBackToAll = loc.fellBack;
       }
     } catch (_) {
       // Fall back to loading the requested/current page if locate fails.
     }
 
-    if (!mounted) return;
+    if (!mounted || _loadSeq != navSeq) return;
+    if (!located && (floor != null || (pid ?? '').isNotEmpty)) {
+      ref.read(xToastProvider.notifier).show('未找到目标楼层，已停留在当前页');
+    }
     if (fellBackToAll && !_filter.isDefault) {
       setState(() => _filter = const ThreadFilterState());
       ref.read(xToastProvider.notifier).show(
             '目标楼层不在当前筛选内，已切回全部楼层',
           );
     }
-    _activeHighlightFloor = resolvedFloor;
-    _activeHighlightPid = resolvedPid;
-    await _loadThread(page: resolvedPage, scrollToTarget: true);
+    _activeHighlightFloor = located ? resolvedFloor : null;
+    _activeHighlightPid = located ? resolvedPid : null;
+    await _loadThread(
+      page: resolvedPage,
+      scrollToTarget: located,
+      reuseSeq: navSeq,
+    );
   }
 
   Future<void> _loadThread({
     required int page,
     bool scrollToTarget = false,
+    bool scrollToTop = false,
+    bool refreshLive = false,
+    int? reuseSeq,
   }) async {
-    final reqSeq = ++_loadSeq;
+    final reqSeq = reuseSeq ?? ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       if (!mounted || _loadSeq != reqSeq) return;
@@ -536,6 +550,8 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
             pageSize: postsPerPage,
           );
       if (!mounted || _loadSeq != reqSeq) return;
+      final livePids = detail.posts.map((p) => p.sourcePostId).toSet();
+      _floorKeys.removeWhere((k, _) => !livePids.contains(k));
       setState(() {
         _detail = detail;
         _page = detail.page;
@@ -554,14 +570,15 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
       if (_filter.isDefault &&
           !ref.read(authSessionProvider).isDemoMode &&
           detail.posts.isNotEmpty) {
-        // P0-2 viewport-aware watermark: start at target/top floor and measure
-        // real visible floors right after layout instead of guessing page end.
-        final initialFloor =
-            (_activeHighlightFloor != null && _activeHighlightFloor! > 0)
-                ? _activeHighlightFloor!
-                : detail.posts.first.sequenceNo;
-        if (initialFloor > _highestViewedFloor) {
-          _highestViewedFloor = initialFloor;
+        // P2-04: Only commit highlight floor when that floor actually exists in
+        // the fetched page; never write non-existent floors to read progress.
+        final matchedTarget = _activeHighlightFloor != null &&
+                _activeHighlightFloor! > 0 &&
+                detail.posts.any((p) => p.sequenceNo == _activeHighlightFloor)
+            ? _activeHighlightFloor!
+            : detail.posts.first.sequenceNo;
+        if (matchedTarget > _highestViewedFloor) {
+          _highestViewedFloor = matchedTarget;
           _highestViewedPage = detail.page;
         }
         unawaited(
@@ -580,11 +597,17 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _scrollToHighlightedFloor();
         });
+      } else if (scrollToTop) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _scrollController.hasClients) {
+            _scrollController.jumpTo(0);
+          }
+        });
       }
 
       if (_filter.isDefault &&
           ref.read(authSessionProvider).hepanSession != null) {
-        unawaited(_overlayLiveHepanPage(forceRefresh: false));
+        unawaited(_overlayLiveHepanPage(forceRefresh: refreshLive));
       }
     } on FuckUestcApiException catch (err) {
       if (!mounted || _loadSeq != reqSeq) return;
@@ -1099,8 +1122,14 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
         });
       }
     } catch (_) {
-      if (mounted) {
-        setState(() => _detail = detail);
+      if (mounted && _detail != null) {
+        // P2-05: Roll back only the bookmarked flag on the latest detail
+        // instead of overwriting newer pages/reactions with a stale snapshot.
+        setState(() {
+          _detail = _detail!.copyWith(
+            thread: _detail!.thread.copyWith(bookmarked: !nextVal),
+          );
+        });
         ref.read(xToastProvider.notifier).show(
               '收藏操作失败',
               kind: XToastKind.error,
@@ -1147,10 +1176,20 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
     if (detail == null) return;
 
     final session = ref.read(authSessionProvider);
+    if (session.isDemoMode) {
+      ref.read(xToastProvider.notifier).show(
+            '离线演示模式不支持真实发帖回复，请登录后操作',
+            kind: XToastKind.warning,
+          );
+      return;
+    }
     final hasDirect =
         session.hepanSession != null && session.hepanSession!.isValid;
     final hasServerFallback = session.hasServerHepanFallback;
-    if (!hasDirect && !hasServerFallback) {
+    final allowCloudFallback = hasServerFallback &&
+        !allowDirectOnlyOnMismatch &&
+        session.accountMatch?.isMismatch != true;
+    if (!hasDirect && !allowCloudFallback) {
       ref.read(xToastProvider.notifier).show(
             '请先连接清水河畔账号再发布回复',
             kind: XToastKind.warning,
@@ -1216,7 +1255,9 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
           createdPid = result.postId;
           createdPos = result.position;
         } on HepanSessionExpiredException {
-          if (hasServerFallback) {
+          // P0-01: Never fall back to a different cloud-bound account when the
+          // user explicitly selected direct-only or local/cloud accounts differ.
+          if (allowCloudFallback) {
             usedDirect = false;
             final resp =
                 await ref.read(fuckUestcClientProvider).postReplyViaServer(
@@ -1248,7 +1289,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
       if (!mounted) return;
 
       final currentDetail = _detail;
+      final isOnLastPage =
+          currentDetail != null && currentDetail.page >= currentDetail.totalPages;
       final canAppendInline = currentDetail != null &&
+          isOnLastPage &&
           _loadSeq == reqSeq &&
           _filter == reqFilter &&
           _page == reqPage &&
@@ -1312,6 +1356,13 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
             ),
             totalPosts: currentDetail.totalPosts + 1,
             posts: <PostItem>[...currentDetail.posts, livePost],
+          );
+        } else if (currentDetail != null) {
+          _detail = currentDetail.copyWith(
+            thread: currentDetail.thread.copyWith(
+              replyCount: currentDetail.thread.replyCount + 1,
+            ),
+            totalPosts: currentDetail.totalPosts + 1,
           );
         }
       });
@@ -1464,7 +1515,8 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
 
   Future<void> _runRemoteThreadSearch({bool append = false}) async {
     final q = _searchController.text.trim();
-    if (q.isEmpty || _searchingRemote) return;
+    if (q.isEmpty) return;
+    if (append && _searchingRemote) return;
     final reqSeq = ++_searchSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
@@ -1594,8 +1646,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
     final session = ref.watch(authSessionProvider);
     final detail = _detail;
 
+    // Only floor #1 is the opening post; never treat an OP's later reply
+    // (e.g. #25 on page 2 where `p.isOp == true`) as the #1 opening post!
     final PostItem? opPost = detail?.posts
-        .where((p) => p.isOp || p.sequenceNo == 1)
+        .where((p) => p.sequenceNo == 1)
         .firstOrNull;
     final List<PostItem> replyPosts = detail == null
         ? const <PostItem>[]
@@ -1808,9 +1862,12 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
               hasMoreRemote: _remoteSearchHasMore,
               onLoadMoreRemote: () => _runRemoteThreadSearch(append: true),
               onQueryChanged: (q) {
+                _searchSeq++;
                 setState(() {
                   _searchQuery = q;
                   _activeLocalMatchIndex = 0;
+                  _searchingRemote = false;
+                  _remoteSearchHits = const <SearchHit>[];
                   _remoteSearchHasMore = false;
                 });
               },
@@ -1853,11 +1910,10 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                         ? const SizedBox.shrink()
                         : RefreshIndicator(
                             onRefresh: () async {
-                              await _loadThread(page: _page);
-                              if (ref.read(authSessionProvider).hepanSession !=
-                                  null) {
-                                await _overlayLiveHepanPage(forceRefresh: true);
-                              }
+                              await _loadThread(
+                                page: _page,
+                                refreshLive: true,
+                              );
                             },
                             child: NotificationListener<UserScrollNotification>(
                               onNotification: (notification) {
@@ -1873,7 +1929,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                                 keyboardDismissBehavior:
                                     ScrollViewKeyboardDismissBehavior.onDrag,
                                 slivers: <Widget>[
-                                // OP Post Section
+                                // OP Post Section (page 1) OR Compact Subject Header (page 2+ / filtered)
                                 if (opPost != null)
                                   SliverToBoxAdapter(
                                     child: KeyedSubtree(
@@ -1941,6 +1997,99 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                                         ),
                                         onQuoteJump: _jumpToTarget,
                                         onMentionNameTap: _handleMentionNameTap,
+                                      ),
+                                    ),
+                                  )
+                                else
+                                  SliverToBoxAdapter(
+                                    child: Container(
+                                      key: const Key('x_thread_compact_header'),
+                                      padding: const EdgeInsets.fromLTRB(
+                                        15,
+                                        14,
+                                        15,
+                                        12,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        border: Border(
+                                          bottom: BorderSide(
+                                            color: palette.divider,
+                                          ),
+                                        ),
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            detail.thread.subject,
+                                            style: TextStyle(
+                                              fontSize: 17.5,
+                                              fontWeight: FontWeight.w800,
+                                              height: 1.35,
+                                              color: palette.inkPrimary,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Row(
+                                            children: <Widget>[
+                                              Expanded(
+                                                child: Text(
+                                                  '${detail.thread.author.isEmpty ? '匿名' : detail.thread.author}'
+                                                  ' · 第 $_page / ${detail.totalPages} 页'
+                                                  ' · #${detail.thread.threadId}',
+                                                  style: TextStyle(
+                                                    fontSize: 12.5,
+                                                    color: palette.inkSecondary,
+                                                    fontFeatures:
+                                                        XTheme.tabularFigures,
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              if (_page > 1 ||
+                                                  !_filter.isDefault)
+                                                TextButton.icon(
+                                                  key: const Key(
+                                                    'x_thread_back_to_op_btn',
+                                                  ),
+                                                  onPressed: () {
+                                                    if (!_filter.isDefault) {
+                                                      setState(
+                                                        () => _filter =
+                                                            const ThreadFilterState(),
+                                                      );
+                                                    }
+                                                    unawaited(
+                                                      _loadThread(
+                                                        page: 1,
+                                                        scrollToTop: true,
+                                                      ),
+                                                    );
+                                                  },
+                                                  icon: const Icon(
+                                                    Icons
+                                                        .vertical_align_top_rounded,
+                                                    size: 15,
+                                                  ),
+                                                  label: const Text('查看主楼'),
+                                                  style: TextButton.styleFrom(
+                                                    padding: const EdgeInsets
+                                                        .symmetric(
+                                                      horizontal: 8,
+                                                      vertical: 4,
+                                                    ),
+                                                    minimumSize: Size.zero,
+                                                    tapTargetSize:
+                                                        MaterialTapTargetSize
+                                                            .shrinkWrap,
+                                                  ),
+                                                ),
+                                            ],
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -2100,6 +2249,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                                             onPressed: _page > 1
                                                 ? () => _loadThread(
                                                       page: _page - 1,
+                                                      scrollToTop: true,
                                                     )
                                                 : null,
                                             child: const Text('上一页'),
@@ -2144,6 +2294,7 @@ class _ThreadScreenState extends ConsumerState<ThreadScreen>
                                             onPressed: _page < detail.totalPages
                                                 ? () => _loadThread(
                                                       page: _page + 1,
+                                                      scrollToTop: true,
                                                     )
                                                 : null,
                                             child: const Text('下一页'),
@@ -2599,14 +2750,21 @@ class _OpPostBlock extends ConsumerWidget {
       activeFilter: activeFilter,
     );
 
-    return AnimatedContainer(
+    final opCard = AnimatedContainer(
       duration: xMotionDuration(context, const Duration(milliseconds: 350)),
       padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
       decoration: BoxDecoration(
         color: highlighted
             ? palette.accentSoft.withValues(alpha: 0.38)
-            : palette.surface,
-        border: Border(bottom: BorderSide(color: palette.divider)),
+            : (selectedForCollage
+                ? palette.accentSoft.withValues(alpha: 0.16)
+                : palette.surface),
+        border: Border(
+          left: selectedForCollage
+              ? BorderSide(color: palette.accent, width: 3)
+              : BorderSide.none,
+          bottom: BorderSide(color: palette.divider),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -2616,6 +2774,7 @@ class _OpPostBlock extends ConsumerWidget {
             children: <Widget>[
               if (multiSelectMode) ...<Widget>[
                 Checkbox(
+                  key: Key('x_collage_check_${post.sourcePostId}'),
                   value: selectedForCollage,
                   onChanged: (_) => onToggleSelect(),
                   visualDensity: VisualDensity.compact,
@@ -2863,6 +3022,16 @@ class _OpPostBlock extends ConsumerWidget {
         ],
       ),
     );
+    if (!multiSelectMode) return opCard;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: Key('x_collage_card_${post.sourcePostId}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onToggleSelect,
+        child: IgnorePointer(child: opCard),
+      ),
+    );
   }
 }
 
@@ -3063,7 +3232,7 @@ class _ReplyPostTile extends ConsumerWidget {
       activeFilter: activeFilter,
     );
 
-    return AnimatedContainer(
+    final replyCard = AnimatedContainer(
       duration: xMotionDuration(context, const Duration(milliseconds: 350)),
       decoration: BoxDecoration(
         color: highlighted
@@ -3071,70 +3240,82 @@ class _ReplyPostTile extends ConsumerWidget {
             : (selectedForCollage
                 ? palette.accentSoft.withValues(alpha: 0.16)
                 : null),
-        border: Border(bottom: BorderSide(color: palette.divider)),
+        border: Border(
+          left: selectedForCollage
+              ? BorderSide(color: palette.accent, width: 3)
+              : BorderSide.none,
+          bottom: BorderSide(color: palette.divider),
+        ),
       ),
       padding: const EdgeInsets.fromLTRB(15, 13, 15, 6),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            if (multiSelectMode)
-              Padding(
-                padding: const EdgeInsets.only(right: 4),
-                child: Align(
-                  alignment: Alignment.topCenter,
-                  child: Checkbox(
-                    key: Key('x_collage_check_${post.sourcePostId}'),
-                    value: selectedForCollage,
-                    onChanged: (_) => onToggleSelect(),
-                    visualDensity: VisualDensity.compact,
-                  ),
-                ),
-              ),
-
-            // Left avatar column + 2px vertical X conversation connector line
-            SizedBox(
-              width: 40,
-              child: Column(
-                children: <Widget>[
-                  if (hasTopConnector)
-                    Container(
-                      key: Key('x_thread_connector_top_${post.sourcePostId}'),
-                      width: 2,
-                      height: 8,
-                      color: palette.threadLine,
-                    ),
-                  XAvatar(
-                    name: post.author.isEmpty ? '匿名' : post.author,
-                    authorId: post.authorId,
-                    avatarUrl: post.avatarUrl,
-                    isAnonymous: isAnon,
-                    onTap: !isAnon && (post.authorId ?? 0) > 0
-                        ? () => context.push('/author/${post.authorId}')
-                        : null,
-                  ),
-                  if (hasBottomConnector)
-                    Expanded(
-                      child: Container(
-                        key: Key('x_thread_connector_${post.sourcePostId}'),
-                        width: 2,
-                        margin: const EdgeInsets.only(top: 4),
-                        decoration: BoxDecoration(
-                          color: palette.threadLine,
-                          borderRadius: BorderRadius.circular(1),
-                        ),
-                      ),
-                    ),
-                ],
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          if (multiSelectMode)
+            Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: Checkbox(
+                key: Key('x_collage_check_${post.sourcePostId}'),
+                value: selectedForCollage,
+                onChanged: (_) => onToggleSelect(),
+                visualDensity: VisualDensity.compact,
               ),
             ),
-            const SizedBox(width: 12),
 
-            // Right body column
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: <Widget>[
+          // P1-16: Avoid IntrinsicHeight double layout on every reply floor;
+          // position the vertical thread connector inside a single-pass Stack.
+          Expanded(
+            child: Stack(
+              children: <Widget>[
+                if (hasBottomConnector)
+                  Positioned(
+                    left: 19,
+                    top: hasTopConnector ? 52 : 44,
+                    bottom: 0,
+                    width: 2,
+                    child: Container(
+                      key: Key('x_thread_connector_${post.sourcePostId}'),
+                      decoration: BoxDecoration(
+                        color: palette.threadLine,
+                        borderRadius: BorderRadius.circular(1),
+                      ),
+                    ),
+                  ),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 40,
+                      child: Column(
+                        children: <Widget>[
+                          if (hasTopConnector)
+                            Container(
+                              key: Key(
+                                'x_thread_connector_top_${post.sourcePostId}',
+                              ),
+                              width: 2,
+                              height: 8,
+                              color: palette.threadLine,
+                            ),
+                          XAvatar(
+                            name: post.author.isEmpty ? '匿名' : post.author,
+                            authorId: post.authorId,
+                            avatarUrl: post.avatarUrl,
+                            isAnonymous: isAnon,
+                            onTap: !isAnon && (post.authorId ?? 0) > 0
+                                ? () => context.push('/author/${post.authorId}')
+                                : null,
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+
+                    // Right body column
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
                   // Author + badges + relative time + strictly flush-right #N楼 & ···
                   Row(
                     children: <Widget>[
@@ -3418,6 +3599,20 @@ class _ReplyPostTile extends ConsumerWidget {
             ),
           ],
         ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+    if (!multiSelectMode) return replyCard;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: Key('x_collage_card_${post.sourcePostId}'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onToggleSelect,
+        child: IgnorePointer(child: replyCard),
       ),
     );
   }

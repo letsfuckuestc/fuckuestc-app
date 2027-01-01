@@ -648,17 +648,30 @@ abstract final class BbCodeParser {
     caseSensitive: false,
   );
 
+  static final RegExp _mdQuoteGotoHeaderRe = RegExp(
+    r'^(.+?)\s*发表于\s*\[([^\]]+)\]\(/goto/(\d+)\)\s*$',
+  );
+  static const int _maxParseCacheEntries = 256;
+  static final Map<String, BbDocument> _parseCache = <String, BbDocument>{};
+
   static BbDocument parse(String raw) {
+    final cached = _parseCache.remove(raw);
+    if (cached != null) {
+      _parseCache[raw] = cached;
+      return cached;
+    }
     final normalized = raw
         .replaceAll('\r\n', '\n')
         .replaceAll('\r', '\n')
         .replaceAll('\x00', '')
         .replaceAll(_postbgRe, '');
     if (normalized.trim().isEmpty) {
-      return const BbDocument(
+      const empty = BbDocument(
         blocks: <BbBlockNode>[],
         referencedAttachmentIds: <int>[],
       );
+      _putParseCache(raw, empty);
+      return empty;
     }
 
     final attachmentIds = <int>[];
@@ -670,10 +683,20 @@ abstract final class BbCodeParser {
     }
 
     final blocks = _parseBlocks(normalized, recordAttachment);
-    return BbDocument(
+    final doc = BbDocument(
       blocks: blocks,
       referencedAttachmentIds: List<int>.unmodifiable(attachmentIds),
     );
+    _putParseCache(raw, doc);
+    return doc;
+  }
+
+  static void _putParseCache(String key, BbDocument doc) {
+    if (key.length > 32768) return;
+    _parseCache[key] = doc;
+    while (_parseCache.length > _maxParseCacheEntries) {
+      _parseCache.remove(_parseCache.keys.first);
+    }
   }
 
   static List<BbBlockNode> _parseBlocks(
@@ -965,13 +988,35 @@ abstract final class BbCodeParser {
           quotedLines.add(m.group(1) ?? '');
           i++;
         }
+        String? mdQuoteHeader;
+        String? mdQuoteAuthor;
+        String? mdQuotePid;
+        if (quotedLines.isNotEmpty) {
+          final hdrM = _mdQuoteGotoHeaderRe.firstMatch(quotedLines.first.trim());
+          if (hdrM != null) {
+            final rawAuthor = _unescapeHtml(hdrM.group(1)!.trim());
+            final timeStr = hdrM.group(2)!.trim();
+            mdQuoteAuthor = rawAuthor.isNotEmpty ? rawAuthor : null;
+            mdQuoteHeader =
+                rawAuthor.isNotEmpty ? '$rawAuthor 发表于 $timeStr' : timeStr;
+            mdQuotePid = hdrM.group(3);
+            quotedLines.removeAt(0);
+          }
+        }
         final childBlocks = _parseBlocks(
           quotedLines.join('\n'),
           recordAttachment,
           depth: depth + 1,
         );
-        if (childBlocks.isNotEmpty) {
-          blocks.add(BbQuoteNode(children: childBlocks));
+        if (childBlocks.isNotEmpty || mdQuoteHeader != null) {
+          blocks.add(
+            BbQuoteNode(
+              children: childBlocks,
+              header: mdQuoteHeader,
+              author: mdQuoteAuthor,
+              targetPid: mdQuotePid,
+            ),
+          );
         }
         continue;
       }
@@ -1180,10 +1225,10 @@ abstract final class BbCodeParser {
     var i = 0;
     final len = text.length;
     while (i < len) {
-      final slice = text.substring(i);
       final ch = text[i];
 
       if (ch == '[') {
+        final slice = text.substring(i);
         // 1) [attach]123[/attach]
         final attachM = _attachBbRe.firstMatch(slice);
         if (attachM != null) {
@@ -1295,6 +1340,7 @@ abstract final class BbCodeParser {
           }
         }
       } else if (ch == '!') {
+        final slice = text.substring(i);
         // 1) ![alt](i:123) attachment image
         final mdAttachM = _attachMdRe.firstMatch(slice);
         if (mdAttachM != null) {
@@ -1347,7 +1393,14 @@ abstract final class BbCodeParser {
           }
         }
       } else if ((ch == 'h' || ch == 'H') &&
-          (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1)))) {
+          (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1))) &&
+          i + 7 < len &&
+          (text.startsWith('http://', i) ||
+              text.startsWith('https://', i) ||
+              text.substring(i, i + 7).toLowerCase() == 'http://' ||
+              (i + 8 <= len &&
+                  text.substring(i, i + 8).toLowerCase() == 'https://'))) {
+        final slice = text.substring(i);
         // Bare https:// or http:// auto-linkification
         final bareM = _bareUrlRe.firstMatch(slice);
         if (bareM != null) {
@@ -1367,6 +1420,7 @@ abstract final class BbCodeParser {
         }
       } else if (ch == '@' &&
           (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1)))) {
+        final slice = text.substring(i);
         final bareMentionM = _bareMentionRe.firstMatch(slice);
         if (bareMentionM != null) {
           final uname = bareMentionM.group(1)!.trim();
@@ -1378,6 +1432,7 @@ abstract final class BbCodeParser {
           }
         }
       } else if (ch == '`') {
+        final slice = text.substring(i);
         final codeM = _mdInlineCodeRe.firstMatch(slice);
         if (codeM != null) {
           flushText();
@@ -1386,6 +1441,7 @@ abstract final class BbCodeParser {
           continue;
         }
       } else if (ch == '*') {
+        final slice = text.substring(i);
         final boldM = _mdBoldRe.firstMatch(slice);
         if (boldM != null) {
           flushText();
@@ -1419,6 +1475,7 @@ abstract final class BbCodeParser {
           continue;
         }
       } else if (ch == '~') {
+        final slice = text.substring(i);
         final strikeM = _mdStrikeRe.firstMatch(slice);
         if (strikeM != null) {
           flushText();

@@ -95,14 +95,15 @@ class XBbCodeView extends ConsumerStatefulWidget {
     required List<AttachmentItem> attachments,
     required AppConfig config,
   }) {
+    final attById = <int, AttachmentItem>{
+      for (final a in attachments) a.attachmentId: a,
+    };
     final out = <XMediaItem>[];
     void walkInlines(List<BbInlineNode> nodes) {
       for (final node in nodes) {
         switch (node) {
           case BbAttachmentNode():
-            final matched = attachments
-                .where((a) => a.attachmentId == node.attachmentId)
-                .firstOrNull;
+            final matched = attById[node.attachmentId];
             final previewUrl = matched?.previewUrl ??
                 config.attachmentPreviewUrl(node.attachmentId);
             final originalUrl = matched?.originalUrl ??
@@ -986,10 +987,16 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                   width: matched?.width,
                   height: matched?.height,
                 );
-          final imageChild = XNetworkImage(
+          final hasKnownRatio = matched != null &&
+              matched.width != null &&
+              matched.height != null &&
+              matched.width! > 0 &&
+              matched.height! > 0;
+          final rawImageChild = XNetworkImage(
             url: previewUrl,
-            height: widget.isShareCard ? 180 : 210,
+            height: widget.isShareCard ? null : 210,
             width: double.infinity,
+            fit: widget.isShareCard ? BoxFit.contain : BoxFit.cover,
             errorWidget: SizedBox(
               height: 96,
               child: Center(
@@ -1014,11 +1021,17 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
               ),
             ),
           );
+          final imageChild = (widget.isShareCard && hasKnownRatio)
+              ? AspectRatio(
+                  aspectRatio: (matched.width! / matched.height!).clamp(0.42, 3.6),
+                  child: rawImageChild,
+                )
+              : rawImageChild;
           final framed = ClipRRect(
             borderRadius: BorderRadius.circular(14),
             child: Container(
-              constraints: const BoxConstraints(
-                maxHeight: 300,
+              constraints: BoxConstraints(
+                maxHeight: widget.isShareCard ? 520 : 300,
               ),
               decoration: BoxDecoration(
                 color: palette.surfaceElevated,
@@ -1069,10 +1082,16 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
                 );
           final extImg = ClipRRect(
             borderRadius: BorderRadius.circular(14),
-            child: XNetworkImage(
-              url: node.url,
-              height: widget.isShareCard ? 180 : 210,
-              width: double.infinity,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxHeight: widget.isShareCard ? 520 : 300,
+              ),
+              child: XNetworkImage(
+                url: node.url,
+                height: widget.isShareCard ? null : 210,
+                width: double.infinity,
+                fit: widget.isShareCard ? BoxFit.contain : BoxFit.cover,
+              ),
             ),
           );
           spans.add(

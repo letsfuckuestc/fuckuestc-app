@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
@@ -279,6 +280,36 @@ void main() {
         isNull,
       );
     });
+
+    test('parses Markdown /goto/ quote header into structured BbQuoteNode', () {
+      const raw = '''
+> 某同学 发表于 [2026-01-19 21:20](/goto/41644468)
+> 这是原楼被引用的内容
+
+这是回复正文
+''';
+      final doc = BbCodeParser.parse(raw);
+      final quote = doc.blocks.whereType<BbQuoteNode>().single;
+      expect(quote.header, '某同学 发表于 2026-01-19 21:20');
+      expect(quote.author, '某同学');
+      expect(quote.targetPid, '41644468');
+      expect(quote.hasJumpTarget, isTrue);
+      final quoteBody = quote.children
+          .whereType<BbParagraphNode>()
+          .expand((p) => p.children)
+          .map((n) => n.toPlainText())
+          .join();
+      expect(quoteBody, '这是原楼被引用的内容');
+      expect(quoteBody, isNot(contains('/goto/')));
+
+      final replyBody = doc.blocks
+          .whereType<BbParagraphNode>()
+          .single
+          .children
+          .map((n) => n.toPlainText())
+          .join();
+      expect(replyBody, '这是回复正文');
+    });
   });
 
   group('Combinable ThreadFilterState, B3 locate, B4 export & BUG-5 download',
@@ -488,7 +519,7 @@ void main() {
     });
 
     testWidgets(
-        'renders multi-floor collage, switches 4 layouts, toggles mirror/QR & exports PNG',
+        'renders multi-floor collage, switches all 8 themes, toggles 宽版/窄版, opaque poster backdrop & exports PNG',
         (tester) async {
       tester.view.physicalSize = const Size(520, 960);
       tester.view.devicePixelRatio = 1.0;
@@ -544,35 +575,79 @@ void main() {
       await tester.tap(find.text('打开拼图分享'));
       await tester.pumpAndSettle();
 
+      expect(XShareLayout.values, hasLength(8));
       expect(find.text('多楼拼图分享（2 楼）'), findsOneWidget);
       expect(find.byKey(const Key('x_share_card_thread')), findsOneWidget);
       expect(find.byKey(const Key('x_share_qr_widget')), findsOneWidget);
       expect(find.text('bbs.fuckuestc.com/thread/2513226'), findsOneWidget);
 
-      // Switch to all other 3 layouts
-      await tester.tap(find.byKey(const Key('x_share_layout_chat')));
+      // Verify 宽版 / 窄版 toggle (`Key('x_share_width_toggle')`)
+      expect(find.byKey(const Key('x_share_width_toggle')), findsOneWidget);
+      expect(find.text('窄版 · 手机'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('x_share_width_toggle')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('x_share_card_chat')), findsOneWidget);
+      expect(find.text('宽版 · 桌面'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('x_share_width_toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('窄版 · 手机'), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('x_share_layout_quote')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('x_share_card_quote')), findsOneWidget);
+      // Switch through ALL 8 unified themes (4 App + 4 Web)
+      for (final style in XShareLayout.values) {
+        final chipFinder = find.byKey(Key('x_share_layout_${style.name}'));
+        await tester.ensureVisible(chipFinder);
+        await tester.pumpAndSettle();
+        await tester.tap(chipFinder);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(Key('x_share_card_${style.name}')),
+          findsOneWidget,
+          reason: 'Theme ${style.name} (${style.label}) must render',
+        );
+      }
 
-      await tester.tap(find.byKey(const Key('x_share_layout_poster')));
+      // Switch to poster theme and verify 100% opaque backdrop & gradient colors (WYSIWYG)
+      final posterChip = find.byKey(const Key('x_share_layout_poster'));
+      await tester.ensureVisible(posterChip);
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('x_share_card_poster')), findsOneWidget);
+      await tester.tap(posterChip);
+      await tester.pumpAndSettle();
+
+      final posterCardFinder = find.byKey(const Key('x_share_card_poster'));
+      expect(posterCardFinder, findsOneWidget);
+      final posterContainer = tester.widget<Container>(posterCardFinder);
+      final posterDeco = posterContainer.decoration! as BoxDecoration;
+      final gradient = posterDeco.gradient! as LinearGradient;
+      for (final stopColor in gradient.colors) {
+        expect((stopColor.a * 255).round(), 255);
+      }
+      final backdropBox = tester.widget<ColoredBox>(
+        find
+            .ancestor(
+              of: posterCardFinder,
+              matching: find.byType(ColoredBox),
+            )
+            .first,
+      );
+      expect((backdropBox.color.a * 255).round(), 255);
 
       // Toggle Hide Mirror -> footer switches to bbs.uestc.edu.cn
-      await tester.tap(find.byKey(const Key('x_share_hide_mirror_toggle')));
+      final hideMirrorFinder =
+          find.byKey(const Key('x_share_hide_mirror_toggle'));
+      await tester.ensureVisible(hideMirrorFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(hideMirrorFinder);
       await tester.pumpAndSettle();
       expect(find.text('bbs.uestc.edu.cn/thread/2513226'), findsOneWidget);
 
       // Toggle QR off
-      await tester.tap(find.byKey(const Key('x_share_qr_toggle')));
+      final qrToggleFinder = find.byKey(const Key('x_share_qr_toggle'));
+      await tester.ensureVisible(qrToggleFinder);
+      await tester.pumpAndSettle();
+      await tester.tap(qrToggleFinder);
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('x_share_qr_widget')), findsNothing);
 
-      // Save PNG invokes NativeShareService with real PNG bytes (\x89PNG)
+      // Save PNG invokes NativeShareService with real opaque PNG bytes (\x89PNG)
       await tester.runAsync(() async {
         await tester.tap(find.byKey(const Key('x_share_save_png_btn')));
         await Future<void>.delayed(const Duration(milliseconds: 250));
@@ -586,6 +661,20 @@ void main() {
         <int>[0x89, 0x50, 0x4E, 0x47],
       );
       expect(fakeShare.lastSavedFileName, contains('qingshuihepan_t2513226_m2'));
+
+      // Decode captured poster PNG and verify corner pixel alpha is 255 (opaque)
+      await tester.runAsync(() async {
+        final codec = await ui.instantiateImageCodec(fakeShare.lastSavedBytes!);
+        final frame = await codec.getNextFrame();
+        final rgba = await frame.image.toByteData();
+        frame.image.dispose();
+        codec.dispose();
+        expect(rgba, isNotNull);
+        final bytes = rgba!.buffer.asUint8List();
+        // Top-left pixel alpha byte (index 3) and bottom-right pixel alpha byte
+        expect(bytes[3], 255);
+        expect(bytes[bytes.length - 1], 255);
+      });
       expect(tester.takeException(), isNull);
     });
   });
@@ -705,7 +794,9 @@ void main() {
       await tester.tap(find.byKey(const Key('x_thread_collage_toggle_btn')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('x_thread_collage_dock')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('x_collage_check_41912155')));
+      await tester.tapAt(
+        tester.getCenter(find.byKey(const Key('x_collage_check_41912155'))),
+      );
       await tester.pumpAndSettle();
       expect(find.text('已选 1 楼'), findsOneWidget);
 
@@ -834,6 +925,160 @@ void main() {
       expect(detail.essenceMeta?['mode'], 'summary');
       expect(detail.essenceMeta?['count'], 5);
     });
+
+    testWidgets(
+        'Page 2 thread detail does NOT hijack #25 OP reply as #1楼',
+        (tester) async {
+      tester.view.physicalSize = const Size(640, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const page2Detail = ThreadDetailResponse(
+        thread: ThreadMeta(
+          threadId: 2513226,
+          opPostId: '41912102',
+          forumId: 174,
+          forumName: '就业创业',
+          subject: '第二页楼主回复楼号校验贴',
+          author: 'alice',
+          authorId: 101,
+          replyCount: 40,
+        ),
+        page: 2,
+        totalPosts: 41,
+        totalPages: 3,
+        posts: <PostItem>[
+          PostItem(
+            sourcePostId: '41912424',
+            sequenceNo: 24,
+            author: 'bob',
+            authorId: 102,
+            content: '第24楼普通回复',
+          ),
+          PostItem(
+            sourcePostId: '41912425',
+            sequenceNo: 25,
+            author: 'alice',
+            authorId: 101,
+            content: '楼主在第25楼的补充回复',
+            isOp: true,
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          const ThreadScreen(
+            threadId: 2513226,
+            initialDetail: page2Detail,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Page 2 without floor #1 MUST render compact header, NOT _OpPostBlock
+      expect(find.byKey(const Key('x_thread_compact_header')), findsOneWidget);
+      expect(
+        find.byKey(const Key('x_thread_op_unified_action_bar')),
+        findsNothing,
+      );
+      expect(find.text('#1楼'), findsNothing);
+      expect(find.text('#24楼'), findsOneWidget);
+      expect(find.text('#25楼'), findsOneWidget);
+      expect(find.text('楼主在第25楼的补充回复'), findsOneWidget);
+      expect(find.text('楼主'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'multi-select collage toggles selection when tapping OP or reply post card body',
+        (tester) async {
+      tester.view.physicalSize = const Size(640, 1000);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      const detail = ThreadDetailResponse(
+        thread: ThreadMeta(
+          threadId: 2513226,
+          opPostId: '41912102',
+          forumId: 174,
+          forumName: '就业创业',
+          subject: '整卡点击多选拼图测试',
+          author: 'alice',
+          authorId: 101,
+          replyCount: 1,
+        ),
+        totalPosts: 2,
+        posts: <PostItem>[
+          PostItem(
+            sourcePostId: '41912102',
+            sequenceNo: 1,
+            author: 'alice',
+            authorId: 101,
+            content: '点击主楼正文区域也能选中',
+            isOp: true,
+          ),
+          PostItem(
+            sourcePostId: '41912155',
+            sequenceNo: 2,
+            author: 'bob',
+            authorId: 102,
+            content: '点击二楼正文区域也能选中',
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        _wrapTestApp(
+          const ThreadScreen(
+            threadId: 2513226,
+            initialDetail: detail,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(const Key('x_thread_collage_toggle_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('x_collage_card_41912102')), findsOneWidget);
+      expect(find.byKey(const Key('x_collage_card_41912155')), findsOneWidget);
+
+      // Tap OP body text directly (not the checkbox!)
+      await tester.tapAt(tester.getCenter(find.text('点击主楼正文区域也能选中')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 楼'), findsOneWidget);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('x_collage_check_41912102')))
+            .value,
+        isTrue,
+      );
+
+      // Tap reply body text directly (not the checkbox!)
+      await tester.tapAt(tester.getCenter(find.text('点击二楼正文区域也能选中')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 2 楼'), findsOneWidget);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('x_collage_check_41912155')))
+            .value,
+        isTrue,
+      );
+
+      // Tap OP body text again to deselect
+      await tester.tapAt(tester.getCenter(find.text('点击主楼正文区域也能选中')));
+      await tester.pumpAndSettle();
+      expect(find.text('已选 1 楼'), findsOneWidget);
+      expect(
+        tester
+            .widget<Checkbox>(find.byKey(const Key('x_collage_check_41912102')))
+            .value,
+        isFalse,
+      );
+      expect(tester.takeException(), isNull);
+    });
   });
 
   group('XBbCodeView widget rendering', () {
@@ -870,6 +1115,39 @@ void main() {
       await tester.pumpAndSettle();
       expect(jumpedTid, 2513226);
       expect(jumpedPid, '5555');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'renders Markdown /goto/ quote header cleanly and triggers jump with pid',
+        (tester) async {
+      String? jumpedPid;
+      await tester.pumpWidget(
+        _wrapTestApp(
+          SingleChildScrollView(
+            padding: const EdgeInsets.all(16),
+            child: XBbCodeView.fromRaw(
+              '> 清水同学 发表于 [2026-01-19 21:20](/goto/41644468)\n'
+              '> 原楼核心观点\n\n'
+              '完全赞同',
+              onQuoteJump: ({threadId, floor, pid}) {
+                jumpedPid = pid;
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('清水同学 发表于 2026-01-19 21:20'), findsOneWidget);
+      expect(find.text('原楼核心观点'), findsOneWidget);
+      expect(find.text('完全赞同'), findsOneWidget);
+      expect(find.textContaining('/goto/41644468'), findsNothing);
+      expect(find.text('查看原楼'), findsOneWidget);
+
+      await tester.tap(find.text('查看原楼'));
+      await tester.pumpAndSettle();
+      expect(jumpedPid, '41644468');
       expect(tester.takeException(), isNull);
     });
   });

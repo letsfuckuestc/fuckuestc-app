@@ -375,6 +375,7 @@ class _XAnimatedTabViewState extends State<XAnimatedTabView>
     // Uses compositor-level FadeTransition (zero per-frame RenderOpacity rebuild)
     // and skips opacity layers completely at rest (opacity == 1.0).
     return Offstage(
+      key: ValueKey<int>(index),
       offstage: !visible,
       child: TickerMode(
         enabled: isActive,

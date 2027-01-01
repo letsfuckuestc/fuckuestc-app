@@ -167,11 +167,26 @@ class HepanDirectClient {
   final DateTime Function() _clock;
   ProxyEndpointConfig _proxyConfig;
   Dio? _ipv4KeepaliveDio;
-  final Map<int, Future<HepanDirectSession?>> _inflightRelogins =
-      <int, Future<HepanDirectSession?>>{};
+  static const int _maxLivePageCacheEntries = 60;
+
+  final Map<int, Future<({HepanDirectSession? session, bool transientFailure})>>
+      _inflightRelogins =
+      <int, Future<({HepanDirectSession? session, bool transientFailure})>>{};
 
   final Map<String, LiveThreadPageSnapshot> _livePageCache =
       <String, LiveThreadPageSnapshot>{};
+
+  void _putLivePageCache(String key, LiveThreadPageSnapshot snap) {
+    final now = _clock();
+    _livePageCache.removeWhere(
+      (_, v) => now.difference(v.fetchedAt) >= AppConfig.liveThreadRefreshTtl,
+    );
+    _livePageCache.remove(key);
+    _livePageCache[key] = snap;
+    while (_livePageCache.length > _maxLivePageCacheEntries) {
+      _livePageCache.remove(_livePageCache.keys.first);
+    }
+  }
 
   /// Updates Client 2's proxy routing independently of Client 1.
   void updateProxyConfig(ProxyEndpointConfig proxyConfig) {
@@ -218,9 +233,9 @@ class HepanDirectClient {
   }
 
   Dio _resolveKeepaliveDio() {
-    if (_usingCustomDio ||
-        kIsWeb ||
-        _proxyConfig.mode == ProxyMode.custom) {
+    // P2-04: Only bypass proxies with the IPv4-direct keepalive client when
+    // proxy mode is explicitly direct; respect system and custom proxies.
+    if (_usingCustomDio || kIsWeb || _proxyConfig.mode != ProxyMode.direct) {
       return _dio;
     }
     final existing = _ipv4KeepaliveDio;
@@ -245,11 +260,14 @@ class HepanDirectClient {
     return kaDio;
   }
 
-  Future<HepanDirectSession?> _tryAutoRelogin(HepanDirectSession expired) {
+  Future<({HepanDirectSession? session, bool transientFailure})> _tryAutoRelogin(
+    HepanDirectSession expired,
+  ) {
     final uid = expired.bbsUid;
     final existing = _inflightRelogins[uid];
     if (existing != null) return existing;
-    late final Future<HepanDirectSession?> future;
+    late final Future<({HepanDirectSession? session, bool transientFailure})>
+        future;
     future = _performAutoRelogin(expired).whenComplete(() {
       if (identical(_inflightRelogins[uid], future)) {
         _inflightRelogins.remove(uid);
@@ -259,20 +277,27 @@ class HepanDirectClient {
     return future;
   }
 
-  Future<HepanDirectSession?> _performAutoRelogin(
+  Future<({HepanDirectSession? session, bool transientFailure})>
+      _performAutoRelogin(
     HepanDirectSession expired,
   ) async {
     final authSvc = _authService;
-    if (authSvc == null) return null;
+    if (authSvc == null) {
+      return (session: null, transientFailure: false);
+    }
     final vaultState = await vault.readHepanVaultState();
     final entry = vaultState.accounts[expired.bbsUid];
-    if (entry == null) return null;
+    if (entry == null) {
+      return (session: null, transientFailure: false);
+    }
     // If another concurrent request already rotated this account's session, reuse it!
     if (entry.session.isValid &&
         entry.session.authorization != expired.authorization) {
-      return entry.session;
+      return (session: entry.session, transientFailure: false);
     }
-    if (!entry.hasSavedPassword) return null;
+    if (!entry.hasSavedPassword) {
+      return (session: null, transientFailure: false);
+    }
     final savedUser = entry.savedLoginUsername!;
     final savedPass = entry.savedPassword!;
     try {
@@ -289,40 +314,40 @@ class HepanDirectClient {
       final liveEntry = latestVault.accounts[expired.bbsUid];
       if (liveEntry == null) {
         // Account was disconnected or user signed out while relogin ran.
-        return null;
+        return (session: null, transientFailure: false);
       }
       if (liveEntry.session.isValid &&
           liveEntry.session.authorization != expired.authorization) {
         // A newer manual login already replaced this account's session.
-        return liveEntry.session;
+        return (session: liveEntry.session, transientFailure: false);
       }
       if (refreshed.bbsUid != expired.bbsUid) {
         await vault.clearHepanSavedPassword(expired.bbsUid);
-        return null;
+        return (session: null, transientFailure: false);
       }
       if (!liveEntry.hasSavedPassword) {
         // User cleared saved password while relogin was in flight.
-        return null;
+        return (session: null, transientFailure: false);
       }
       await vault.writeHepanSession(
         refreshed,
         makeActive: false,
       );
-      return refreshed;
+      return (session: refreshed, transientFailure: false);
     } on HepanAuthException catch (err) {
-      if (err.code == 'INVALID_CREDENTIALS' ||
-          err.code == 'UPSTREAM_CAPTCHA_REQUIRED' ||
-          err.code == 'UPSTREAM_SECURITY_QUESTION' ||
-          err.code == 'UPSTREAM_RATE_LIMITED' ||
-          err.code == 'UPSTREAM_AUTH_REJECTED') {
+      // P1-04: Only wipe saved password on confirmed wrong credentials.
+      // Preserve saved password and account entry on transient rate-limit,
+      // captcha, or network glitches so the user doesn't lose stored accounts.
+      if (err.code == 'INVALID_CREDENTIALS') {
         final latestVault = await vault.readHepanVaultState();
         if (latestVault.accounts.containsKey(expired.bbsUid)) {
           await vault.clearHepanSavedPassword(expired.bbsUid);
         }
+        return (session: null, transientFailure: false);
       }
-      return null;
+      return (session: null, transientFailure: true);
     } catch (_) {
-      return null;
+      return (session: null, transientFailure: true);
     }
   }
 
@@ -334,15 +359,17 @@ class HepanDirectClient {
     try {
       return await run(session);
     } on HepanSessionExpiredException {
-      final refreshed = await _tryAutoRelogin(session);
-      if (refreshed == null) {
-        await _clearSessionIfMatches(session);
+      final relogin = await _tryAutoRelogin(session);
+      if (relogin.session == null) {
+        if (!relogin.transientFailure) {
+          await _clearSessionIfMatches(session);
+        }
         rethrow;
       }
       try {
-        return await run(refreshed);
+        return await run(relogin.session!);
       } on HepanSessionExpiredException {
-        await _clearSessionIfMatches(refreshed);
+        await _clearSessionIfMatches(relogin.session!);
         rethrow;
       }
     }
@@ -782,7 +809,7 @@ class HepanDirectClient {
       rawThread: reportThread,
       rawPosts: List<Map<String, dynamic>>.unmodifiable(reportPosts),
     );
-    _livePageCache[cacheKey] = snapshot;
+    _putLivePageCache(cacheKey, snapshot);
     return snapshot;
   }
 

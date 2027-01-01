@@ -129,6 +129,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
   int _page = 1;
   bool _hasMore = false;
   int _total = 0;
+  String? _loadError;
 
   List<BookmarkTagCount> _tags = const <BookmarkTagCount>[];
   List<BookmarkItem> _items = const <BookmarkItem>[];
@@ -175,6 +176,7 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
     if (reset) {
       setState(() {
         _loading = true;
+        _loadError = null;
         _page = 1;
         _selectedKeys.clear();
       });
@@ -244,6 +246,11 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
 
     if (!session.isAuthenticated) {
       setState(() {
+        _items = const <BookmarkItem>[];
+        _tags = const <BookmarkTagCount>[];
+        _total = 0;
+        _hasMore = false;
+        _loadError = null;
         _loading = false;
         _loadingMore = false;
       });
@@ -273,12 +280,22 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
         _items = reset
             ? resp.items
             : <BookmarkItem>[..._items, ...resp.items];
+        _loadError = null;
         _loading = false;
         _loadingMore = false;
       });
+    } on FuckUestcApiException catch (err) {
+      if (mounted && _loadSeq == reqSeq) {
+        setState(() {
+          _loadError = err.message;
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     } catch (_) {
       if (mounted && _loadSeq == reqSeq) {
         setState(() {
+          _loadError = '加载收藏列表失败，请检查网络后重试。';
           _loading = false;
           _loadingMore = false;
         });
@@ -813,17 +830,40 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
           // Clipboard fallback still succeeds below.
         }
       }
+      var copiedToClipboard = false;
       if (text.length <= 500000) {
-        await Clipboard.setData(ClipboardData(text: text));
+        try {
+          await Clipboard.setData(ClipboardData(text: text));
+          copiedToClipboard = true;
+        } catch (_) {
+          copiedToClipboard = false;
+        }
       }
       if (!mounted) return;
       final label = format == 'json' ? 'JSON' : 'Markdown';
-      ref.read(xToastProvider.notifier).show(
-            savedPath != null
-                ? '已导出 $label 并复制剪贴板（${p.basename(savedPath)}）'
-                : '已导出 $label 到剪贴板',
-            kind: XToastKind.success,
-          );
+      if (savedPath == null && !copiedToClipboard) {
+        ref.read(xToastProvider.notifier).show(
+              text.length > 500000
+                  ? '导出内容过大无法复制剪贴板，且本地文件写入失败'
+                  : '导出 $label 失败：无法保存文件或写入剪贴板',
+              kind: XToastKind.error,
+            );
+      } else if (savedPath != null && copiedToClipboard) {
+        ref.read(xToastProvider.notifier).show(
+              '已导出 $label 并复制剪贴板（${p.basename(savedPath)}）',
+              kind: XToastKind.success,
+            );
+      } else if (savedPath != null) {
+        ref.read(xToastProvider.notifier).show(
+              '已导出 $label 到本地文件（${p.basename(savedPath)}）',
+              kind: XToastKind.success,
+            );
+      } else {
+        ref.read(xToastProvider.notifier).show(
+              '已导出 $label 到剪贴板',
+              kind: XToastKind.success,
+            );
+      }
     } on FuckUestcApiException catch (err) {
       if (mounted) {
         ref.read(xToastProvider.notifier).show(
@@ -847,7 +887,20 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
-      if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
+      if (!next.canBrowse && prev?.canBrowse == true) {
+        _loadSeq++;
+        setState(() {
+          _items = const <BookmarkItem>[];
+          _tags = const <BookmarkTagCount>[];
+          _selectedKeys.clear();
+          _batchMode = false;
+          _total = 0;
+          _hasMore = false;
+          _loadError = null;
+          _loading = false;
+          _loadingMore = false;
+        });
+      } else if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
         unawaited(_load(reset: true));
       }
     });
@@ -1045,7 +1098,28 @@ class _BookmarksListPaneState extends ConsumerState<_BookmarksListPane> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-              : _items.isEmpty
+              : (_items.isEmpty && _loadError != null)
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              _loadError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: palette.inkSecondary),
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              onPressed: () => unawaited(_load(reset: true)),
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _items.isEmpty
                   ? Center(
                       child: Text(
                         '还没有符合条件的收藏',
@@ -1380,6 +1454,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
   int _historyLoadSeq = 0;
   bool _hasMore = false;
   int _total = 0;
+  String? _loadError;
 
   List<HistoryItem> _items = const <HistoryItem>[];
   final Set<int> _selectedThreadIds = <int>{};
@@ -1420,6 +1495,7 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
     if (reset) {
       setState(() {
         _loading = true;
+        _loadError = null;
         _page = 1;
         _selectedThreadIds.clear();
       });
@@ -1466,6 +1542,10 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
 
     if (!session.isAuthenticated) {
       setState(() {
+        _items = const <HistoryItem>[];
+        _total = 0;
+        _hasMore = false;
+        _loadError = null;
         _loading = false;
         _loadingMore = false;
       });
@@ -1488,12 +1568,22 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
         _total = resp.total;
         _hasMore = resp.hasMore;
         _items = reset ? resp.items : <HistoryItem>[..._items, ...resp.items];
+        _loadError = null;
         _loading = false;
         _loadingMore = false;
       });
+    } on FuckUestcApiException catch (err) {
+      if (mounted && _historyLoadSeq == reqSeq) {
+        setState(() {
+          _loadError = err.message;
+          _loading = false;
+          _loadingMore = false;
+        });
+      }
     } catch (_) {
       if (mounted && _historyLoadSeq == reqSeq) {
         setState(() {
+          _loadError = '加载阅读历史失败，请检查网络后重试。';
           _loading = false;
           _loadingMore = false;
         });
@@ -1703,7 +1793,19 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
-      if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
+      if (!next.canBrowse && prev?.canBrowse == true) {
+        _historyLoadSeq++;
+        setState(() {
+          _items = const <HistoryItem>[];
+          _selectedThreadIds.clear();
+          _batchMode = false;
+          _total = 0;
+          _hasMore = false;
+          _loadError = null;
+          _loading = false;
+          _loadingMore = false;
+        });
+      } else if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
         unawaited(_load(reset: true));
       }
     });
@@ -1887,7 +1989,28 @@ class _HistoryListPaneState extends ConsumerState<_HistoryListPane> {
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-              : _items.isEmpty
+              : (_items.isEmpty && _loadError != null)
+                  ? Center(
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Text(
+                              _loadError!,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: palette.inkSecondary),
+                            ),
+                            const SizedBox(height: 12),
+                            OutlinedButton(
+                              onPressed: () => unawaited(_load(reset: true)),
+                              child: const Text('重试'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : _items.isEmpty
                   ? Center(
                       child: Text(
                         '暂无阅读历史',

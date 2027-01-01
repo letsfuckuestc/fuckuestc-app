@@ -271,7 +271,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
     final session = ref.watch(authSessionProvider);
     final readingPrefs = ref.watch(readingPreferencesProvider);
     final proxy = ref.watch(dualProxyConfigProvider);
-    final updateState = ref.watch(appUpdateProvider);
     final forumsAsync = ref.watch(forumsDirectoryProvider);
 
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
@@ -840,99 +839,113 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                       clipBehavior: Clip.antiAlias,
                       child: Column(
                         children: <Widget>[
-                          ListTile(
-                            leading: Stack(
-                              clipBehavior: Clip.none,
-                              children: <Widget>[
-                                Icon(
-                                  Icons.system_update_alt_rounded,
-                                  color: updateState.hasUpdate
-                                      ? palette.accent
-                                      : palette.inkSecondary,
-                                ),
-                                if (updateState.hasUpdate)
-                                  Positioned(
-                                    right: -2,
-                                    top: -2,
-                                    child: Container(
-                                      width: 8,
-                                      height: 8,
-                                      decoration: BoxDecoration(
-                                        color: palette.accent,
-                                        shape: BoxShape.circle,
+                          Consumer(
+                            builder: (context, innerRef, _) {
+                              final updateState =
+                                  innerRef.watch(appUpdateProvider);
+                              return ListTile(
+                                leading: Stack(
+                                  clipBehavior: Clip.none,
+                                  children: <Widget>[
+                                    Icon(
+                                      Icons.system_update_alt_rounded,
+                                      color: updateState.hasUpdate
+                                          ? palette.accent
+                                          : palette.inkSecondary,
+                                    ),
+                                    if (updateState.hasUpdate)
+                                      Positioned(
+                                        right: -2,
+                                        top: -2,
+                                        child: Container(
+                                          width: 8,
+                                          height: 8,
+                                          decoration: BoxDecoration(
+                                            color: palette.accent,
+                                            shape: BoxShape.circle,
+                                          ),
+                                        ),
                                       ),
-                                    ),
+                                  ],
+                                ),
+                                title: Text(
+                                  '当前版本 v${config.appVersion}',
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontFeatures: XTheme.tabularFigures,
                                   ),
-                              ],
-                            ),
-                            title: Text(
-                              '当前版本 v${config.appVersion}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w700,
-                                fontFeatures: XTheme.tabularFigures,
-                              ),
-                            ),
-                            subtitle: Text(
-                              switch (updateState.status) {
-                                AppUpdateStatus.checking => '正在检查最新版本…',
-                                AppUpdateStatus.available ||
-                                AppUpdateStatus.downloading ||
-                                AppUpdateStatus.verifying ||
-                                AppUpdateStatus.readyToInstall ||
-                                AppUpdateStatus.installing ||
-                                AppUpdateStatus.manualActionRequired =>
-                                  '发现新版本 ${updateState.result?.manifest.tag ?? ''}，点击查看更新详情',
-                                AppUpdateStatus.upToDate => '当前已是最新版本',
-                                AppUpdateStatus.error =>
-                                  updateState.errorMessage ?? '检查更新失败，可重试',
-                                AppUpdateStatus.idle =>
-                                  '通过 Client 1 代理检查 GitHub Release 清单',
-                              },
-                            ),
-                            trailing: updateState.status ==
-                                    AppUpdateStatus.checking
-                                ? const SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : TextButton(
-                                    key: const Key('settings_check_update_btn'),
-                                    onPressed: () async {
-                                      if (updateState.hasUpdate &&
-                                          updateState.result != null) {
-                                        await showXUpdateDialog(context);
-                                        return;
-                                      }
-                                      final hasNew = await ref
-                                          .read(appUpdateProvider.notifier)
-                                          .checkForUpdate();
-                                      if (!context.mounted) return;
-                                      final latest =
-                                          ref.read(appUpdateProvider);
-                                      if (hasNew && latest.result != null) {
-                                        await showXUpdateDialog(context);
-                                      } else if (latest.status ==
-                                          AppUpdateStatus.upToDate) {
-                                        ref.read(xToastProvider.notifier).show(
-                                              '当前已是最新版本 v${config.appVersion}',
-                                              kind: XToastKind.success,
-                                            );
-                                      } else if (latest.status ==
-                                              AppUpdateStatus.error &&
-                                          latest.errorMessage != null) {
-                                        ref.read(xToastProvider.notifier).show(
-                                              latest.errorMessage!,
-                                              kind: XToastKind.warning,
-                                            );
-                                      }
-                                    },
-                                    child: Text(
-                                      updateState.hasUpdate ? '立即更新' : '检查更新',
-                                    ),
-                                  ),
+                                ),
+                                subtitle: Text(
+                                  switch (updateState.status) {
+                                    AppUpdateStatus.checking => '正在检查最新版本…',
+                                    AppUpdateStatus.available ||
+                                    AppUpdateStatus.downloading ||
+                                    AppUpdateStatus.verifying ||
+                                    AppUpdateStatus.readyToInstall ||
+                                    AppUpdateStatus.installing ||
+                                    AppUpdateStatus.manualActionRequired =>
+                                      '发现新版本 ${updateState.result?.manifest.tag ?? ''}，点击查看更新详情',
+                                    AppUpdateStatus.upToDate => '当前已是最新版本',
+                                    AppUpdateStatus.error =>
+                                      updateState.errorMessage ?? '检查更新失败，可重试',
+                                    AppUpdateStatus.idle =>
+                                      '通过 Client 1 代理检查 GitHub Release 清单',
+                                  },
+                                ),
+                                trailing: updateState.status ==
+                                        AppUpdateStatus.checking
+                                    ? const SizedBox(
+                                        width: 18,
+                                        height: 18,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : TextButton(
+                                        key: const Key(
+                                          'settings_check_update_btn',
+                                        ),
+                                        onPressed: () async {
+                                          if (updateState.hasUpdate &&
+                                              updateState.result != null) {
+                                            await showXUpdateDialog(context);
+                                            return;
+                                          }
+                                          final hasNew = await innerRef
+                                              .read(appUpdateProvider.notifier)
+                                              .checkForUpdate();
+                                          if (!context.mounted) return;
+                                          final latest =
+                                              innerRef.read(appUpdateProvider);
+                                          if (hasNew && latest.result != null) {
+                                            await showXUpdateDialog(context);
+                                          } else if (latest.status ==
+                                              AppUpdateStatus.upToDate) {
+                                            innerRef
+                                                .read(xToastProvider.notifier)
+                                                .show(
+                                                  '当前已是最新版本 v${config.appVersion}',
+                                                  kind: XToastKind.success,
+                                                );
+                                          } else if (latest.status ==
+                                                  AppUpdateStatus.error &&
+                                              latest.errorMessage != null) {
+                                            innerRef
+                                                .read(xToastProvider.notifier)
+                                                .show(
+                                                  latest.errorMessage!,
+                                                  kind: XToastKind.warning,
+                                                );
+                                          }
+                                        },
+                                        child: Text(
+                                          updateState.hasUpdate
+                                              ? '立即更新'
+                                              : '检查更新',
+                                        ),
+                                      ),
+                              );
+                            },
                           ),
                           Divider(color: palette.divider, height: 1),
                           ListTile(

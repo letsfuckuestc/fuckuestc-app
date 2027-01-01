@@ -746,6 +746,7 @@ class _ProfileAuthorTab extends ConsumerStatefulWidget {
 
 class _ProfileAuthorTabState extends ConsumerState<_ProfileAuthorTab> {
   bool _loading = true;
+  int _loadSeq = 0;
   List<FeedCardItem> _threads = const <FeedCardItem>[];
   List<AuthorPostItem> _posts = const <AuthorPostItem>[];
 
@@ -758,15 +759,21 @@ class _ProfileAuthorTabState extends ConsumerState<_ProfileAuthorTab> {
   @override
   void didUpdateWidget(covariant _ProfileAuthorTab oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.uid != widget.uid) {
+    if (oldWidget.uid != widget.uid || oldWidget.tab != widget.tab) {
+      setState(() {
+        _threads = const <FeedCardItem>[];
+        _posts = const <AuthorPostItem>[];
+        _loading = true;
+      });
       unawaited(_load());
     }
   }
 
   Future<void> _load() async {
+    final reqSeq = ++_loadSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _threads = DemoFixtures.feedCards;
         _posts = const <AuthorPostItem>[
@@ -787,7 +794,12 @@ class _ProfileAuthorTabState extends ConsumerState<_ProfileAuthorTab> {
 
     final uid = widget.uid;
     if (!session.isAuthenticated || uid == null || uid <= 0) {
-      setState(() => _loading = false);
+      if (!mounted || _loadSeq != reqSeq) return;
+      setState(() {
+        _threads = const <FeedCardItem>[];
+        _posts = const <AuthorPostItem>[];
+        _loading = false;
+      });
       return;
     }
 
@@ -795,14 +807,14 @@ class _ProfileAuthorTabState extends ConsumerState<_ProfileAuthorTab> {
       final resp = await ref
           .read(fuckUestcClientProvider)
           .fetchAuthorProfile(uid, tab: widget.tab);
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq || widget.uid != uid) return;
       setState(() {
         _threads = resp.threads;
         _posts = resp.posts;
         _loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && _loadSeq == reqSeq) setState(() => _loading = false);
     }
   }
 
@@ -810,7 +822,14 @@ class _ProfileAuthorTabState extends ConsumerState<_ProfileAuthorTab> {
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
-      if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
+      if (!next.canBrowse && prev?.canBrowse == true) {
+        _loadSeq++;
+        setState(() {
+          _threads = const <FeedCardItem>[];
+          _posts = const <AuthorPostItem>[];
+          _loading = false;
+        });
+      } else if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
         unawaited(_load());
       }
     });
@@ -892,6 +911,7 @@ class _ProfileLikesTab extends ConsumerStatefulWidget {
 
 class _ProfileLikesTabState extends ConsumerState<_ProfileLikesTab> {
   bool _loading = true;
+  int _loadSeq = 0;
   List<LikedPostItem> _likes = const <LikedPostItem>[];
 
   @override
@@ -901,10 +921,11 @@ class _ProfileLikesTabState extends ConsumerState<_ProfileLikesTab> {
   }
 
   Future<void> _load() async {
+    final reqSeq = ++_loadSeq;
     setState(() => _loading = true);
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _likes = const <LikedPostItem>[
           LikedPostItem(
@@ -924,19 +945,23 @@ class _ProfileLikesTabState extends ConsumerState<_ProfileLikesTab> {
     }
 
     if (!session.isAuthenticated) {
-      setState(() => _loading = false);
+      if (!mounted || _loadSeq != reqSeq) return;
+      setState(() {
+        _likes = const <LikedPostItem>[];
+        _loading = false;
+      });
       return;
     }
 
     try {
       final resp = await ref.read(fuckUestcClientProvider).fetchLikes();
-      if (!mounted) return;
+      if (!mounted || _loadSeq != reqSeq) return;
       setState(() {
         _likes = resp.items;
         _loading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && _loadSeq == reqSeq) setState(() => _loading = false);
     }
   }
 
@@ -1008,7 +1033,14 @@ class _ProfileLikesTabState extends ConsumerState<_ProfileLikesTab> {
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     ref.listen<AuthSessionState>(authSessionProvider, (prev, next) {
-      if (prev?.canBrowse != next.canBrowse && next.canBrowse) {
+      if (!next.canBrowse && prev?.canBrowse == true) {
+        _loadSeq++;
+        setState(() {
+          _likes = const <LikedPostItem>[];
+          _loading = false;
+        });
+      } else if ((prev?.canBrowse != next.canBrowse && next.canBrowse) ||
+          (prev?.boundBbsUid != next.boundBbsUid && next.isAuthenticated)) {
         unawaited(_load());
       }
     });

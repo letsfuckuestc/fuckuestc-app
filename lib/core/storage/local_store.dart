@@ -54,8 +54,22 @@ class PendingReactionSync {
   final DateTime nextAttemptAt;
   final String? lastError;
 
-  String get dedupeKey =>
-      userId != null ? '$userId:$threadId:$sourcePostId' : '$threadId:$sourcePostId';
+  String get dedupeKey {
+    final u = userId != null ? '$userId' : '_';
+    final b = boundBbsUid != null ? '$boundBbsUid' : '_';
+    return '$u:$b:$threadId:$sourcePostId';
+  }
+
+  static String buildDedupeKey({
+    required int threadId,
+    required String sourcePostId,
+    int? userId,
+    int? boundBbsUid,
+  }) {
+    final u = userId != null ? '$userId' : '_';
+    final b = boundBbsUid != null ? '$boundBbsUid' : '_';
+    return '$u:$b:$threadId:$sourcePostId';
+  }
 
   factory PendingReactionSync.fromJson(Map<String, dynamic> json) {
     final now = DateTime.now().toUtc();
@@ -204,6 +218,7 @@ abstract interface class LocalStore {
     int threadId,
     String sourcePostId, {
     int? userId,
+    int? boundBbsUid,
     int? expectedRevision,
   });
   Future<void> clearPendingReactionSyncs();
@@ -211,7 +226,7 @@ abstract interface class LocalStore {
 
 /// Pure in-memory [LocalStore] for fast headless unit tests.
 class MemoryLocalStore implements LocalStore {
-  XThemeMode _themeMode = XThemeMode.dim;
+  XThemeMode _themeMode = XThemeMode.system;
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
@@ -348,7 +363,8 @@ class MemoryLocalStore implements LocalStore {
   Future<void> updatePendingReactionSync(PendingReactionSync task) async {
     final existing = _pending[task.dedupeKey];
     if (existing != null &&
-        (task.revision == 0 || existing.revision == task.revision)) {
+        task.revision > 0 &&
+        existing.revision == task.revision) {
       _pending[task.dedupeKey] = task;
     }
   }
@@ -358,16 +374,18 @@ class MemoryLocalStore implements LocalStore {
     int threadId,
     String sourcePostId, {
     int? userId,
+    int? boundBbsUid,
     int? expectedRevision,
   }) async {
-    final key = userId != null
-        ? '$userId:$threadId:$sourcePostId'
-        : '$threadId:$sourcePostId';
+    final key = PendingReactionSync.buildDedupeKey(
+      threadId: threadId,
+      sourcePostId: sourcePostId,
+      userId: userId,
+      boundBbsUid: boundBbsUid,
+    );
     final existing = _pending[key];
     if (existing == null) return;
-    if (expectedRevision != null &&
-        expectedRevision > 0 &&
-        existing.revision != expectedRevision) {
+    if (expectedRevision != null && existing.revision != expectedRevision) {
       return;
     }
     _pending.remove(key);
@@ -404,7 +422,7 @@ class FileLocalStore implements LocalStore {
   Future<void> _writeChain = Future<void>.value();
   int _nextReactionRev = 0;
 
-  XThemeMode _themeMode = XThemeMode.dim;
+  XThemeMode _themeMode = XThemeMode.system;
   XAccentColor _accentColor = XAccentColor.blue;
   DualProxyConfig _proxyConfig = const DualProxyConfig();
   String? _skippedUpdateVersion;
@@ -488,8 +506,11 @@ class FileLocalStore implements LocalStore {
       for (final rawTask in jsonList(root['pending_reaction_syncs'])) {
         final tm = jsonMap(rawTask);
         if (tm == null) continue;
-        final task = PendingReactionSync.fromJson(tm);
-        if (task.threadId > 0 && task.sourcePostId.isNotEmpty) {
+        final loadedTask = PendingReactionSync.fromJson(tm);
+        if (loadedTask.threadId > 0 && loadedTask.sourcePostId.isNotEmpty) {
+          final task = loadedTask.revision > 0
+              ? loadedTask
+              : loadedTask.copyWith(revision: ++_nextReactionRev);
           _pending[task.dedupeKey] = task;
           if (task.revision > _nextReactionRev) {
             _nextReactionRev = task.revision;
@@ -725,7 +746,8 @@ class FileLocalStore implements LocalStore {
     await _ensureLoaded();
     final existing = _pending[task.dedupeKey];
     if (existing != null &&
-        (task.revision == 0 || existing.revision == task.revision)) {
+        task.revision > 0 &&
+        existing.revision == task.revision) {
       _pending[task.dedupeKey] = task;
       await _persist();
     }
@@ -736,17 +758,19 @@ class FileLocalStore implements LocalStore {
     int threadId,
     String sourcePostId, {
     int? userId,
+    int? boundBbsUid,
     int? expectedRevision,
   }) async {
     await _ensureLoaded();
-    final key = userId != null
-        ? '$userId:$threadId:$sourcePostId'
-        : '$threadId:$sourcePostId';
+    final key = PendingReactionSync.buildDedupeKey(
+      threadId: threadId,
+      sourcePostId: sourcePostId,
+      userId: userId,
+      boundBbsUid: boundBbsUid,
+    );
     final existing = _pending[key];
     if (existing == null) return;
-    if (expectedRevision != null &&
-        expectedRevision > 0 &&
-        existing.revision != expectedRevision) {
+    if (expectedRevision != null && existing.revision != expectedRevision) {
       return;
     }
     if (_pending.remove(key) != null) {

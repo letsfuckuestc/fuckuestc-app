@@ -115,17 +115,17 @@ class ReactionSyncWorker {
       if (_drainGeneration != generation) {
         break;
       }
-      // Enforce account ownership: never submit a queued reaction from a
-      // previous FuckUESTC account or mismatched bound Hepan UID.
+      // Enforce strict account ownership: never submit a queued reaction when
+      // the active FuckUESTC account or bound Hepan UID is unknown or belongs
+      // to a different identity.
       if (task.userId != null &&
-          _activeUserId != null &&
-          task.userId != _activeUserId) {
+          (_activeUserId == null || task.userId != _activeUserId)) {
         deferred++;
         continue;
       }
       if (task.boundBbsUid != null &&
-          _activeBoundBbsUid != null &&
-          task.boundBbsUid != _activeBoundBbsUid) {
+          (_activeBoundBbsUid == null ||
+              task.boundBbsUid != _activeBoundBbsUid)) {
         deferred++;
         continue;
       }
@@ -146,6 +146,7 @@ class ReactionSyncWorker {
           task.threadId,
           task.sourcePostId,
           userId: task.userId,
+          boundBbsUid: task.boundBbsUid,
           expectedRevision: task.revision,
         );
         synced++;
@@ -162,6 +163,7 @@ class ReactionSyncWorker {
             task.threadId,
             task.sourcePostId,
             userId: task.userId,
+            boundBbsUid: task.boundBbsUid,
             expectedRevision: task.revision,
           );
           dropped++;
@@ -173,6 +175,7 @@ class ReactionSyncWorker {
             task.threadId,
             task.sourcePostId,
             userId: task.userId,
+            boundBbsUid: task.boundBbsUid,
             expectedRevision: task.revision,
           );
           dropped++;
@@ -196,6 +199,7 @@ class ReactionSyncWorker {
             task.threadId,
             task.sourcePostId,
             userId: task.userId,
+            boundBbsUid: task.boundBbsUid,
             expectedRevision: task.revision,
           );
           dropped++;
@@ -417,7 +421,9 @@ class ReactionCoordinator {
   }) async {
     final session = await vault.readHepanSession();
     if (session == null || !session.isValid) {
-      if (allowServerFallback && fuckUestcClient != null) {
+      if (allowServerFallback &&
+          !allowDirectOnlyOnMismatch &&
+          fuckUestcClient != null) {
         return _toggleViaServerFallback(
           threadId: threadId,
           postId: postId,
@@ -456,60 +462,21 @@ class ReactionCoordinator {
     final optimistic = computeOptimistic(current: current, support: support);
     onOptimistic?.call(optimistic);
 
+    final ReviewOutcome outcome;
     try {
-      final outcome = await hepanClient.reviewPost(
+      outcome = await hepanClient.reviewPost(
         threadId: threadId,
         postId: postId,
         support: support,
       );
-      final finalSnapshot = reconcileAuthoritative(
-        before: current,
-        outcome: outcome,
-      );
-
-      if (outcome.status == ReviewStatus.locked) {
-        onRollback?.call(finalSnapshot);
-        return ReactionActionResult(
-          kind: ReactionActionKind.locked,
-          snapshot: finalSnapshot,
-          outcome: outcome,
-          accountMatch: match,
-          message: '您已评价过本帖，河畔当前已锁定修改。',
-        );
-      }
-
-      var enqueued = false;
-      if (match.canSyncToFuckuestc) {
-        final now = _clock();
-        // Sync only the authoritative user reaction (`support`/`against`/null)
-        // without extrapolated client counts so concurrent devices never
-        // clobber server aggregate support/oppose totals.
-        await store.enqueueReactionSync(
-          PendingReactionSync(
-            threadId: threadId,
-            sourcePostId: '$postId',
-            reaction: finalSnapshot.reaction,
-            userId: fuckuestcUserId,
-            boundBbsUid: boundBbsUid,
-            createdAt: now,
-            nextAttemptAt: now,
-          ),
-        );
-        enqueued = true;
-        if (triggerBackgroundDrain) {
-          unawaited(syncWorker.drainOnce());
-        }
-      }
-
-      return ReactionActionResult(
-        kind: ReactionActionKind.succeeded,
-        snapshot: finalSnapshot,
-        outcome: outcome,
-        accountMatch: match,
-        syncedToFuckuestc: enqueued,
-      );
     } on HepanSessionExpiredException catch (err) {
-      if (allowServerFallback && fuckUestcClient != null) {
+      // P0-01: Never fall back to a mismatched cloud binding when the user
+      // explicitly chose direct-only or local/cloud accounts diverge.
+      final canFallbackToServer = allowServerFallback &&
+          !allowDirectOnlyOnMismatch &&
+          !match.isMismatch &&
+          fuckUestcClient != null;
+      if (canFallbackToServer) {
         return _toggleViaServerFallback(
           threadId: threadId,
           postId: postId,
@@ -543,6 +510,56 @@ class ReactionCoordinator {
         message: '发送评价失败，请稍后重试。',
       );
     }
+
+    final finalSnapshot = reconcileAuthoritative(
+      before: current,
+      outcome: outcome,
+    );
+
+    if (outcome.status == ReviewStatus.locked) {
+      onRollback?.call(finalSnapshot);
+      return ReactionActionResult(
+        kind: ReactionActionKind.locked,
+        snapshot: finalSnapshot,
+        outcome: outcome,
+        accountMatch: match,
+        message: '您已评价过本帖，河畔当前已锁定修改。',
+      );
+    }
+
+    // P2-01: Remote review already succeeded on Hepan — keep the authoritative
+    // UI snapshot even if local sync queue persistence throws.
+    var enqueued = false;
+    if (match.canSyncToFuckuestc) {
+      try {
+        final now = _clock();
+        await store.enqueueReactionSync(
+          PendingReactionSync(
+            threadId: threadId,
+            sourcePostId: '$postId',
+            reaction: finalSnapshot.reaction,
+            userId: fuckuestcUserId,
+            boundBbsUid: boundBbsUid,
+            createdAt: now,
+            nextAttemptAt: now,
+          ),
+        );
+        enqueued = true;
+        if (triggerBackgroundDrain) {
+          unawaited(syncWorker.drainOnce());
+        }
+      } catch (_) {
+        enqueued = false;
+      }
+    }
+
+    return ReactionActionResult(
+      kind: ReactionActionKind.succeeded,
+      snapshot: finalSnapshot,
+      outcome: outcome,
+      accountMatch: match,
+      syncedToFuckuestc: enqueued,
+    );
   }
 
   Future<ReactionActionResult> _toggleViaServerFallback({

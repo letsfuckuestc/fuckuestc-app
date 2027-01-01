@@ -384,6 +384,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
   int? _caughtUpDividerIndex;
 
   bool _loadingInitial = true;
+  bool _refreshing = false;
   bool _loadingMore = false;
   bool _hasMore = true;
   int _page = 1;
@@ -433,6 +434,18 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
     if (oldWidget.tabController != widget.tabController) {
       oldWidget.tabController.removeListener(_onHostTabChanged);
       widget.tabController.addListener(_onHostTabChanged);
+    }
+    if (oldWidget.kind != widget.kind) {
+      _selectedIdx = -1;
+      _items = const <FeedCardItem>[];
+      _cardKeys.clear();
+      _page = 1;
+      _hasMore = true;
+      _error = null;
+      _exhaustionMeta = null;
+      _caughtUpDividerIndex = null;
+      unawaited(_hydrateAndLoad());
+      return;
     }
     if (oldWidget.filters != widget.filters) {
       _selectedIdx = -1;
@@ -510,6 +523,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
   void _handleScrollMetrics(ScrollMetrics metrics, {bool isScrollEnd = false}) {
     if (!_loadingMore &&
+        !_refreshing &&
         _hasMore &&
         metrics.pixels >= metrics.maxScrollExtent - 360) {
       unawaited(_loadPage(_page + 1, append: true));
@@ -763,21 +777,31 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
 
     if (!session.isAuthenticated) {
       if (!mounted || _loadSeq != reqSeq) return;
+      _cardKeys.clear();
       setState(() {
+        _items = const <FeedCardItem>[];
+        _page = 1;
         _loadingInitial = false;
+        _refreshing = false;
         _loadingMore = false;
         _hasMore = false;
+        _exhaustionMeta = null;
+        _caughtUpDividerIndex = null;
       });
       return;
     }
 
     if (append) {
+      if (_refreshing) return;
       setState(() => _loadingMore = true);
-    } else if (_items.isEmpty) {
-      setState(() {
-        _loadingInitial = true;
-        _error = null;
-      });
+    } else {
+      _refreshing = true;
+      if (_items.isEmpty) {
+        setState(() {
+          _loadingInitial = true;
+          _error = null;
+        });
+      }
     }
 
     try {
@@ -836,11 +860,16 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _visibleCardSince.clear();
         _visibleCardReplies.clear();
         _reportedImpressions = <int>{};
+        if (_engagedThreadIds.length > 400) {
+          _engagedThreadIds.clear();
+        }
       }
       final startIdx = append ? _items.length : 0;
       final merged = append
           ? <FeedCardItem>[..._items, ...resp.items]
           : resp.items;
+      final liveTids = merged.map((e) => e.threadId).toSet();
+      _cardKeys.removeWhere((tid, _) => !liveTids.contains(tid));
       // P1-03: Backend `divider_index` is page-relative (`div_int - page_start`),
       // so offset by `startIdx` when appending page 2+ to place the caught-up
       // divider accurately in the global merged list.
@@ -856,6 +885,7 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         _exhaustionMeta = resp.exhaustionMeta;
         _caughtUpDividerIndex = nextDividerIdx;
         _loadingInitial = false;
+        _refreshing = false;
         _loadingMore = false;
         _error = null;
       });
@@ -1653,6 +1683,13 @@ class _FeedTabPaneState extends ConsumerState<_FeedTabPane>
         Expanded(
           child: NotificationListener<ScrollNotification>(
             onNotification: (notification) {
+              // P1-02: Ignore nested horizontal PageView media carousels so
+              // swiping images never triggers feed pagination or corrupts
+              // viewport impression/preheat indices.
+              if (notification.depth != 0 ||
+                  notification.metrics.axis != Axis.vertical) {
+                return false;
+              }
               if (notification is ScrollUpdateNotification) {
                 _handleScrollMetrics(notification.metrics);
               } else if (notification is ScrollEndNotification) {

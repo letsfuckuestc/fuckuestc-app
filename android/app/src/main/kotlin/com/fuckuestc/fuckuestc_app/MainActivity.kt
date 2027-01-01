@@ -28,6 +28,8 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 class MainActivity : FlutterActivity() {
     companion object {
@@ -45,6 +47,7 @@ class MainActivity : FlutterActivity() {
         private const val REQUEST_CODE_PICK_IMAGE = 9402
         private const val REQUEST_CODE_POST_NOTIFICATIONS = 9403
         private const val MAX_PICKED_IMAGE_BYTES = 20 * 1024 * 1024
+        private const val DEFAULT_ICON_SLUG = "boat-ink"
 
         private val LAUNCHER_ALIASES = linkedMapOf(
             "google" to "com.fuckuestc.fuckuestc_app.LauncherGoogle",
@@ -65,6 +68,12 @@ class MainActivity : FlutterActivity() {
     private var pendingInitialNotifRoute: String? = null
     private var pendingImagePickResult: MethodChannel.Result? = null
     private var pendingNotifPermResult: MethodChannel.Result? = null
+    private val ioExecutor: ExecutorService = Executors.newSingleThreadExecutor()
+
+    override fun onDestroy() {
+        ioExecutor.shutdown()
+        super.onDestroy()
+    }
 
     override fun getInitialRoute(): String {
         // Never pass custom-scheme OAuth callback URIs (`com.fuckuestc.app://oauth/callback?...`)
@@ -230,15 +239,19 @@ class MainActivity : FlutterActivity() {
                             result.error("INVALID_BYTES", "Image bytes are empty", null)
                             return@setMethodCallHandler
                         }
-                        try {
-                            val saved = savePngToAndroidGallery(bytes, rawName, mimeType)
-                            result.success(saved)
-                        } catch (err: Exception) {
-                            result.error(
-                                "GALLERY_SAVE_FAILED",
-                                err.message ?: "Failed to save image to gallery",
-                                null
-                            )
+                        ioExecutor.execute {
+                            try {
+                                val saved = savePngToAndroidGallery(bytes, rawName, mimeType)
+                                runOnUiThread { result.success(saved) }
+                            } catch (err: Exception) {
+                                runOnUiThread {
+                                    result.error(
+                                        "GALLERY_SAVE_FAILED",
+                                        err.message ?: "Failed to save image to gallery",
+                                        null
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -382,14 +395,14 @@ class MainActivity : FlutterActivity() {
                             val targetComponent = ComponentName(packageName, targetAlias)
                             val targetEnabled = pm.getComponentEnabledSetting(targetComponent) ==
                                 PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
-                                (rawSlug == "google" &&
+                                (rawSlug == DEFAULT_ICON_SLUG &&
                                     pm.getComponentEnabledSetting(targetComponent) ==
                                     PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
                             val othersAllDisabled = LAUNCHER_ALIASES.entries.all { (slug, cls) ->
                                 if (slug == rawSlug) return@all true
                                 val state = pm.getComponentEnabledSetting(ComponentName(packageName, cls))
                                 state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
-                                    (slug != "google" && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+                                    (slug != DEFAULT_ICON_SLUG && state == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
                             }
                             if (targetEnabled && othersAllDisabled) {
                                 result.success(true)
@@ -613,25 +626,31 @@ class MainActivity : FlutterActivity() {
                 callback.success(null)
                 return
             }
-            try {
-                val filename = resolveDisplayName(uri) ?: "image.jpg"
-                val bytes = readBoundedBytes(uri, MAX_PICKED_IMAGE_BYTES)
-                if (bytes == null || bytes.isEmpty()) {
-                    callback.success(null)
-                    return
+            ioExecutor.execute {
+                try {
+                    val filename = resolveDisplayName(uri) ?: "image.jpg"
+                    val bytes = readBoundedBytes(uri, MAX_PICKED_IMAGE_BYTES)
+                    runOnUiThread {
+                        if (bytes == null || bytes.isEmpty()) {
+                            callback.success(null)
+                        } else {
+                            callback.success(
+                                mapOf(
+                                    "bytes" to bytes,
+                                    "filename" to filename
+                                )
+                            )
+                        }
+                    }
+                } catch (err: Exception) {
+                    runOnUiThread {
+                        callback.error(
+                            "PICK_READ_FAILED",
+                            err.message ?: "Failed to read selected image",
+                            null
+                        )
+                    }
                 }
-                callback.success(
-                    mapOf(
-                        "bytes" to bytes,
-                        "filename" to filename
-                    )
-                )
-            } catch (err: Exception) {
-                callback.error(
-                    "PICK_READ_FAILED",
-                    err.message ?: "Failed to read selected image",
-                    null
-                )
             }
             return
         }

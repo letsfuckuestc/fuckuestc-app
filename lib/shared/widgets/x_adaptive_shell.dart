@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -194,8 +196,10 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   late final AnimationController _chromeSettleController;
   final List<int> _branchHistory = <int>[0];
   bool _poppingBranchHistory = false;
-  DateTime? _lastBackExitPromptAt;
-  DateTime? _lastDetailPopAt;
+  bool _backExitArmed = false;
+  Timer? _backExitTimer;
+  bool _detailPopGuardActive = false;
+  Timer? _detailPopGuardTimer;
   bool? _activeScrollFromHiddenOffstage;
   int _navSeq = 0;
   int _actionSeq = 0;
@@ -255,7 +259,23 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     );
   }
 
+  void _clearBackExitArm() {
+    _backExitArmed = false;
+    _backExitTimer?.cancel();
+    _backExitTimer = null;
+  }
+
+  void _armDetailPopGuard() {
+    _detailPopGuardActive = true;
+    _detailPopGuardTimer?.cancel();
+    _detailPopGuardTimer = Timer(const Duration(milliseconds: 750), () {
+      _detailPopGuardActive = false;
+      _detailPopGuardTimer = null;
+    });
+  }
+
   void _handleBranchSelection(int branchIdx) {
+    _clearBackExitArm();
     _resetMobileChrome();
     if (branchIdx == 0 &&
         widget.selectedBranchIndex == 0 &&
@@ -269,6 +289,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   void _handleMobileSystemBack() {
     // 1. Close open mobile Drawer before navigating or exiting.
     if (_scaffoldKey.currentState?.isDrawerOpen == true) {
+      _clearBackExitArm();
       _scaffoldKey.currentState!.closeDrawer();
       return;
     }
@@ -276,8 +297,8 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     // 1b. Never exit the app while a detail route (e.g. /thread/:tid) is still
     //     active — pop cleanly off the shell navigator or fall back to Home.
     if (widget.isDetailRoute) {
-      _lastDetailPopAt = DateTime.now();
-      _lastBackExitPromptAt = null;
+      _armDetailPopGuard();
+      _clearBackExitArm();
       _resetMobileChrome();
       if (context.canPop()) {
         context.pop();
@@ -289,10 +310,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
 
     // 1c. Absorb duplicate bounce-back system events arriving right after
     //     popping a detail route (Android rapid edge-swipe / transition race).
-    final recentDetailPop = _lastDetailPopAt;
-    if (recentDetailPop != null &&
-        DateTime.now().difference(recentDetailPop) <
-            const Duration(milliseconds: 750)) {
+    if (_detailPopGuardActive) {
       return;
     }
 
@@ -301,6 +319,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     final handlers = ref.read(mobileBranchBackHandlersProvider);
     final activeHandler = handlers[widget.selectedBranchIndex];
     if (activeHandler != null && activeHandler()) {
+      _clearBackExitArm();
       _resetMobileChrome();
       return;
     }
@@ -315,6 +334,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
       final prevBranch =
           _branchHistory.isNotEmpty ? _branchHistory.last : 0;
       _poppingBranchHistory = true;
+      _clearBackExitArm();
       _resetMobileChrome();
       widget.onSelectBranch(prevBranch);
       return;
@@ -322,6 +342,7 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
 
     // 4. On Home's secondary feed tabs (关注 / 最新 / 精华), return to 为你推荐.
     if (ref.read(homeFeedTabIndexProvider) != 0) {
+      _clearBackExitArm();
       _resetMobileChrome();
       ref.read(homeSelectFirstTabSignalProvider.notifier).state++;
       return;
@@ -329,14 +350,17 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
 
     // 5. On Home -> 为你推荐: require a confirming second swipe within 2 seconds
     //    before exiting the app so accidental edge swipes never kill sessions.
-    final now = DateTime.now();
-    final last = _lastBackExitPromptAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 2)) {
-      _lastBackExitPromptAt = null;
+    if (_backExitArmed) {
+      _clearBackExitArm();
       SystemNavigator.pop();
       return;
     }
-    _lastBackExitPromptAt = now;
+    _backExitArmed = true;
+    _backExitTimer?.cancel();
+    _backExitTimer = Timer(const Duration(seconds: 2), () {
+      _backExitArmed = false;
+      _backExitTimer = null;
+    });
     ref.read(xToastProvider.notifier).show('再滑一次退出清水河畔');
   }
 
@@ -344,8 +368,8 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
   void didUpdateWidget(covariant XAdaptiveShell oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.isDetailRoute && !widget.isDetailRoute) {
-      _lastDetailPopAt = DateTime.now();
-      _lastBackExitPromptAt = null;
+      _armDetailPopGuard();
+      _clearBackExitArm();
     }
     if (oldWidget.selectedBranchIndex != widget.selectedBranchIndex ||
         oldWidget.isDetailRoute != widget.isDetailRoute) {
@@ -455,6 +479,8 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
 
   @override
   void dispose() {
+    _backExitTimer?.cancel();
+    _detailPopGuardTimer?.cancel();
     _chromeSettleController
       ..removeListener(_onChromeSettleTick)
       ..dispose();
@@ -543,6 +569,17 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
       return false;
     }
 
+    if (key == LogicalKeyboardKey.slash && event is KeyDownEvent) {
+      _handleFocusSearch();
+      return true;
+    }
+
+    // Feed-specific shortcuts (J/K/R/L/B/Enter) only apply when the Home feed
+    // branch is visibly active (never while offstage behind Explore/Settings/Thread).
+    if (widget.isDetailRoute || widget.selectedBranchIndex != 0) {
+      return false;
+    }
+
     if (key == LogicalKeyboardKey.keyJ) {
       _handleKeyboardNav(1);
       return true;
@@ -553,10 +590,6 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
     }
     if (event is KeyRepeatEvent) {
       return false;
-    }
-    if (key == LogicalKeyboardKey.slash) {
-      _handleFocusSearch();
-      return true;
     }
     if (key == LogicalKeyboardKey.keyR) {
       _handleDesktopAction(DesktopActionKind.refresh);
@@ -666,42 +699,49 @@ class _XAdaptiveShellState extends ConsumerState<XAdaptiveShell>
         ),
       );
     } else if (isTablet) {
-      content = Scaffold(
-        key: _scaffoldKey,
-        backgroundColor: palette.surface,
-        body: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: <Widget>[
-            SizedBox(
-              width: 76,
-              child: _TabletIconRail(
-                selectedIndex: widget.selectedBranchIndex,
-                onSelect: _handleBranchSelection,
-                onQuickJump: _openQuickJumpSheet,
+      content = PopScope(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          _handleMobileSystemBack();
+        },
+        child: Scaffold(
+          key: _scaffoldKey,
+          backgroundColor: palette.surface,
+          body: Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              SizedBox(
+                width: 76,
+                child: _TabletIconRail(
+                  selectedIndex: widget.selectedBranchIndex,
+                  onSelect: _handleBranchSelection,
+                  onQuickJump: _openQuickJumpSheet,
+                ),
               ),
-            ),
-            VerticalDivider(
-              width: 1,
-              thickness: 1,
-              color: palette.divider,
-            ),
-            Expanded(
-              child: Center(
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 600),
-                  child: Container(
-                    decoration: BoxDecoration(
-                      border: Border(
-                        left: BorderSide(color: palette.divider),
-                        right: BorderSide(color: palette.divider),
+              VerticalDivider(
+                width: 1,
+                thickness: 1,
+                color: palette.divider,
+              ),
+              Expanded(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        border: Border(
+                          left: BorderSide(color: palette.divider),
+                          right: BorderSide(color: palette.divider),
+                        ),
                       ),
+                      child: widget.body,
                     ),
-                    child: widget.body,
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       );
     } else {
@@ -1263,8 +1303,26 @@ class _TabletIconRail extends ConsumerWidget {
                                     final cnt = innerRef.watch(
                                       unreadNotificationCountProvider,
                                     );
-                                    if (cnt <= 0) {
+                                    final otherCnt = innerRef.watch(
+                                      otherBindingsUnreadCountProvider,
+                                    );
+                                    if (cnt <= 0 && otherCnt <= 0) {
                                       return const SizedBox.shrink();
+                                    }
+                                    if (cnt <= 0 && otherCnt > 0) {
+                                      return Container(
+                                        width: 9,
+                                        height: 9,
+                                        decoration: BoxDecoration(
+                                          color: _kXNotificationBlue
+                                              .withValues(alpha: 0.78),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(
+                                            color: palette.surface,
+                                            width: 1.5,
+                                          ),
+                                        ),
+                                      );
                                     }
                                     return Container(
                                       constraints: const BoxConstraints(

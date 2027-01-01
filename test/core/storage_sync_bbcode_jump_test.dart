@@ -252,6 +252,7 @@ void main() {
       final coordinator = ReactionCoordinator(
         vault: vault,
         hepanClient: hepanClient,
+        fuckUestcClient: bbsClient,
         store: store,
         syncWorker: worker,
         clock: clock,
@@ -303,10 +304,108 @@ void main() {
       expect(result.syncedToFuckuestc, isTrue);
       expect((await h.store.listPendingReactionSyncs()).length, 1);
 
+      // Strict ownership guard: worker defers boundBbsUid tasks until active identity matches.
+      final guarded = await h.worker.drainOnce();
+      expect(guarded.synced, 0);
+      expect(guarded.deferred, 1);
+      expect(syncCalls, 0);
+
+      h.worker.setActiveIdentity(boundBbsUid: 1001);
       final summary = await h.worker.drainOnce();
       expect(summary.synced, 1);
       expect(syncCalls, 1);
       expect(await h.store.listPendingReactionSyncs(), isEmpty);
+    });
+
+    test('P0-01: direct-only and mismatch guards never fall back to cloud server',
+        () async {
+      var serverReactCalls = 0;
+      var hepanStatus = 401;
+      final h = await buildHarness(
+        hepanHandler: (_) async => _jsonResponse(
+          <String, dynamic>{'code': 401, 'message': 'unauthorized'},
+          statusCode: hepanStatus,
+        ),
+        bbsHandler: (opts) async {
+          if (opts.path == '/api/bbs/react') {
+            serverReactCalls++;
+            return _jsonResponse(<String, dynamic>{
+              'ok': true,
+              'status': 'added',
+              'user_reaction': 'support',
+              'support_count': 6,
+              'oppose_count': 0,
+            });
+          }
+          return _jsonResponse(<String, dynamic>{'ok': true});
+        },
+      );
+
+      const before = ReactionSnapshot(
+        reaction: null,
+        supportCount: 5,
+        opposeCount: 0,
+      );
+      ReactionSnapshot? rolledBack;
+
+      // 1) Mismatched UID + allowDirectOnlyOnMismatch + allowServerFallback:
+      // when direct Hepan expires (401), MUST NOT fall back to mismatched cloud binding!
+      final mismatchExpired = await h.coordinator.toggleReaction(
+        threadId: 2513226,
+        postId: 41912102,
+        support: true,
+        current: before,
+        boundBbsUid: 9999,
+        boundBbsUsername: 'cloud_other',
+        allowDirectOnlyOnMismatch: true,
+        allowServerFallback: true,
+        onRollback: (snap) => rolledBack = snap,
+      );
+      expect(mismatchExpired.kind, ReactionActionKind.needsHepanLogin);
+      expect(serverReactCalls, 0);
+      expect(rolledBack, before);
+      expect(await h.store.listPendingReactionSyncs(), isEmpty);
+
+      // 2) Missing/cleared local session + allowDirectOnlyOnMismatch + allowServerFallback:
+      // MUST NOT silently route through cloud server when direct-only was requested!
+      await h.vault.clearHepanSession();
+      final missingDirectOnly = await h.coordinator.toggleReaction(
+        threadId: 2513226,
+        postId: 41912102,
+        support: true,
+        current: before,
+        boundBbsUid: 9999,
+        boundBbsUsername: 'cloud_other',
+        allowDirectOnlyOnMismatch: true,
+        allowServerFallback: true,
+      );
+      expect(missingDirectOnly.kind, ReactionActionKind.needsHepanLogin);
+      expect(serverReactCalls, 0);
+
+      // 3) Positive control: matched UID with allowServerFallback == true and
+      // allowDirectOnlyOnMismatch == false MAY fall back cleanly on 401.
+      await h.vault.writeHepanSession(
+        HepanDirectSession(
+          bbsUid: 1001,
+          bbsUsername: 'main_user',
+          authorization: 'HEPAN_AUTH',
+          cookie: 'v3hW_2132_auth=ok',
+          refreshedAt: DateTime.utc(2026, 12, 29),
+        ),
+      );
+      hepanStatus = 401;
+      final matchedFallback = await h.coordinator.toggleReaction(
+        threadId: 2513226,
+        postId: 41912102,
+        support: true,
+        current: before,
+        boundBbsUid: 1001,
+        boundBbsUsername: 'main_user',
+        allowServerFallback: true,
+      );
+      expect(matchedFallback.isSuccess, isTrue);
+      expect(serverReactCalls, 1);
+      expect(matchedFallback.snapshot.supportCount, 6);
     });
 
     test('mismatched UID blocks sync by default; direct-only skips sync queue',

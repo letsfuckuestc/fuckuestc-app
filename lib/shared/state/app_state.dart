@@ -151,6 +151,8 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   final Ref _ref;
   String? _lastHandledOAuthCallback;
   bool _oauthCallbackLocked = false;
+  int _sessionGen = 0;
+  int _bootstrapReqSeq = 0;
   final Set<Timer> _hydrateTimers = <Timer>{};
 
   @override
@@ -251,7 +253,9 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       await onOAuthCompleted();
       return true;
     } on OAuthException catch (err) {
-      await _ref.read(secureVaultProvider).clearPendingOAuthPkce();
+      if (err.code != 'STATE_MISMATCH') {
+        await _ref.read(secureVaultProvider).clearPendingOAuthPkce();
+      }
       if (mounted) {
         state = state.copyWith(
           oauthCallbackBusy: false,
@@ -357,10 +361,12 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       return;
     }
     if (!state.isAuthenticated) return;
+    final gen = _sessionGen;
+    final reqSeq = ++_bootstrapReqSeq;
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final boot = await _ref.read(fuckUestcClientProvider).fetchBootstrap();
-      if (!mounted) return;
+      if (!mounted || gen != _sessionGen || reqSeq != _bootstrapReqSeq) return;
       state = state.copyWith(
         initialized: true,
         isLoading: false,
@@ -374,8 +380,9 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
       worker.startPeriodic();
       unawaited(worker.drainOnce());
     } on FuckUestcApiException catch (err) {
-      if (!mounted) return;
+      if (!mounted || gen != _sessionGen || reqSeq != _bootstrapReqSeq) return;
       if (err.isUnauthorized) {
+        _sessionGen++;
         _ref.read(reactionSyncWorkerProvider).stop();
         await _ref.read(oauthServiceProvider).signOut();
         await _ref.read(hepanAuthServiceProvider).disconnect();
@@ -383,6 +390,11 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         await store.clearPendingReactionSyncs();
         await store.clearCaches();
         _ref.read(hepanDirectClientProvider).clearLiveCache();
+        try {
+          await clearAllMediaCaches(_ref);
+        } catch (_) {
+          // Safe fallback in isolated test containers.
+        }
         if (!mounted) return;
         state = state.copyWith(
           initialized: true,
@@ -402,7 +414,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
         );
       }
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || gen != _sessionGen || reqSeq != _bootstrapReqSeq) return;
       state = state.copyWith(
         initialized: true,
         isLoading: false,
@@ -411,6 +423,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   Future<void> onOAuthCompleted() async {
+    _sessionGen++;
     final vault = _ref.read(secureVaultProvider);
     final hepanVault = await vault.readHepanVaultState();
     final mainCreds = await vault.readMainAccountCreds();
@@ -450,12 +463,15 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   void enterDemoMode() {
+    _sessionGen++;
     state = state.copyWith(
       initialized: true,
       isLoading: false,
       isAuthenticated: false,
       isDemoMode: true,
       bootstrap: DemoFixtures.bootstrap,
+      clearHepanSession: true,
+      hepanVaultState: HepanDirectVaultState.empty,
       clearError: true,
     );
   }
@@ -601,6 +617,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
   }
 
   Future<void> signOutFuckuestc() async {
+    _sessionGen++;
     _ref.read(reactionSyncWorkerProvider).stop();
     await _ref.read(oauthServiceProvider).signOut();
     // Always disconnect local Hepan sessions alongside FuckUESTC sign-out so a
@@ -612,7 +629,7 @@ class AuthSessionNotifier extends StateNotifier<AuthSessionState> {
     await store.clearCaches();
     _ref.read(hepanDirectClientProvider).clearLiveCache();
     try {
-      await _ref.read(avatarNegativeCacheProvider).clearAll();
+      await clearAllMediaCaches(_ref);
     } catch (_) {
       // Safe fallback in isolated test containers.
     }
@@ -769,7 +786,7 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
       // during cold startup.
       if (!kIsWeb &&
           Platform.isLinux &&
-          loaded.siteIconStyle != XSiteIcon.google.slug) {
+          loaded.siteIconStyle != XSiteIcon.defaultIcon.slug) {
         unawaited(
           _appIconService
               .applyIcon(
@@ -837,7 +854,7 @@ class ReadingPreferencesNotifier extends StateNotifier<ReadingPreferences> {
     state = next;
     await _store.write(next);
     unawaited(
-      _appIconService.applyIcon(XSiteIcon.google).catchError((_) => false),
+      _appIconService.applyIcon(XSiteIcon.defaultIcon).catchError((_) => false),
     );
   }
 }

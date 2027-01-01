@@ -298,8 +298,19 @@ class OAuthService {
               : '<!doctype html><html><meta charset="utf-8"><body style="font-family:system-ui;padding:2rem"><h2>授权未完成</h2><p>回调校验未通过或授权已取消，请返回清水河畔客户端查看详情。</p></body></html>',
         );
         await req.response.close();
-        if (!callbackCompleter.isCompleted) {
+        if (okForBrowser && !callbackCompleter.isCompleted) {
           callbackCompleter.complete(callbackUri);
+        } else if (!okForBrowser && !callbackCompleter.isCompleted) {
+          // Only complete on explicit OAuth error responses that match our
+          // expected state; ignore bogus / mismatched-state requests so a stray
+          // tab or probe cannot abort a live login flow.
+          final returnedState = callbackUri.queryParameters['state'] ?? '';
+          final err = (callbackUri.queryParameters['error'] ?? '').trim();
+          if (err.isNotEmpty &&
+              returnedState.isNotEmpty &&
+              constantTimeEquals(returnedState, state)) {
+            callbackCompleter.complete(callbackUri);
+          }
         }
       } catch (_) {
         // Ignore socket write errors after browser tab closes.
@@ -346,6 +357,7 @@ class OAuthService {
     required String redirectUri,
     required String codeVerifier,
   }) async {
+    final startGen = _sessionGeneration;
     final resp = await _postTokenForm(<String, String>{
       'grant_type': 'authorization_code',
       'client_id': config.oauthClientId,
@@ -353,6 +365,9 @@ class OAuthService {
       'redirect_uri': redirectUri,
       'code_verifier': codeVerifier,
     });
+    if (_sessionGeneration != startGen) {
+      throw const OAuthException('CANCELLED', '登录状态已变更，已丢弃过期授权回调。');
+    }
     final tokens = OAuthTokens.fromTokenEndpoint(
       resp,
       clientId: config.oauthClientId,
@@ -366,7 +381,9 @@ class OAuthService {
     }
     _sessionGeneration++;
     _inflightRefresh = null;
+    _inflightRefreshGen = -1;
     await vault.writeOAuthTokens(tokens);
+    await vault.clearPendingOAuthPkce();
     // Clear any previously saved password credentials so signing into another
     // account via browser PKCE can never silently fall back to an older user.
     await vault.clearMainAccountCreds();
@@ -406,7 +423,9 @@ class OAuthService {
     }
     _sessionGeneration++;
     _inflightRefresh = null;
+    _inflightRefreshGen = -1;
     await vault.writeOAuthTokens(tokens);
+    await vault.clearPendingOAuthPkce();
     if (savePasswordLocally) {
       await vault.writeMainAccountCreds(
         MainAccountCredentials(username: cleanUser, password: password),
@@ -532,7 +551,9 @@ class OAuthService {
         }
         _sessionGeneration++;
         _inflightRefresh = null;
+        _inflightRefreshGen = -1;
         await vault.writeOAuthTokens(tokens);
+        await vault.clearPendingOAuthPkce();
         await vault.clearMainAccountCreds();
         return tokens;
       }
@@ -575,16 +596,24 @@ class OAuthService {
   /// Uses a generation-scoped singleflight mutex so concurrent requests share
   /// one refresh roundtrip and stale refreshes can NEVER resurrect a signed-out
   /// session or clobber a newly signed-in account.
+  /// Current monotonic OAuth session generation, incremented on login/logout.
+  int get sessionGeneration => _sessionGeneration;
+
   Future<String?> getValidAccessToken({
     bool forceRefresh = false,
     String? failedAccessToken,
+    int? expectedGeneration,
   }) async {
     final gen = _sessionGeneration;
+    if (expectedGeneration != null && gen != expectedGeneration) {
+      return null;
+    }
     final tokens = await vault.readOAuthTokens();
     if (tokens == null || _sessionGeneration != gen) return null;
 
-    // Late-arriving 401 on a superseded access token: reuse the already-rotated
-    // valid token directly instead of triggering another refresh rotation.
+    // Late-arriving 401 on a superseded access token within the SAME session:
+    // reuse the already-rotated valid token directly instead of triggering
+    // another refresh rotation.
     if (forceRefresh &&
         failedAccessToken != null &&
         failedAccessToken.isNotEmpty &&
@@ -607,12 +636,9 @@ class OAuthService {
             now: _clock(),
             leeway: Duration.zero,
           )) {
-        final relogged = await _trySavedPasswordRelogin(generation: gen);
-        if (relogged != null) return relogged.accessToken;
-        if (_sessionGeneration == gen) {
-          await vault.clearOAuthTokens();
-        }
-        throw const OAuthRefreshExpiredException();
+        final refreshed = await _refreshSingleflight(tokens, generation: gen);
+        if (_sessionGeneration != gen) return null;
+        return refreshed?.accessToken;
       }
       return tokens.accessToken;
     }
@@ -629,6 +655,7 @@ class OAuthService {
     _inflightRefresh = null;
     _inflightRefreshGen = -1;
     await vault.clearOAuthTokens();
+    await vault.clearPendingOAuthPkce();
     if (clearSavedCredentials) {
       await vault.clearMainAccountCreds();
     }
@@ -698,8 +725,15 @@ class OAuthService {
   }) async {
     final refreshToken = (current.refreshToken ?? '').trim();
     if (refreshToken.isEmpty) {
+      final relogged = await _trySavedPasswordRelogin(generation: generation);
+      if (relogged != null) return relogged;
       if (_sessionGeneration == generation) {
-        await vault.clearOAuthTokens();
+        final stored = await vault.readOAuthTokens();
+        if (_sessionGeneration == generation &&
+            stored != null &&
+            stored.accessToken == current.accessToken) {
+          await vault.clearOAuthTokens();
+        }
       }
       throw const OAuthRefreshExpiredException();
     }

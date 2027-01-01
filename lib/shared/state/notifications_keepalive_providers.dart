@@ -59,11 +59,16 @@ class NotificationsPopupEnabledNotifier extends StateNotifier<bool> {
     state = enabled;
     await _ref.read(localStoreProvider).writeNotificationsPopupEnabled(enabled);
     final svc = _ref.read(localNotificationServiceProvider);
+    final unreadNotifier = _ref.read(unreadNotificationCountProvider.notifier);
     if (!enabled) {
+      unreadNotifier.resetOsBadgeSyncCache();
       await svc.clearAll();
       return true;
     }
-    return svc.ensurePermission(requestIfNeeded: true);
+    final granted = await svc.ensurePermission(requestIfNeeded: true);
+    unreadNotifier.resetOsBadgeSyncCache();
+    unawaited(unreadNotifier.refresh());
+    return granted;
   }
 }
 
@@ -82,6 +87,13 @@ class UnreadNotificationCountNotifier extends StateNotifier<int>
     _sub = _ref.listen<AuthSessionState>(
       authSessionProvider,
       (prev, next) {
+        final prevCanPoll = prev != null &&
+            !prev.isDemoMode &&
+            ((prev.hepanSession?.isValid ?? false) ||
+                (prev.isAuthenticated && prev.hasServerHepanFallback));
+        final canPoll = !next.isDemoMode &&
+            ((next.hepanSession?.isValid ?? false) ||
+                (next.isAuthenticated && next.hasServerHepanFallback));
         final identityChanged =
             prev?.isAuthenticated != next.isAuthenticated ||
                 prev?.isDemoMode != next.isDemoMode ||
@@ -89,12 +101,10 @@ class UnreadNotificationCountNotifier extends StateNotifier<int>
                 prev?.hepanSession?.bbsUid != next.hepanSession?.bbsUid ||
                 prev?.hepanSession?.authorization !=
                     next.hepanSession?.authorization ||
-                prev?.bbsBinding?.bbsUid != next.bbsBinding?.bbsUid;
-        final canPoll = !next.isDemoMode &&
-            ((next.hepanSession?.isValid ?? false) ||
-                (next.isAuthenticated && next.hasServerHepanFallback));
+                prev?.bbsBinding?.bbsUid != next.bbsBinding?.bbsUid ||
+                prev?.hasServerHepanFallback != next.hasServerHepanFallback;
         _syncTimer(canPoll);
-        if (identityChanged || prev == null) {
+        if (identityChanged || prevCanPoll != canPoll || prev == null) {
           _identityGen++;
           _inFlightForGen = -1;
           if (prev != null) {
@@ -147,6 +157,10 @@ class UnreadNotificationCountNotifier extends StateNotifier<int>
       const Duration(seconds: 45),
       (_) => unawaited(refresh()),
     );
+  }
+
+  void resetOsBadgeSyncCache() {
+    _lastSyncedOsBadgeByUid.clear();
   }
 
   void setCount(int count) {
@@ -202,7 +216,7 @@ class UnreadNotificationCountNotifier extends StateNotifier<int>
     final popupsEnabled = await _ref
         .read(notificationsPopupEnabledProvider.notifier)
         .ensureLoaded();
-    if (!mounted || expectedIdentityGen != _identityGen || !popupsEnabled) {
+    if (!mounted || expectedIdentityGen != _identityGen) {
       return;
     }
 
@@ -242,6 +256,13 @@ class UnreadNotificationCountNotifier extends StateNotifier<int>
       if (!listEquals(capped, persistedSeen)) {
         unawaited(store.writeSeenNotificationIds(activeUid, capped));
       }
+    }
+
+    // P1-11: Maintain unread baseline & seen watermark even while popups are
+    // muted, suppressing only the alert/OS-notification side effects so
+    // re-enabling popups never replays backlogged alerts.
+    if (!popupsEnabled) {
+      return;
     }
 
     final hasNewAlert =
@@ -526,8 +547,11 @@ class LocalKeepalivePoolNotifier
     }
   }
 
+  final Map<int, int> _opGenByUid = <int, int>{};
+
   Future<void> setEnabledForUid(int bbsUid, bool enabled) async {
     if (bbsUid <= 0) return;
+    _opGenByUid[bbsUid] = (_opGenByUid[bbsUid] ?? 0) + 1;
     _timers.remove(bbsUid)?.cancel();
     if (!enabled) {
       _put(
@@ -588,16 +612,28 @@ class LocalKeepalivePoolNotifier
     bool forceProfileRefresh = true,
   }) async {
     if (!mounted || bbsUid <= 0) return;
-    final cur = stateForUid(bbsUid);
-    if (cur.pinging) return;
+    final initial = stateForUid(bbsUid);
+    if (initial.pinging) return;
+
+    // P1-09: Claim `pinging` and capture per-UID op generation synchronously
+    // BEFORE any `await` so disabling keepalive or concurrent pings can never
+    // revive a stopped keepalive worker.
+    final opGen = _opGenByUid[bbsUid] ?? 0;
+    _put(bbsUid, initial.copyWith(pinging: true, lastError: ''));
 
     final session = await _ref
         .read(secureVaultProvider)
         .readHepanSessionByUid(bbsUid);
+    if (!mounted || (_opGenByUid[bbsUid] ?? 0) != opGen) {
+      if (mounted && stateForUid(bbsUid).pinging) {
+        _put(bbsUid, stateForUid(bbsUid).copyWith(pinging: false));
+      }
+      return;
+    }
     if (session == null || !session.isValid) {
       _put(
         bbsUid,
-        cur.copyWith(
+        stateForUid(bbsUid).copyWith(
           enabled: false,
           pinging: false,
           nextPingAt: 0,
@@ -612,7 +648,6 @@ class LocalKeepalivePoolNotifier
     }
 
     final expectedAuth = session.authorization;
-    _put(bbsUid, cur.copyWith(pinging: true, lastError: ''));
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final hepan = _ref.read(hepanDirectClientProvider);
     final lastFlush = _lastFlushSec[bbsUid] ?? 0;
@@ -645,6 +680,12 @@ class LocalKeepalivePoolNotifier
         }
       }
       if (!mounted) return;
+      if ((_opGenByUid[bbsUid] ?? 0) != opGen) {
+        if (stateForUid(bbsUid).pinging) {
+          _put(bbsUid, stateForUid(bbsUid).copyWith(pinging: false));
+        }
+        return;
+      }
       final latest = stateForUid(bbsUid);
       var addMins = 0;
       if (latest.lastPingAt > 0) {

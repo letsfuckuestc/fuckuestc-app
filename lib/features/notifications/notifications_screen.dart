@@ -204,14 +204,23 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
   }) async {
     if (targets.isEmpty) return 0;
     final auth = ref.read(authSessionProvider);
-    final hasDirect = auth.hepanSession?.isValid ?? false;
+    final origDirectUid = auth.hepanSession?.bbsUid ?? 0;
+    final origBoundUid = auth.boundBbsUid ?? 0;
+    final hasDirect = (auth.hepanSession?.isValid ?? false) &&
+        (origBoundUid <= 0 || origDirectUid == origBoundUid);
     final hasCloud = auth.isAuthenticated && auth.hasServerHepanFallback;
 
-    if (preferDirect && hasDirect) {
+    if (preferDirect && hasDirect && origDirectUid > 0) {
       var marked = 0;
       final remaining = <({int id, String kind})>[];
       final hepan = ref.read(hepanDirectClientProvider);
       for (final t in targets) {
+        // P1-13: Abort direct batch if the user switched active Hepan accounts
+        // mid-flight so we never send account A's notification IDs under B.
+        final liveUid = ref.read(authSessionProvider).hepanSession?.bbsUid ?? 0;
+        if (liveUid != origDirectUid) {
+          return marked;
+        }
         try {
           await hepan.markNotificationRead(id: t.id, kind: t.kind);
           marked++;
@@ -224,9 +233,16 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       }
       targets = remaining;
       if (marked > 0) {
+        if ((ref.read(authSessionProvider).boundBbsUid ?? 0) != origBoundUid) {
+          return marked;
+        }
         try {
           final client = ref.read(fuckUestcClientProvider);
           for (var i = 0; i < targets.length; i += 20) {
+            if ((ref.read(authSessionProvider).boundBbsUid ?? 0) !=
+                origBoundUid) {
+              break;
+            }
             final chunk = targets.sublist(
               i,
               (i + 20) > targets.length ? targets.length : i + 20,
@@ -245,6 +261,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       try {
         final client = ref.read(fuckUestcClientProvider);
         for (var i = 0; i < targets.length; i += 20) {
+          if ((ref.read(authSessionProvider).boundBbsUid ?? 0) !=
+              origBoundUid) {
+            break;
+          }
           final chunk = targets.sublist(
             i,
             (i + 20) > targets.length ? targets.length : i + 20,
@@ -269,9 +289,17 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     if (unread.isEmpty) return;
     final opGen = _loadGen;
     setState(() => _markingAll = true);
-    final marked = await _markItemsRead(unread, preferDirect: cur.viaDirect);
+    var marked = 0;
+    try {
+      marked = await _markItemsRead(unread, preferDirect: cur.viaDirect);
+    } finally {
+      // P1-10: Always clear `_markingAll` even when tab switching or refresh
+      // bumped `_loadGen` while batch mark-read was running.
+      if (mounted) {
+        setState(() => _markingAll = false);
+      }
+    }
     if (!mounted || opGen != _loadGen) return;
-    setState(() => _markingAll = false);
     if (marked >= unread.length) {
       ref.read(xToastProvider.notifier).show(
             '已标为已读',

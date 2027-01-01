@@ -224,6 +224,7 @@ class FuckUestcClient {
         onRequest: (options, handler) async {
           options.headers['User-Agent'] = config.userAgent;
           if (options.extra['skipAuth'] != true) {
+            options.extra['_sessionGen'] = oauthService.sessionGeneration;
             try {
               final token = await oauthService.getValidAccessToken();
               if (token != null && token.isNotEmpty) {
@@ -231,15 +232,41 @@ class FuckUestcClient {
               }
             } on OAuthRefreshExpiredException {
               // Proceed unauthenticated so caller observes 401 / re-login prompt.
+            } on OAuthException catch (err) {
+              if (err.isTransient) {
+                handler.reject(
+                  DioException(
+                    requestOptions: options,
+                    type: DioExceptionType.connectionError,
+                    error: err,
+                    message: err.message,
+                  ),
+                );
+                return;
+              }
             }
           }
           handler.next(options);
         },
         onResponse: (response, handler) async {
           final isUnauthorized = response.statusCode == 401;
-          final alreadyRetried = response.requestOptions.extra['_retried401'] == true;
+          final alreadyRetried =
+              response.requestOptions.extra['_retried401'] == true;
           final skipAuth = response.requestOptions.extra['skipAuth'] == true;
           if (isUnauthorized && !alreadyRetried && !skipAuth) {
+            final reqGen = response.requestOptions.extra['_sessionGen'] as int?;
+            // P1-01: Never replay a previous account's 401 request under a
+            // newly signed-in account's Bearer token.
+            if (reqGen != null && oauthService.sessionGeneration != reqGen) {
+              handler.reject(
+                DioException(
+                  requestOptions: response.requestOptions,
+                  type: DioExceptionType.cancel,
+                  message: '登录会话已变更，已取消旧会话重试。',
+                ),
+              );
+              return;
+            }
             try {
               final rawAuth =
                   response.requestOptions.headers['Authorization']?.toString() ??
@@ -250,7 +277,18 @@ class FuckUestcClient {
               final fresh = await oauthService.getValidAccessToken(
                 forceRefresh: true,
                 failedAccessToken: sentBearer,
+                expectedGeneration: reqGen,
               );
+              if (reqGen != null && oauthService.sessionGeneration != reqGen) {
+                handler.reject(
+                  DioException(
+                    requestOptions: response.requestOptions,
+                    type: DioExceptionType.cancel,
+                    message: '登录会话已变更，已取消旧会话重试。',
+                  ),
+                );
+                return;
+              }
               if (fresh != null && fresh.isNotEmpty) {
                 final retryOpts = response.requestOptions;
                 retryOpts.extra['_retried401'] = true;
@@ -260,6 +298,25 @@ class FuckUestcClient {
                 }
                 final retryResp = await _dio.fetch<dynamic>(retryOpts);
                 handler.resolve(retryResp);
+                return;
+              }
+            } on OAuthRefreshExpiredException {
+              // Confirmed terminal auth failure: fall through to return 401.
+            } on DioException catch (err) {
+              // P1-02: Preserve transient network/timeout failures instead of
+              // collapsing them back into HTTP 401 (which would wipe sessions).
+              handler.reject(err);
+              return;
+            } on OAuthException catch (err) {
+              if (err.isTransient) {
+                handler.reject(
+                  DioException(
+                    requestOptions: response.requestOptions,
+                    type: DioExceptionType.connectionError,
+                    error: err,
+                    message: err.message,
+                  ),
+                );
                 return;
               }
             } catch (_) {
@@ -1350,20 +1407,38 @@ class FuckUestcClient {
     bool? enabled,
     int? threadId,
     int? burstCount,
+    int? burstCountMin,
+    int? burstCountMax,
     int? intervalSeconds,
+    int? intervalMinSeconds,
+    int? intervalMaxSeconds,
     int? dailyLimit,
+    int? dailyLimitMin,
+    int? dailyLimitMax,
     String? messageTemplate,
     bool? randomizeMessage,
     int? bindingId,
   }) async {
+    final resolvedBurstMax = burstCountMax ?? burstCount;
+    final resolvedBurstMin = burstCountMin ?? burstCount;
+    final resolvedIntvMin = intervalMinSeconds ?? intervalSeconds;
+    final resolvedIntvMax = intervalMaxSeconds ?? intervalSeconds;
+    final resolvedDailyMax = dailyLimitMax ?? dailyLimit;
+    final resolvedDailyMin = dailyLimitMin ?? dailyLimit;
     final data = await postJsonMap(
       '/api/bbs/water',
       body: <String, dynamic>{
         if (enabled != null) 'enabled': enabled,
         if (threadId != null) 'thread_id': threadId,
-        if (burstCount != null) 'burst_count': burstCount,
-        if (intervalSeconds != null) 'interval_seconds': intervalSeconds,
-        if (dailyLimit != null) 'daily_limit': dailyLimit,
+        if (resolvedBurstMax != null) 'burst_count': resolvedBurstMax,
+        if (resolvedBurstMin != null) 'burst_count_min': resolvedBurstMin,
+        if (resolvedBurstMax != null) 'burst_count_max': resolvedBurstMax,
+        if (resolvedIntvMin != null) 'interval_seconds': resolvedIntvMin,
+        if (resolvedIntvMin != null) 'interval_min_seconds': resolvedIntvMin,
+        if (resolvedIntvMax != null) 'interval_max_seconds': resolvedIntvMax,
+        if (resolvedDailyMax != null) 'daily_limit': resolvedDailyMax,
+        if (resolvedDailyMin != null) 'daily_limit_min': resolvedDailyMin,
+        if (resolvedDailyMax != null) 'daily_limit_max': resolvedDailyMax,
         if (messageTemplate != null) 'message_template': messageTemplate,
         if (randomizeMessage != null) 'randomize_message': randomizeMessage,
         if (bindingId != null && bindingId > 0) 'binding_id': bindingId,

@@ -339,6 +339,12 @@ class AppUpdateService {
     // Reuse an already-downloaded file if its SHA-256 already matches.
     if (await finalFile.exists()) {
       final existingHash = await computeFileSha256(finalFile);
+      if (cancelToken?.isCancelled ?? false) {
+        throw DioException.requestCancelled(
+          requestOptions: RequestOptions(path: asset.url),
+          reason: 'cancelled',
+        );
+      }
       if (existingHash == expectedSha) {
         final len = await finalFile.length();
         onProgress(len, len);
@@ -836,8 +842,15 @@ class AppUpdateService {
   }
 
   static Future<Directory> _defaultUpdatesDirectory() async {
-    final base = await getTemporaryDirectory();
-    return Directory(p.join(base.path, 'updates'));
+    // P1-12: Use private application cache directory instead of world-shared
+    // `/tmp/updates` on multi-user Linux systems.
+    try {
+      final cacheBase = await getApplicationCacheDirectory();
+      return Directory(p.join(cacheBase.path, 'updates'));
+    } catch (_) {
+      final supportBase = await getApplicationSupportDirectory();
+      return Directory(p.join(supportBase.path, 'updates'));
+    }
   }
 
   static String _sanitizeFilename(String raw) {

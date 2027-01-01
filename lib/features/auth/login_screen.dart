@@ -34,13 +34,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   bool _busyPassword = false;
   bool _busyPkce = false;
   bool _busyDevice = false;
-  bool _deviceCancelled = false;
+  int _deviceFlowSeq = 0;
   String? _error;
   DeviceAuthorizationResponse? _deviceAuth;
 
   @override
   void dispose() {
-    _deviceCancelled = true;
+    _deviceFlowSeq++;
     _usernameController.dispose();
     _passwordController.dispose();
     super.dispose();
@@ -185,9 +185,9 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   Future<void> _startDeviceCodeFlow() async {
+    final flowSeq = ++_deviceFlowSeq;
     setState(() {
       _busyDevice = true;
-      _deviceCancelled = false;
       _error = null;
       _deviceAuth = null;
     });
@@ -195,15 +195,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     final oauth = ref.read(oauthServiceProvider);
     try {
       final auth = await oauth.startDeviceAuthorization();
-      if (!mounted) return;
+      if (!mounted || _deviceFlowSeq != flowSeq) return;
       setState(() => _deviceAuth = auth);
 
       await oauth.pollDeviceToken(
         auth,
-        isCancelled: () => _deviceCancelled || !mounted,
+        isCancelled: () => _deviceFlowSeq != flowSeq || !mounted,
       );
+      if (!mounted || _deviceFlowSeq != flowSeq) return;
       await ref.read(authSessionProvider.notifier).onOAuthCompleted();
-      if (mounted) {
+      if (mounted && _deviceFlowSeq == flowSeq) {
         ref.read(xToastProvider.notifier).show(
               '设备码登录成功',
               kind: XToastKind.success,
@@ -211,7 +212,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         context.go('/');
       }
     } on OAuthException catch (err) {
-      if (!mounted) return;
+      if (!mounted || _deviceFlowSeq != flowSeq) return;
       setState(() {
         _busyDevice = false;
         if (err.code != 'CANCELLED') {
@@ -219,7 +220,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         }
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || _deviceFlowSeq != flowSeq) return;
       setState(() {
         _busyDevice = false;
         _error = '设备码登录失败，请检查网络或代理设置。';
@@ -543,8 +544,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                               const SizedBox(width: 8),
                               TextButton(
                                 onPressed: () {
+                                  _deviceFlowSeq++;
                                   setState(() {
-                                    _deviceCancelled = true;
                                     _busyDevice = false;
                                     _deviceAuth = null;
                                   });

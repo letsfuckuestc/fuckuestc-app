@@ -143,23 +143,59 @@ class XDisplayPicker extends ConsumerWidget {
           ),
         ),
         const SizedBox(height: 10),
-        Row(
+        Column(
           children: <Widget>[
-            for (final mode in XThemeMode.values)
-              Expanded(
-                child: Padding(
-                  padding: EdgeInsets.only(
-                    right: mode == XThemeMode.lightsOut ? 0 : 8,
-                  ),
+            Row(
+              children: <Widget>[
+                Expanded(
                   child: _ThemeModeChip(
-                    mode: mode,
-                    selected: mode == currentMode,
+                    mode: XThemeMode.system,
+                    selected: currentMode == XThemeMode.system,
                     accentColor: palette.accent,
-                    onTap: () =>
-                        ref.read(xThemeModeProvider.notifier).setMode(mode),
+                    onTap: () => ref
+                        .read(xThemeModeProvider.notifier)
+                        .setMode(XThemeMode.system),
                   ),
                 ),
-              ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _ThemeModeChip(
+                    mode: XThemeMode.light,
+                    selected: currentMode == XThemeMode.light,
+                    accentColor: palette.accent,
+                    onTap: () => ref
+                        .read(xThemeModeProvider.notifier)
+                        .setMode(XThemeMode.light),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: _ThemeModeChip(
+                    mode: XThemeMode.dim,
+                    selected: currentMode == XThemeMode.dim,
+                    accentColor: palette.accent,
+                    onTap: () => ref
+                        .read(xThemeModeProvider.notifier)
+                        .setMode(XThemeMode.dim),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _ThemeModeChip(
+                    mode: XThemeMode.lightsOut,
+                    selected: currentMode == XThemeMode.lightsOut,
+                    accentColor: palette.accent,
+                    onTap: () => ref
+                        .read(xThemeModeProvider.notifier)
+                        .setMode(XThemeMode.lightsOut),
+                  ),
+                ),
+              ],
+            ),
           ],
         ),
 
@@ -339,8 +375,12 @@ class _ThemeModeChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final previewPalette = XPalette.of(mode);
+    final platformBrightness = MediaQuery.platformBrightnessOf(context);
+    final previewPalette = XPalette.of(
+      mode.resolveForBrightness(platformBrightness),
+    );
     final label = switch (mode) {
+      XThemeMode.system => '跟随系统 (浅/纯黑)',
       XThemeMode.light => '浅色',
       XThemeMode.dim => '暗蓝 Dim',
       XThemeMode.lightsOut => '纯黑',

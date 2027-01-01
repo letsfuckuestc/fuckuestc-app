@@ -192,14 +192,16 @@ void main() {
     });
   });
 
-  group('X 3-mode Theme (Light / Dim / Lights Out) & 6 Accents live switching',
+  group('X 4-mode Theme (System / Light / Dim / Lights Out) & 6 Accents live switching',
       () {
-    testWidgets('Settings X Display switches Light, Dim, Lights Out & Accent',
+    testWidgets('Settings X Display defaults to System (Light/Lights Out) and switches modes & Accent',
         (tester) async {
       tester.view.physicalSize = const Size(1440, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+      addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
 
       final router = buildAppRouter(initialLocation: '/settings');
       addTearDown(router.dispose);
@@ -211,18 +213,30 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Default is Dim (#15202B) + Blue (#1D9BF0)
+      // Default is System (Light #FFFFFF on light OS, Lights Out #000000 on dark OS) + Blue (#1D9BF0)
       var theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
-      expect(theme.scaffoldBackgroundColor, const Color(0xFF15202B));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
       expect(theme.extension<XPalette>()!.accent, XAccentColor.blue.color);
 
-      // Switch to Light (#FFFFFF)
+      // Switching OS brightness to dark under System resolves directly to Lights Out (#000000)
+      tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+      await tester.pumpAndSettle();
+      theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFF000000));
+
+      // Switch explicitly to Dim (#15202B)
+      await tester.tap(find.text('暗蓝 Dim'));
+      await tester.pumpAndSettle();
+      theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
+      expect(theme.scaffoldBackgroundColor, const Color(0xFF15202B));
+
+      // Switch explicitly to Light (#FFFFFF)
       await tester.tap(find.text('浅色'));
       await tester.pumpAndSettle();
       theme = Theme.of(tester.element(find.text('外观显示（X Display）')));
       expect(theme.scaffoldBackgroundColor, const Color(0xFFFFFFFF));
 
-      // Switch to Lights Out (#000000)
+      // Switch explicitly to Lights Out (#000000)
       await tester.tap(find.text('纯黑'));
       await tester.pumpAndSettle();
       theme = Theme.of(tester.element(find.text('外观显示（X Display）')));

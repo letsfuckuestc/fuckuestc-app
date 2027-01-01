@@ -396,7 +396,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expect(container.read(siteIconProvider), XSiteIcon.google);
+        expect(container.read(siteIconProvider), XSiteIcon.boatInk);
         await tester.tap(find.byKey(const Key('x_site_icon_boat-google')));
         await tester.pumpAndSettle();
         expect(container.read(siteIconProvider), XSiteIcon.boatGoogle);

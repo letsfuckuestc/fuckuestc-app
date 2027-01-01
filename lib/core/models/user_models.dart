@@ -1501,8 +1501,8 @@ class TagFilterSpec {
   final bool defaultHidden;
 }
 
-const int kDefaultTagHideMask = 1 | 4 | 8; // 13
 const int kAllTagHideMask = 0x7F; // 127
+const int kDefaultTagHideMask = kAllTagHideMask; // 127 (all 7 tags hidden by default)
 
 const List<TagFilterSpec> kTagFilterSpecs = <TagFilterSpec>[
   TagFilterSpec(
@@ -1515,7 +1515,7 @@ const List<TagFilterSpec> kTagFilterSpecs = <TagFilterSpec>[
     bit: 1 << 1,
     slug: 'job_referral',
     label: '内推招聘',
-    defaultHidden: false,
+    defaultHidden: true,
   ),
   TagFilterSpec(
     bit: 1 << 2,
@@ -1533,19 +1533,19 @@ const List<TagFilterSpec> kTagFilterSpecs = <TagFilterSpec>[
     bit: 1 << 4,
     slug: 'price_shopping_qa',
     label: '问价避坑',
-    defaultHidden: false,
+    defaultHidden: true,
   ),
   TagFilterSpec(
     bit: 1 << 5,
     slug: 'water_spam',
     label: '灌水/散水',
-    defaultHidden: false,
+    defaultHidden: true,
   ),
   TagFilterSpec(
     bit: 1 << 6,
     slug: 'coord_utility',
     label: '撮合/跑腿事务',
-    defaultHidden: false,
+    defaultHidden: true,
   ),
 ];
 
@@ -2153,7 +2153,7 @@ class ReadingPreferences {
     this.fontScale = 1.0,
     this.cardDensity = CardDensity.standard,
     this.postsPerPage = 20,
-    this.siteIconStyle = 'google',
+    this.siteIconStyle = 'boat-ink',
     this.showRecommendationReason = false,
     this.enableClientThreadReport = true,
   });
@@ -2185,7 +2185,7 @@ class ReadingPreferences {
       fontScale: scale,
       cardDensity: CardDensity.fromStorageKey(jsonString(json['card_density'])),
       postsPerPage: perPage,
-      siteIconStyle: rawIcon.isEmpty ? 'google' : rawIcon,
+      siteIconStyle: rawIcon.isEmpty ? 'boat-ink' : rawIcon,
       showRecommendationReason:
           jsonBool(json['show_recommendation_reason']),
       enableClientThreadReport: jsonBool(

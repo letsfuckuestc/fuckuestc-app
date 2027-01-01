@@ -559,10 +559,26 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
     final GoRouter router =
         widget.routerOverride ?? ref.watch(appRouterProvider);
 
+    final flutterThemeMode = switch (mode) {
+      XThemeMode.system => ThemeMode.system,
+      XThemeMode.light => ThemeMode.light,
+      XThemeMode.dim || XThemeMode.lightsOut => ThemeMode.dark,
+    };
+    final lightTheme = XTheme.build(
+      mode == XThemeMode.system ? XThemeMode.light : mode,
+      accent: accent,
+    );
+    final darkTheme = XTheme.build(
+      mode == XThemeMode.dim ? XThemeMode.dim : XThemeMode.lightsOut,
+      accent: accent,
+    );
+
     return MaterialApp.router(
       title: '清水河畔',
       debugShowCheckedModeBanner: false,
-      theme: XTheme.build(mode, accent: accent),
+      themeMode: flutterThemeMode,
+      theme: lightTheme,
+      darkTheme: darkTheme,
       routerConfig: router,
       builder: (context, child) {
         final content = XNotificationBannerOverlay(

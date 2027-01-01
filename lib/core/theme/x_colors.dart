@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 
-/// X (Twitter) 3-mode appearance system: Light (`#FFFFFF`), Dim (`#15202B`),
-/// and Lights Out (`#000000`), inspired by `ccrsxx/twitter-clone` (MIT) and
-/// Bluesky ALF contrast tokens.
+/// X (Twitter) appearance system: Follow System (Light `#FFFFFF` / Pure Black
+/// `#000000`), Light (`#FFFFFF`), Dim (`#15202B`), and Lights Out (`#000000`),
+/// inspired by `ccrsxx/twitter-clone` (MIT) and Bluesky ALF contrast tokens.
 enum XThemeMode {
+  system('system', '跟随系统'),
   light('light', '浅色'),
   dim('dim', '暗蓝 Dim'),
   lightsOut('lights_out', '纯黑 Lights Out');
@@ -13,14 +14,25 @@ enum XThemeMode {
   final String storageKey;
   final String label;
 
+  /// Resolves [XThemeMode.system] into a concrete light/pure-black palette
+  /// matching the user's OS setting.
+  XThemeMode resolveForBrightness(Brightness platformBrightness) {
+    if (this != XThemeMode.system) return this;
+    return platformBrightness == Brightness.dark
+        ? XThemeMode.lightsOut
+        : XThemeMode.light;
+  }
+
   Brightness get brightness =>
-      this == XThemeMode.light ? Brightness.light : Brightness.dark;
+      (this == XThemeMode.light || this == XThemeMode.system)
+          ? Brightness.light
+          : Brightness.dark;
 
   static XThemeMode fromStorageKey(String? raw) {
     for (final mode in XThemeMode.values) {
       if (mode.storageKey == raw) return mode;
     }
-    return XThemeMode.dim;
+    return XThemeMode.system;
   }
 }
 
@@ -75,6 +87,8 @@ enum XSiteIcon {
 
   const XSiteIcon(this.slug, this.label);
 
+  static const XSiteIcon defaultIcon = XSiteIcon.boatInk;
+
   final String slug;
   final String label;
 
@@ -89,7 +103,7 @@ enum XSiteIcon {
     for (final item in XSiteIcon.values) {
       if (item.slug == norm) return item;
     }
-    return XSiteIcon.google;
+    return XSiteIcon.defaultIcon;
   }
 }
 
@@ -155,7 +169,8 @@ class XPalette extends ThemeExtension<XPalette> {
   final Color statusWarning;
   final Color statusError;
 
-  bool get isDark => themeMode != XThemeMode.light;
+  bool get isDark =>
+      themeMode == XThemeMode.dim || themeMode == XThemeMode.lightsOut;
 
   factory XPalette.of(
     XThemeMode mode, [
@@ -166,9 +181,10 @@ class XPalette extends ThemeExtension<XPalette> {
     final onAccent = accentChoice.onColor;
 
     switch (mode) {
+      case XThemeMode.system:
       case XThemeMode.light:
         return XPalette(
-          themeMode: mode,
+          themeMode: XThemeMode.light,
           accentColor: accentChoice,
           surface: const Color(0xFFFFFFFF),
           surfaceElevated: const Color(0xFFF7F9F9),
@@ -358,6 +374,11 @@ class XPalette extends ThemeExtension<XPalette> {
 }
 
 extension XPaletteBuildContext on BuildContext {
-  XPalette get xPalette =>
-      Theme.of(this).extension<XPalette>() ?? XPalette.of(XThemeMode.dim);
+  XPalette get xPalette {
+    final ext = Theme.of(this).extension<XPalette>();
+    if (ext != null) return ext;
+    return Theme.of(this).brightness == Brightness.dark
+        ? XPalette.of(XThemeMode.lightsOut)
+        : XPalette.of(XThemeMode.light);
+  }
 }

@@ -1644,14 +1644,14 @@ class FeedTaxonomy {
     required this.lenses,
   });
 
-  /// Default server hide_mask: commercial_ad (1) | secondhand_sublease (4) | closed_tombstone (8) = 13.
-  static const int kDefaultHideMask = 1 | 4 | 8;
-
-  /// One-tap clean-stream preset: default + water_spam (32) + coord_utility (64) = 109.
-  static const int kCleanStreamHideMask = 1 | 4 | 8 | 32 | 64;
-
   /// All 7 hide_mask bits enabled.
   static const int kAllHideMask = 0x7F;
+
+  /// Default server hide_mask: all 7 tag filters enabled (127).
+  static const int kDefaultHideMask = kAllHideMask;
+
+  /// One-tap clean-stream preset: commercial_ad + secondhand + closed + water + coord = 109.
+  static const int kCleanStreamHideMask = 1 | 4 | 8 | 32 | 64;
 
   final List<TaxonomyTagSpec> tags;
   final List<TaxonomyTopicGroup> topicGroups;
@@ -1699,6 +1699,7 @@ class FeedTaxonomy {
         bit: 1 << 1,
         slug: 'job_referral',
         label: '内推招聘',
+        defaultHidden: true,
       ),
       TaxonomyTagSpec(
         bit: 1 << 2,
@@ -1716,16 +1717,19 @@ class FeedTaxonomy {
         bit: 1 << 4,
         slug: 'price_shopping_qa',
         label: '问价避坑',
+        defaultHidden: true,
       ),
       TaxonomyTagSpec(
         bit: 1 << 5,
         slug: 'water_spam',
         label: '灌水/散水',
+        defaultHidden: true,
       ),
       TaxonomyTagSpec(
         bit: 1 << 6,
         slug: 'coord_utility',
         label: '撮合/跑腿事务',
+        defaultHidden: true,
       ),
     ],
     topicGroups: <TaxonomyTopicGroup>[

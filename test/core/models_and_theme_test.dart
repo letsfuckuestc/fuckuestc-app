@@ -322,6 +322,54 @@ void main() {
       expect(light.lerp(black, 0.5).themeMode, XThemeMode.lightsOut);
     });
 
+    test('default icon (boatInk), theme (system -> light/lightsOut), rec reason & tag hide mask (127)',
+        () async {
+      // 1) Default site icon: 水墨纸船 (boatInk)
+      expect(XSiteIcon.defaultIcon, XSiteIcon.boatInk);
+      expect(XSiteIcon.defaultIcon.slug, 'boat-ink');
+      expect(XSiteIcon.fromSlug(null), XSiteIcon.boatInk);
+      expect(XSiteIcon.fromSlug('unknown-slug'), XSiteIcon.boatInk);
+      const defaultPrefs = ReadingPreferences();
+      expect(defaultPrefs.siteIconStyle, 'boat-ink');
+      expect(defaultPrefs.showRecommendationReason, isFalse);
+
+      // 2) Default theme: Follow System (Light #FFFFFF / Pure Black #000000)
+      expect(XThemeMode.fromStorageKey(null), XThemeMode.system);
+      expect(XThemeMode.fromStorageKey('unknown'), XThemeMode.system);
+      expect(await MemoryLocalStore().readThemeMode(), XThemeMode.system);
+      expect(
+        XThemeMode.system.resolveForBrightness(Brightness.light),
+        XThemeMode.light,
+      );
+      expect(
+        XThemeMode.system.resolveForBrightness(Brightness.dark),
+        XThemeMode.lightsOut,
+      );
+      expect(
+        XPalette.of(XThemeMode.system.resolveForBrightness(Brightness.light))
+            .surface,
+        const Color(0xFFFFFFFF),
+      );
+      expect(
+        XPalette.of(XThemeMode.system.resolveForBrightness(Brightness.dark))
+            .surface,
+        const Color(0xFF000000),
+      );
+
+      // 3) Default tag hide mask: all 7 tags hidden (0x7F == 127)
+      expect(FeedTaxonomy.kDefaultHideMask, 127);
+      expect(FeedTaxonomy.kDefaultHideMask, FeedTaxonomy.kAllHideMask);
+      expect(FeedTaxonomy.defaults.tags, hasLength(7));
+      expect(
+        FeedTaxonomy.defaults.tags.every((t) => t.defaultHidden),
+        isTrue,
+      );
+      final combinedMask = FeedTaxonomy.defaults.tags
+          .where((t) => t.defaultHidden)
+          .fold<int>(0, (acc, t) => acc | t.bit);
+      expect(combinedMask, 127);
+    });
+
     testWidgets('motion tokens and kReducedMotionGate respect MediaQuery',
         (tester) async {
       expect(kPressDuration, const Duration(milliseconds: 120));

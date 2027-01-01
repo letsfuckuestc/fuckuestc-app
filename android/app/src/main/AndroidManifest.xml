@@ -37,7 +37,7 @@
         <!-- Dynamic launcher icon aliases matching the 9 official Web site icons -->
         <activity-alias
             android:name=".LauncherGoogle"
-            android:enabled="true"
+            android:enabled="false"
             android:exported="true"
             android:label="清水河畔"
             android:icon="@mipmap/ic_launcher_google"
@@ -76,7 +76,7 @@
         </activity-alias>
         <activity-alias
             android:name=".LauncherBoatInk"
-            android:enabled="false"
+            android:enabled="true"
             android:exported="true"
             android:label="清水河畔"
             android:icon="@mipmap/ic_launcher_boat_ink"

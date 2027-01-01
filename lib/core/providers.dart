@@ -155,7 +155,7 @@ final xThemeModeProvider =
 });
 
 class XThemeModeNotifier extends StateNotifier<XThemeMode> {
-  XThemeModeNotifier(this._store) : super(XThemeMode.dim) {
+  XThemeModeNotifier(this._store) : super(XThemeMode.system) {
     unawaited(_hydrate());
   }
 
@@ -526,7 +526,11 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
           );
         },
       );
-      if (!mounted) return;
+      if (!mounted ||
+          token.isCancelled ||
+          !identical(_downloadCancelToken, token)) {
+        return;
+      }
       state = state.copyWith(
         status: AppUpdateStatus.readyToInstall,
         bytesPerSecond: 0,

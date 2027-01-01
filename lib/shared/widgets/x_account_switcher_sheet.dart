@@ -301,7 +301,9 @@ class _HepanAccountSwitcherBodyState
               contentPadding: const EdgeInsets.symmetric(horizontal: 16),
               leading: Icon(Icons.add_circle_outline_rounded, color: palette.accent),
               title: Text(
-                '添加或管理河畔账号（${session.bbsBindings.length}/${session.bootstrap?.maxBbsBindings ?? 5}）',
+                (session.bootstrap?.hasMaxBbsBindings ?? false)
+                    ? '添加或管理河畔账号（${session.bbsBindings.length}/${session.bootstrap!.maxBbsBindings}）'
+                    : '添加或管理河畔账号（已绑 ${session.bbsBindings.length} 个）',
                 style: TextStyle(
                   fontSize: 14.5,
                   fontWeight: FontWeight.w700,

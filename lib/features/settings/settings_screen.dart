@@ -473,7 +473,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen>
                                   ? '服务端已保存河畔密码，可直接点赞/回复，免每台设备重登'
                                   : (session.hepanSession != null
                                       ? '本机 IP 直发赞 / 踩 / 回复'
-                                      : '前往管理云端河畔绑定或本机直连会话（最多 5 个账号）'),
+                                      : '前往管理云端河畔绑定或本机直连会话（支持多账号切换）'),
                             ),
                             trailing: Row(
                               mainAxisSize: MainAxisSize.min,

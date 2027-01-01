@@ -876,7 +876,7 @@ class _KeepaliveTabPanel extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
           child: Text(
-            '本机保活已强制纯 IPv4 复用 /forum.php 会话（规避 5G/校园网 IPv6 频繁重置 sid），云端保活由服务端固定 IPv4 独立错峰运行；小时数按原站累计满 60 分钟结算。'
+            '本机保活已强制纯 IPv4 复用 /forum.php 会话（约 2 分钟周期，规避 IPv6 频繁重置 sid），云端保活由服务端固定 IPv4 独立错峰运行；每小时自动触发原站小时数结算，点「立即检测并同步时长」可立即刷新小时数。'
             '${hasMultipleAccounts ? '\n多账号模式下，上方切换仅用于分别查看/配置各账号，不会暂停其他账号的挂时长。' : ''}',
             style: TextStyle(
               fontSize: 12.5,

@@ -180,7 +180,7 @@ class AppBootstrap {
     required this.user,
     this.bbsBinding,
     this.bbsBindings = const <BbsBindingInfo>[],
-    this.maxBbsBindings = 5,
+    this.maxBbsBindings,
     this.likedCount = 0,
     this.followingCount = 0,
     this.bookmarkCount = 0,
@@ -192,13 +192,15 @@ class AppBootstrap {
   final AppUser user;
   final BbsBindingInfo? bbsBinding;
   final List<BbsBindingInfo> bbsBindings;
-  final int maxBbsBindings;
+  final int? maxBbsBindings;
   final int likedCount;
   final int followingCount;
   final int bookmarkCount;
   final bool replyEnabled;
   final bool clientReportEnabled;
   final bool isTrustedReporter;
+
+  bool get hasMaxBbsBindings => (maxBbsBindings ?? 0) > 0;
 
   /// Effective ordered bindings list (active/primary first), guaranteeing
   /// backwards-compatibility even when only singular [bbsBinding] was set.
@@ -230,11 +232,12 @@ class AppBootstrap {
             : const <BbsBindingInfo>[]);
     final resolvedPrimary = parsedSingle ??
         (effectiveList.isNotEmpty ? effectiveList.first : null);
+    final rawMaxBbs = jsonInt(json['max_bbs_bindings']);
     return AppBootstrap(
       user: AppUser.fromJson(userMap),
       bbsBinding: resolvedPrimary,
       bbsBindings: effectiveList,
-      maxBbsBindings: jsonIntOr(json['max_bbs_bindings'], 5),
+      maxBbsBindings: (rawMaxBbs != null && rawMaxBbs > 0) ? rawMaxBbs : null,
       likedCount: jsonIntOr(json['liked_count'], 0),
       followingCount: jsonIntOr(json['following_count'], 0),
       bookmarkCount: jsonIntOr(json['bookmark_count'], 0),
@@ -1043,18 +1046,19 @@ class BbsBindingStatusResponse {
   const BbsBindingStatusResponse({
     this.binding,
     this.bindings = const <BbsBindingInfo>[],
-    this.maxBindings = 5,
+    this.maxBindings,
     this.replyEnabled = true,
     this.passwordSaveAllowed = true,
   });
 
   final BbsBindingInfo? binding;
   final List<BbsBindingInfo> bindings;
-  final int maxBindings;
+  final int? maxBindings;
   final bool replyEnabled;
   final bool passwordSaveAllowed;
 
   bool get isBound => binding != null && binding!.bbsUid > 0;
+  bool get hasBindingLimit => (maxBindings ?? 0) > 0;
 
   List<BbsBindingInfo> get effectiveBindings {
     if (bindings.isNotEmpty) return bindings;
@@ -1083,11 +1087,13 @@ class BbsBindingStatusResponse {
         : (parsedBinding != null
             ? <BbsBindingInfo>[parsedBinding]
             : const <BbsBindingInfo>[]);
+    final rawMaxBindings = jsonInt(json['max_bindings']);
     return BbsBindingStatusResponse(
       binding: parsedBinding ??
           (effectiveList.isNotEmpty ? effectiveList.first : null),
       bindings: effectiveList,
-      maxBindings: jsonIntOr(json['max_bindings'], 5),
+      maxBindings:
+          (rawMaxBindings != null && rawMaxBindings > 0) ? rawMaxBindings : null,
       replyEnabled: jsonBool(json['reply_enabled'], fallback: true),
       passwordSaveAllowed: jsonBool(
         json['password_save_allowed'] ?? json['allow_save_password'],

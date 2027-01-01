@@ -766,7 +766,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('云端河畔绑定（2/5 · 可切换多账号）'), findsOneWidget);
+      expect(find.text('云端河畔绑定（已绑 2 个 · 可切换多账号）'), findsOneWidget);
+      expect(find.text('+ 添加账号'), findsOneWidget);
       expect(find.text('切换为主账号'), findsOneWidget);
       expect(find.textContaining('本机直连会话（2 个'), findsOneWidget);
 
@@ -855,6 +856,140 @@ void main() {
       await tester.tap(find.text('@beta'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
+    });
+
+    test(
+        'pingLegacyOnlineKeepalive preserves ulastactivity on normal ping, flushes on demand, and falls back on HTTP 500',
+        () async {
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      await vault.writeHepanSession(
+        _session(
+          309110,
+          'CheemsaDoge',
+          auth: 'tok_309110',
+          cookie:
+              'v3hW_2132_auth=ok; v3hW_2132_sid=OLD1; v3hW_2132_ulastactivity=orig_valid_tok_1234',
+        ),
+      );
+      final seenCookies = <String>[];
+      var callIdx = 0;
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'https://bbs.uestc.edu.cn',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      )..httpClientAdapter = _MockAdapter((options) async {
+          seenCookies.add('${options.headers['Cookie'] ?? ''}');
+          callIdx++;
+          if (callIdx == 1) {
+            // Normal ping: server sends a 6h ulastactivity refresh + new sid
+            return _htmlBody(
+              "<script>var discuz_uid = '309110';</script>",
+              extraHeaders: <String, List<String>>{
+                'set-cookie': <String>[
+                  'v3hW_2132_sid=SID_NORMAL; path=/',
+                  'v3hW_2132_ulastactivity=six_hour_refresh_abcdef; path=/',
+                ],
+              },
+            );
+          }
+          if (callIdx == 2) {
+            // Explicit flush ping: succeeds and returns fresh encoded ulastactivity
+            return _htmlBody(
+              "<script>var discuz_uid = '309110';</script>",
+              extraHeaders: <String, List<String>>{
+                'set-cookie': <String>[
+                  'v3hW_2132_sid=SID_FLUSH; path=/',
+                  'v3hW_2132_ulastactivity=fresh_flushed_tok_987654; path=/',
+                ],
+              },
+            );
+          }
+          if (callIdx == 3) {
+            // Explicit flush ping returning HTTP 500 -> should fall back once with unmodified cookie
+            return _htmlBody('php error', statusCode: 500);
+          }
+          return _htmlBody(
+            "<script>var discuz_uid = '309110';</script>",
+            extraHeaders: <String, List<String>>{
+              'set-cookie': <String>[
+                'v3hW_2132_sid=SID_FALLBACK; path=/',
+              ],
+            },
+          );
+        });
+      final client = HepanDirectClient(
+        config: const AppConfig(),
+        vault: vault,
+        dio: dio,
+      );
+
+      // 1) Normal ping preserves orig_valid_tok_1234
+      await client.pingLegacyOnlineKeepalive(bbsUid: 309110);
+      final afterNormal = await vault.readHepanSessionByUid(309110);
+      expect(afterNormal!.cookie, contains('v3hW_2132_sid=SID_NORMAL'));
+      expect(
+        afterNormal.cookie,
+        contains('v3hW_2132_ulastactivity=orig_valid_tok_1234'),
+      );
+
+      // 2) Flush ping sends ulastactivity=1 and persists fresh encoded token
+      await client.pingLegacyOnlineKeepalive(
+        bbsUid: 309110,
+        syncOltimeFlush: true,
+      );
+      expect(seenCookies[1], contains('v3hW_2132_ulastactivity=1'));
+      final afterFlush = await vault.readHepanSessionByUid(309110);
+      expect(afterFlush!.cookie, contains('v3hW_2132_sid=SID_FLUSH'));
+      expect(
+        afterFlush.cookie,
+        contains('v3hW_2132_ulastactivity=fresh_flushed_tok_987654'),
+      );
+
+      // 3) Flush ping hitting HTTP 500 automatically retries unmodified cookie and never stores "1"
+      await client.pingLegacyOnlineKeepalive(
+        bbsUid: 309110,
+        syncOltimeFlush: true,
+      );
+      expect(seenCookies[2], contains('v3hW_2132_ulastactivity=1'));
+      expect(
+        seenCookies[3],
+        contains('v3hW_2132_ulastactivity=fresh_flushed_tok_987654'),
+      );
+      final afterFallback = await vault.readHepanSessionByUid(309110);
+      expect(afterFallback!.cookie, contains('v3hW_2132_sid=SID_FALLBACK'));
+      expect(
+        afterFallback.cookie,
+        contains('v3hW_2132_ulastactivity=fresh_flushed_tok_987654'),
+      );
+    });
+
+    test('unlimited bindings model parses null max_bindings cleanly', () {
+      final boot = AppBootstrap.fromJson(<String, dynamic>{
+        'user': <String, dynamic>{'id': 1, 'username': 'tester'},
+        'max_bbs_bindings': null,
+        'bbs_bindings': List<Map<String, dynamic>>.generate(
+          7,
+          (i) => <String, dynamic>{
+            'id': i + 1,
+            'bbs_uid': 300001 + i,
+            'bbs_username': 'acct_$i',
+            'is_primary': i == 0,
+            'cred_status': 'valid',
+          },
+        ),
+      });
+      expect(boot.maxBbsBindings, isNull);
+      expect(boot.hasMaxBbsBindings, isFalse);
+      expect(boot.bbsBindings.length, 7);
+
+      final resp = BbsBindingStatusResponse.fromJson(<String, dynamic>{
+        'max_bindings': null,
+        'bindings': boot.bbsBindings.map((b) => b.toJson()).toList(),
+      });
+      expect(resp.maxBindings, isNull);
+      expect(resp.hasBindingLimit, isFalse);
+      expect(resp.effectiveBindings.length, 7);
     });
   });
 }

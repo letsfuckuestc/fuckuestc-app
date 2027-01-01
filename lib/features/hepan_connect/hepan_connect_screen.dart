@@ -97,7 +97,7 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
           _cloudStatus = BbsBindingStatusResponse(
             binding: session.bbsBinding,
             bindings: session.bbsBindings,
-            maxBindings: session.bootstrap?.maxBbsBindings ?? 5,
+            maxBindings: session.bootstrap?.maxBbsBindings,
           );
           if (session.bbsBinding != null) {
             _cloudShowPublic = session.bbsBinding!.showBbsAccount;
@@ -697,9 +697,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
             _cloudStatus!.effectiveBindings.isNotEmpty
         ? _cloudStatus!.effectiveBindings
         : authState.bbsBindings;
-    final maxBindings = _cloudStatus?.maxBindings ??
-        authState.bootstrap?.maxBbsBindings ??
-        5;
+    final maxBindings = _cloudStatus != null
+        ? _cloudStatus!.maxBindings
+        : authState.bootstrap?.maxBbsBindings;
     final binding = _cloudStatus?.binding ??
         authState.bbsBinding ??
         (bindings.isNotEmpty ? bindings.first : null);
@@ -814,8 +814,10 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     XPalette palette, {
     required BbsBindingInfo? binding,
     required List<BbsBindingInfo> bindings,
-    required int maxBindings,
+    required int? maxBindings,
   }) {
+    final hasLimit = maxBindings != null && maxBindings > 0;
+    final canAddMore = !hasLimit || bindings.length < maxBindings;
     final savedPw = binding?.savedPasswordEnabled ?? false;
     final hasSession = binding?.hasServerSession ?? false;
     final dotColor = binding == null
@@ -854,7 +856,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                 Expanded(
                   child: Text(
                     bindings.length > 1
-                        ? '云端河畔绑定（${bindings.length}/$maxBindings · 可切换多账号）'
+                        ? (hasLimit
+                            ? '云端河畔绑定（${bindings.length}/$maxBindings · 可切换多账号）'
+                            : '云端河畔绑定（已绑 ${bindings.length} 个 · 可切换多账号）')
                         : (binding != null
                             ? '云端河畔绑定：@${binding.bbsUsername} · UID ${binding.bbsUid}'
                             : '云端河畔绑定：未绑定'),
@@ -866,7 +870,7 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                     ),
                   ),
                 ),
-                if (bindings.length < maxBindings)
+                if (canAddMore)
                   TextButton(
                     style: TextButton.styleFrom(
                       visualDensity: VisualDensity.compact,
@@ -945,7 +949,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
               )
             else
               Text(
-                '最多支持绑定 $maxBindings 个清水河畔账号并随时一键切换；各账号的挂时长与自动水水相互独立运行。',
+                hasLimit
+                    ? '最多支持绑定 $maxBindings 个清水河畔账号并随时一键切换；各账号的挂时长与自动水水相互独立运行。'
+                    : '支持绑定多个清水河畔账号并随时一键切换（不限数量）；各账号的挂时长与自动水水相互独立运行。',
                 style: TextStyle(
                   fontSize: 12.5,
                   height: 1.45,
@@ -1394,8 +1400,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
     XPalette palette, {
     required BbsBindingInfo? binding,
     required List<BbsBindingInfo> bindings,
-    required int maxBindings,
+    required int? maxBindings,
   }) {
+    final hasLimit = maxBindings != null && maxBindings > 0;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
       child: Column(
@@ -1510,7 +1517,9 @@ class _HepanConnectScreenState extends ConsumerState<HepanConnectScreen>
                   : Text(
                       bindings.isEmpty
                           ? '验证并绑定到云端账号'
-                          : '验证并添加 / 更新河畔绑定（${bindings.length}/$maxBindings）',
+                          : (hasLimit
+                              ? '验证并添加 / 更新河畔绑定（${bindings.length}/$maxBindings）'
+                              : '验证并添加 / 更新河畔绑定（已绑 ${bindings.length} 个）'),
                     ),
             ),
           ),

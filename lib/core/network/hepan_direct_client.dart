@@ -1102,25 +1102,66 @@ class HepanDirectClient {
     );
   }
 
-  static String _mergeSetCookies(String existing, List<String> setCookies) {
+  static Map<String, String> _parseCookieHeader(String existing) {
     final map = <String, String>{};
     for (final seg in existing.split(';')) {
       final idx = seg.indexOf('=');
       if (idx <= 0) continue;
       final k = seg.substring(0, idx).trim();
       final v = seg.substring(idx + 1).trim();
-      if (k.isNotEmpty && !_headerUnsafeRe.hasMatch(k) && !_headerUnsafeRe.hasMatch(v)) {
+      if (k.isNotEmpty &&
+          !_headerUnsafeRe.hasMatch(k) &&
+          !_headerUnsafeRe.hasMatch(v)) {
         map[k] = v;
       }
     }
+    return map;
+  }
+
+  static String _resolveUlastactivityCookieName(Map<String, String> pairs) {
+    for (final k in pairs.keys) {
+      if (k.toLowerCase().endsWith('_ulastactivity')) return k;
+    }
+    for (final suffix in const <String>['_sid', '_auth', '_lastact', '_saltkey']) {
+      for (final k in pairs.keys) {
+        if (k.toLowerCase().endsWith(suffix)) {
+          return '${k.substring(0, k.length - suffix.length)}_ulastactivity';
+        }
+      }
+    }
+    return 'v3hW_2132_ulastactivity';
+  }
+
+  static String _mergeSetCookies(
+    String existing,
+    List<String> setCookies, {
+    bool preserveUlastactivity = false,
+    bool skipPlaceholderUlastactivity = false,
+  }) {
+    final orig = _parseCookieHeader(existing);
+    final map = Map<String, String>.from(orig);
     for (final raw in setCookies) {
       final firstPart = raw.split(';').first.trim();
       final idx = firstPart.indexOf('=');
       if (idx <= 0) continue;
       final k = firstPart.substring(0, idx).trim();
       final v = firstPart.substring(idx + 1).trim();
-      if (k.isEmpty || _headerUnsafeRe.hasMatch(k) || _headerUnsafeRe.hasMatch(v)) {
+      if (k.isEmpty ||
+          _headerUnsafeRe.hasMatch(k) ||
+          _headerUnsafeRe.hasMatch(v)) {
         continue;
+      }
+      final isUlast = k.toLowerCase().endsWith('_ulastactivity');
+      if (isUlast) {
+        if (skipPlaceholderUlastactivity && (v == '1' || v.length < 8)) {
+          continue;
+        }
+        if (preserveUlastactivity &&
+            orig.containsKey(k) &&
+            orig[k]!.isNotEmpty &&
+            orig[k] != '1') {
+          continue;
+        }
       }
       if (v.toLowerCase() == 'deleted') {
         map.remove(k);
@@ -1143,31 +1184,55 @@ class HepanDirectClient {
   }
 
   /// Sends a lightweight legacy Discuz PHP request (`GET /forum.php`) over
-  /// IPv4-only TCP from the user's own device IP to accrue `common_onlinetime`,
-  /// merging any refreshed `Set-Cookie` headers (`v3hW_*_sid`, `ulastactivity`).
+  /// IPv4-only TCP from the user's own device IP to accrue `common_onlinetime`.
   ///
-  /// Passing [bbsUid] targets that specific local direct account independently
-  /// of which account is currently active in the UI.
-  Future<void> pingLegacyOnlineKeepalive({int? bbsUid}) {
+  /// Discuz! X `discuz_session::updatesession()` refreshes `*_ulastactivity`
+  /// every 6h (>21600s) but ONLY syncs `common_onlinetime.total` into
+  /// `common_member_count.oltime` when `>43200s` (12h). Normal heartbeats
+  /// preserve existing `*_ulastactivity`, while periodic [syncOltimeFlush]
+  /// pings trigger Discuz's `oltime` settlement and store the fresh returned
+  /// `*_ulastactivity` (with automatic HTTP 5xx fallback to unmodified cookies).
+  Future<void> pingLegacyOnlineKeepalive({
+    int? bbsUid,
+    bool syncOltimeFlush = false,
+  }) {
     final kaDio = _resolveKeepaliveDio();
     return _withSessionRetry(
       targetBbsUid: bbsUid,
       run: (session) async {
-        final resp = await _sendDirect(
-          () => kaDio.get<dynamic>(
-            '/forum.php',
-            options: Options(
-              headers: <String, String>{
-                'Accept':
-                    'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-                'Cookie': session.cookie,
-                'Referer': '${config.normalizedHepanOrigin}/forum.php',
-              },
-              responseType: ResponseType.plain,
+        Future<Response<dynamic>> sendOnce(bool doFlush) {
+          var cookieHeader = session.cookie;
+          if (doFlush) {
+            final pairs = _parseCookieHeader(session.cookie);
+            final ulastKey = _resolveUlastactivityCookieName(pairs);
+            pairs[ulastKey] = '1';
+            cookieHeader =
+                pairs.entries.map((e) => '${e.key}=${e.value}').join('; ');
+          }
+          return _sendDirect(
+            () => kaDio.get<dynamic>(
+              '/forum.php',
+              options: Options(
+                headers: <String, String>{
+                  'Accept':
+                      'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                  'Cookie': cookieHeader,
+                  'Referer': '${config.normalizedHepanOrigin}/forum.php',
+                },
+                responseType: ResponseType.plain,
+              ),
             ),
-          ),
-        );
-        final status = resp.statusCode ?? 0;
+          );
+        }
+
+        var usedFlush = syncOltimeFlush;
+        var resp = await sendOnce(usedFlush);
+        var status = resp.statusCode ?? 0;
+        if (usedFlush && status >= 500) {
+          usedFlush = false;
+          resp = await sendOnce(false);
+          status = resp.statusCode ?? 0;
+        }
         if (status == 401 || status == 403 || (status >= 300 && status < 400)) {
           throw const HepanSessionExpiredException();
         }
@@ -1201,7 +1266,12 @@ class HepanDirectClient {
 
         final setCookies = resp.headers['set-cookie'] ?? const <String>[];
         if (setCookies.isNotEmpty) {
-          final merged = _mergeSetCookies(session.cookie, setCookies);
+          final merged = _mergeSetCookies(
+            session.cookie,
+            setCookies,
+            preserveUlastactivity: !usedFlush,
+            skipPlaceholderUlastactivity: usedFlush,
+          );
           if (merged.isNotEmpty && merged != session.cookie) {
             final current = await vault.readHepanSessionByUid(session.bbsUid);
             if (current != null &&

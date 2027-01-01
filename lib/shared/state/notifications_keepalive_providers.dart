@@ -176,6 +176,7 @@ class LocalKeepalivePoolNotifier
           for (final uid in removed) {
             _timers.remove(uid)?.cancel();
             _lastProfileCheckedSec.remove(uid);
+            _lastFlushSec.remove(uid);
             nextMap.remove(uid);
           }
           state = Map<int, LocalKeepaliveState>.unmodifiable(nextMap);
@@ -191,6 +192,7 @@ class LocalKeepalivePoolNotifier
   ProviderSubscription<AuthSessionState>? _authSub;
   final Map<int, Timer> _timers = <int, Timer>{};
   final Map<int, int> _lastProfileCheckedSec = <int, int>{};
+  final Map<int, int> _lastFlushSec = <int, int>{};
   bool _hydrated = false;
 
   LocalKeepaliveState stateForUid(int bbsUid) =>
@@ -278,7 +280,7 @@ class LocalKeepalivePoolNotifier
     final cur = stateForUid(bbsUid);
     if (!mounted || !cur.enabled) return;
     final delaySec = immediateDelaySeconds ??
-        (cur.intervalSeconds + _rng.nextInt(31) - 15).clamp(180, 260);
+        (cur.intervalSeconds + _rng.nextInt(21) - 10).clamp(120, 240);
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     _put(bbsUid, cur.copyWith(nextPingAt: nowSec + delaySec));
     _timers[bbsUid] = Timer(Duration(seconds: delaySec), () {
@@ -326,11 +328,23 @@ class LocalKeepalivePoolNotifier
     _put(bbsUid, cur.copyWith(pinging: true, lastError: ''));
     final nowSec = DateTime.now().millisecondsSinceEpoch ~/ 1000;
     final hepan = _ref.read(hepanDirectClientProvider);
+    final lastFlush = _lastFlushSec[bbsUid] ?? 0;
+    final shouldFlush = (forceProfileRefresh && (nowSec - lastFlush) >= 120) ||
+        lastFlush <= 0 ||
+        (nowSec - lastFlush) >= 3600;
     try {
-      await hepan.pingLegacyOnlineKeepalive(bbsUid: bbsUid);
+      await hepan.pingLegacyOnlineKeepalive(
+        bbsUid: bbsUid,
+        syncOltimeFlush: shouldFlush,
+      );
+      if (shouldFlush) {
+        // Advance cooldown even after a 5xx fallback to avoid repeating 5xx probes every ~135s.
+        _lastFlushSec[bbsUid] = nowSec;
+      }
       var onlineHours = stateForUid(bbsUid).onlineHours;
       final lastChecked = _lastProfileCheckedSec[bbsUid] ?? 0;
       if (forceProfileRefresh ||
+          shouldFlush ||
           lastChecked <= 0 ||
           (nowSec - lastChecked) >= 900) {
         try {

@@ -861,5 +861,79 @@ void main() {
       expect(sw.onChanged, isNotNull);
       expect(tester.takeException(), isNull);
     });
+
+    test(
+        'FuckUestcClient.fetchNotifications defaults to DB-only (no refresh=1) and forwards refresh=1 on manual sync',
+        () async {
+      final seenQueries = <Map<String, dynamic>>[];
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'https://bbs.fuckuestc.com',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      )..httpClientAdapter = _MockAdapter((options) async {
+          seenQueries.add(Map<String, dynamic>.from(options.queryParameters));
+          final isRefresh = options.queryParameters['refresh'] == '1';
+          return _jsonBody(<String, dynamic>{
+            'ok': true,
+            'kind': options.queryParameters['kind'] ?? 'all',
+            'page': 1,
+            'page_size': 20,
+            'total': 1,
+            'has_more': false,
+            'unread_total': 2,
+            'counts': <String, dynamic>{
+              'total': 2,
+              'posts': 2,
+              'system': 0,
+              'chat': 0,
+              'by_kind': <String, dynamic>{'reply': 2},
+            },
+            'items': <dynamic>[
+              <String, dynamic>{
+                'id': 8801,
+                'kind': 'reply',
+                'unread': true,
+                'author': '畔友',
+                'author_id': 77,
+                'dateline': 1798785000,
+                'thread_id': 2513226,
+                'post_id': 41990001,
+                'subject': '测试帖',
+                'summary': '数据库秒读',
+                'archived': true,
+                'local_url': '/thread/2513226#post-41990001',
+              },
+            ],
+            'chats': <dynamic>[],
+            'synced_at': 1798785100,
+            'from_db': !isRefresh,
+          });
+        });
+
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      final client = FuckUestcClient(
+        config: const AppConfig(),
+        oauthService: OAuthService(
+          config: const AppConfig(),
+          vault: vault,
+          dio: dio,
+        ),
+        dio: dio,
+      );
+
+      final dbPage = await client.fetchNotifications(kind: 'reply');
+      expect(seenQueries.first.containsKey('refresh'), isFalse);
+      expect(dbPage.fromDb, isTrue);
+      expect(dbPage.syncedAt, 1798785100);
+      expect(dbPage.items.single.id, 8801);
+
+      final livePage = await client.fetchNotifications(
+        kind: 'reply',
+        refresh: true,
+      );
+      expect(seenQueries.last['refresh'], '1');
+      expect(livePage.fromDb, isFalse);
+    });
   });
 }

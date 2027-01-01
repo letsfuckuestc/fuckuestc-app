@@ -1222,19 +1222,24 @@ class FuckUestcClient {
       newChats: chats,
       bbsBound: jsonBool(data['bbs_bound']),
       credValid: jsonBool(data['cred_valid']),
+      syncedAt: jsonIntOr(data['synced_at'], 0),
+      fromDb: jsonBool(data['from_db']),
     );
   }
 
-  /// `GET /api/bbs/notifications` — cloud fallback for paginated notifications.
+  /// `GET /api/bbs/notifications` — DB-backed server snapshot by default
+  /// (`refresh: false`), or explicit upstream pull when `refresh: true`.
   Future<HepanNotificationsPage> fetchNotifications({
     String kind = 'all',
     int page = 1,
+    bool refresh = false,
   }) async {
     final data = await getJsonMap(
       '/api/bbs/notifications',
       queryParameters: <String, dynamic>{
         'kind': kind,
         'page': page.clamp(1, 500),
+        if (refresh) 'refresh': '1',
       },
     );
     final counts = HepanNotificationCounts.fromServerJson(
@@ -1260,6 +1265,8 @@ class FuckUestcClient {
       counts: counts,
       items: items,
       chats: chats,
+      syncedAt: jsonIntOr(data['synced_at'], 0),
+      fromDb: jsonBool(data['from_db']),
     );
   }
 

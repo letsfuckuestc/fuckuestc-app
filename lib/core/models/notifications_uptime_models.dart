@@ -366,6 +366,8 @@ class HepanNotificationsSummary {
     this.viaDirect = false,
     this.bbsBound = true,
     this.credValid = true,
+    this.syncedAt = 0,
+    this.fromDb = false,
   });
 
   final int unreadTotal;
@@ -375,6 +377,8 @@ class HepanNotificationsSummary {
   final bool viaDirect;
   final bool bbsBound;
   final bool credValid;
+  final int syncedAt;
+  final bool fromDb;
 }
 
 @immutable
@@ -390,6 +394,8 @@ class HepanNotificationsPage {
     this.items = const <HepanNotificationItem>[],
     this.chats = const <HepanChatPreview>[],
     this.viaDirect = false,
+    this.syncedAt = 0,
+    this.fromDb = false,
   });
 
   final String kind;
@@ -402,6 +408,8 @@ class HepanNotificationsPage {
   final List<HepanNotificationItem> items;
   final List<HepanChatPreview> chats;
   final bool viaDirect;
+  final int syncedAt;
+  final bool fromDb;
 }
 
 @immutable

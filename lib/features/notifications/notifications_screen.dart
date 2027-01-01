@@ -58,7 +58,10 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     });
   }
 
-  Future<void> _load({bool resetPage = false}) async {
+  Future<void> _load({
+    bool resetPage = false,
+    bool forceRefresh = false,
+  }) async {
     if (resetPage) _page = 1;
     final gen = ++_loadGen;
     final reqKind = _activeKind;
@@ -84,19 +87,47 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       _loading = true;
       _error = null;
       _needsAuth = false;
-      if (switchingView) {
+      // Only clear previous list during tab switches when NOT doing an instant
+      // cloud DB read, preventing jarring skeleton flashes on <20ms tab switches.
+      if (switchingView && (!hasCloud || forceRefresh)) {
         _data = null;
       }
     });
 
     HepanNotificationsPage? result;
     String? errMsg;
+    var cloudExpired = false;
     var expired = false;
     final directMatchesActive = hasDirect &&
         (auth.boundBbsUid == null ||
             auth.hepanSession!.bbsUid == auth.boundBbsUid);
 
-    if (directMatchesActive) {
+    // 1. Prefer server DB-backed notification snapshot when cloud-bound:
+    //    default reads (`refresh: false`) hit SQLite instantaneously without
+    //    live upstream fetches; explicit pull-to-refresh / button passes `refresh: true`.
+    if (hasCloud) {
+      try {
+        result = await ref.read(fuckUestcClientProvider).fetchNotifications(
+              kind: reqKind,
+              page: reqPage,
+              refresh: forceRefresh,
+            );
+      } on FuckUestcApiException catch (e) {
+        cloudExpired = e.statusCode == 428 ||
+            e.code == 'BBS_CRED_EXPIRED' ||
+            e.code == 'NOT_BOUND';
+        if (cloudExpired && !directMatchesActive) {
+          expired = true;
+        }
+        errMsg = e.message;
+      } catch (e) {
+        errMsg = '读取云端通知失败：$e';
+      }
+    }
+
+    // 2. Device-local direct session fallback ONLY when it belongs to the active
+    //    Hepan UID (or no cloud binding exists), preventing cross-account leakage.
+    if (result == null && directMatchesActive && !expired) {
       try {
         result = await ref
             .read(hepanDirectClientProvider)
@@ -105,39 +136,14 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         unawaited(
           ref.read(authSessionProvider.notifier).refreshHepanSession(),
         );
-        if (!hasCloud) {
+        if (!hasCloud || cloudExpired) {
           expired = true;
           errMsg = e.message;
         }
       } catch (e) {
-        if (!hasCloud) errMsg = '直连拉取原站通知失败：$e';
-      }
-    }
-
-    if (result == null && hasCloud && !expired) {
-      try {
-        result = await ref
-            .read(fuckUestcClientProvider)
-            .fetchNotifications(kind: reqKind, page: reqPage);
-      } on FuckUestcApiException catch (e) {
-        expired = e.statusCode == 428 ||
-            e.code == 'BBS_CRED_EXPIRED' ||
-            e.code == 'NOT_BOUND';
-        errMsg = e.message;
-      } catch (e) {
-        errMsg = '云端同步原站通知失败：$e';
-      }
-    }
-
-    if (result == null && !directMatchesActive && hasDirect && !expired) {
-      try {
-        result = await ref
-            .read(hepanDirectClientProvider)
-            .fetchNotifications(kind: reqKind, page: reqPage);
-      } on HepanSessionExpiredException catch (e) {
-        expired = true;
-        errMsg = e.message;
-      } catch (e) {
+        if (cloudExpired) {
+          expired = true;
+        }
         errMsg ??= '直连拉取原站通知失败：$e';
       }
     }
@@ -147,7 +153,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
     setState(() {
       _loading = false;
       _needsAuth = expired;
-      if (expired) {
+      if (expired || (result == null && switchingView)) {
         _data = null;
       }
       _error = resolvedErr;
@@ -288,6 +294,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
             items: updatedItems,
             chats: _data!.chats,
             viaDirect: _data!.viaDirect,
+            syncedAt: _data!.syncedAt,
+            fromDb: _data!.fromDb,
           );
         });
         ref
@@ -397,6 +405,22 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                       color: palette.inkPrimary,
                     ),
                   ),
+                  if ((_data?.syncedAt ?? 0) > 0 &&
+                      !auth.hasMultipleHepanAccounts) ...<Widget>[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '更新于 ${formatRelativeTime(_data!.syncedAt)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: palette.inkTertiary,
+                          fontFeatures: XTheme.tabularFigures,
+                        ),
+                      ),
+                    ),
+                  ],
                   if (auth.hasMultipleHepanAccounts) ...<Widget>[
                     const SizedBox(width: 8),
                     Flexible(
@@ -457,8 +481,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
                       ),
                     ),
                   IconButton(
-                    tooltip: '刷新通知',
-                    onPressed: _loading ? null : _load,
+                    tooltip: '从原站刷新通知',
+                    onPressed:
+                        _loading ? null : () => _load(forceRefresh: true),
                     icon: Icon(
                       Icons.refresh_rounded,
                       size: 21,
@@ -586,7 +611,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
               ),
               const SizedBox(height: 12),
               OutlinedButton(
-                onPressed: _load,
+                onPressed: () => _load(forceRefresh: true),
                 style: OutlinedButton.styleFrom(shape: const StadiumBorder()),
                 child: const Text('重试'),
               ),
@@ -608,7 +633,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         );
       }
       return RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () => _load(forceRefresh: true),
         child: ListView.separated(
           itemCount: pageData.chats.length,
           separatorBuilder: (_, __) =>
@@ -631,7 +656,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
 
     if (pageData.items.isEmpty) {
       return RefreshIndicator(
-        onRefresh: _load,
+        onRefresh: () => _load(forceRefresh: true),
         child: ListView(
           children: <Widget>[
             SizedBox(
@@ -649,7 +674,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
 
     final showPager = _page > 1 || pageData.hasMore;
     return RefreshIndicator(
-      onRefresh: _load,
+      onRefresh: () => _load(forceRefresh: true),
       child: ListView.separated(
         itemCount: pageData.items.length + (showPager ? 1 : 0),
         separatorBuilder: (_, __) => Divider(color: palette.divider, height: 1),

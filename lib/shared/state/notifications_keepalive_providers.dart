@@ -83,8 +83,26 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
           (auth.boundBbsUid == null ||
               auth.hepanSession!.bbsUid == auth.boundBbsUid);
 
-      // 1. Prefer direct device IP call ONLY when the local direct session
-      //    matches the currently active Hepan account (or no cloud binding).
+      // 1. Prefer server DB-backed notification snapshot when cloud-bound so
+      //    badge polls read SQLite in milliseconds without hitting bbs.uestc.edu.cn.
+      if (hasCloud) {
+        try {
+          final summary = await _ref
+              .read(fuckUestcClientProvider)
+              .fetchNotificationsSummary(refresh: forceCloudRefresh);
+          if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
+            state = summary.unreadTotal;
+          }
+          return;
+        } catch (_) {
+          // Fall through to matching direct session if available.
+        }
+      }
+
+      if (!mounted || myIdentity != _identityGen || myReq != _reqGen) return;
+
+      // 2. Device-local direct session fallback ONLY when it matches the active
+      //    Hepan UID (or no cloud binding exists), preventing cross-account badges.
       if (directMatchesActive) {
         try {
           final summary =
@@ -99,38 +117,9 @@ class UnreadNotificationCountNotifier extends StateNotifier<int> {
               _ref.read(authSessionProvider.notifier).refreshHepanSession(),
             );
           }
-          // Fall through to cloud relay if available.
-        } catch (_) {
-          // Transient direct failure -> fall through if cloud fallback exists.
-        }
-      }
-
-      if (!mounted || myIdentity != _identityGen || myReq != _reqGen) return;
-
-      // 2. Cloud fallback when authenticated and server Hepan session exists.
-      if (hasCloud) {
-        try {
-          final summary = await _ref
-              .read(fuckUestcClientProvider)
-              .fetchNotificationsSummary(refresh: forceCloudRefresh);
-          if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
-            state = summary.unreadTotal;
-          }
-          return;
         } catch (_) {
           // Keep last known badge silently.
         }
-      }
-
-      // 3. Fallback to direct session if cloud wasn't usable.
-      if (!directMatchesActive && hasDirect) {
-        try {
-          final summary =
-              await _ref.read(hepanDirectClientProvider).fetchMessagesSummary();
-          if (mounted && myIdentity == _identityGen && myReq == _reqGen) {
-            state = summary.unreadTotal;
-          }
-        } catch (_) {}
       }
     } finally {
       if (_inFlightForGen == myIdentity && myReq == _reqGen) {

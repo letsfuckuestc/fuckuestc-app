@@ -633,8 +633,15 @@ class CloudWaterAccountItem {
     this.enabled = false,
     this.threadId = 0,
     this.burstCount = 1,
+    int? burstCountMin,
+    int? burstCountMax,
     this.intervalSeconds = 300,
+    int? intervalMinSeconds,
+    int? intervalMaxSeconds,
     this.dailyLimit = 50,
+    int? dailyLimitMin,
+    int? dailyLimitMax,
+    this.todayDailyLimit = 0,
     this.messageTemplate = '水水',
     this.randomizeMessage = true,
     this.nextRunAt = 0,
@@ -648,7 +655,12 @@ class CloudWaterAccountItem {
     this.consecutiveFailures = 0,
     this.todaySentCount = 0,
     this.totalSentCount = 0,
-  });
+  })  : burstCountMin = burstCountMin ?? burstCount,
+        burstCountMax = burstCountMax ?? burstCount,
+        intervalMinSeconds = intervalMinSeconds ?? intervalSeconds,
+        intervalMaxSeconds = intervalMaxSeconds ?? intervalSeconds,
+        dailyLimitMin = dailyLimitMin ?? dailyLimit,
+        dailyLimitMax = dailyLimitMax ?? dailyLimit;
 
   final int bindingId;
   final int bbsUid;
@@ -659,8 +671,15 @@ class CloudWaterAccountItem {
   final bool enabled;
   final int threadId;
   final int burstCount;
+  final int burstCountMin;
+  final int burstCountMax;
   final int intervalSeconds;
+  final int intervalMinSeconds;
+  final int intervalMaxSeconds;
   final int dailyLimit;
+  final int dailyLimitMin;
+  final int dailyLimitMax;
+  final int todayDailyLimit;
   final String messageTemplate;
   final bool randomizeMessage;
   final int nextRunAt;
@@ -675,6 +694,9 @@ class CloudWaterAccountItem {
   final int todaySentCount;
   final int totalSentCount;
 
+  int get effectiveDailyLimit =>
+      dailyLimitMax == 0 ? 0 : (todayDailyLimit > 0 ? todayDailyLimit : dailyLimitMax);
+
   bool get hasUsableSession => bbsUid > 0 && (credValid || savedPasswordEnabled);
 
   factory CloudWaterAccountItem.fromJson(
@@ -683,13 +705,45 @@ class CloudWaterAccountItem {
     int? maxDailyLimit,
   }) {
     final rawTid = jsonIntOr(json['thread_id'], 0);
+    final rawBurst = jsonIntOr(json['burst_count'], 1).clamp(1, 9);
+    var burstMin = jsonIntOr(json['burst_count_min'], rawBurst).clamp(1, 9);
+    var burstMax = jsonIntOr(json['burst_count_max'], rawBurst).clamp(1, 9);
+    if (burstMin > burstMax) {
+      final tmp = burstMin;
+      burstMin = burstMax;
+      burstMax = tmp;
+    }
+    final rawIntv = jsonIntOr(json['interval_seconds'], 300).clamp(30, 86400);
+    var intvMin =
+        jsonIntOr(json['interval_min_seconds'], rawIntv).clamp(30, 86400);
+    var intvMax =
+        jsonIntOr(json['interval_max_seconds'], rawIntv).clamp(30, 86400);
+    if (intvMin > intvMax) {
+      final tmp = intvMin;
+      intvMin = intvMax;
+      intvMax = tmp;
+    }
     final rawDaily = jsonInt(json['daily_limit']);
     var resolvedDaily = (rawDaily == null || rawDaily < 0) ? 50 : rawDaily;
-    if (maxDailyLimit != null &&
-        maxDailyLimit > 0 &&
-        (resolvedDaily == 0 || resolvedDaily > maxDailyLimit)) {
-      resolvedDaily = maxDailyLimit;
+    final rawDailyMin = jsonInt(json['daily_limit_min']);
+    final rawDailyMax = jsonInt(json['daily_limit_max']);
+    var dailyMin =
+        (rawDailyMin == null || rawDailyMin < 0) ? resolvedDaily : rawDailyMin;
+    var dailyMax =
+        (rawDailyMax == null || rawDailyMax < 0) ? resolvedDaily : rawDailyMax;
+    if (dailyMin == 0 && dailyMax == 0) {
+      resolvedDaily = 0;
+    } else {
+      if (dailyMin <= 0) dailyMin = dailyMax > 0 ? dailyMax : 1;
+      if (dailyMax < dailyMin) dailyMax = dailyMin;
+      resolvedDaily = dailyMax;
     }
+    if (maxDailyLimit != null && maxDailyLimit > 0) {
+      if (dailyMax == 0 || dailyMax > maxDailyLimit) dailyMax = maxDailyLimit;
+      if (dailyMin == 0 || dailyMin > dailyMax) dailyMin = dailyMax;
+      resolvedDaily = dailyMax;
+    }
+    final rawTodayDaily = jsonIntOr(json['today_daily_limit'], 0);
     return CloudWaterAccountItem(
       bindingId: jsonIntOr(json['binding_id'] ?? json['id'], 0),
       bbsUid: jsonIntOr(json['bbs_uid'], 0),
@@ -699,9 +753,16 @@ class CloudWaterAccountItem {
       savedPasswordEnabled: jsonBool(json['saved_password_enabled']),
       enabled: jsonBool(json['enabled']),
       threadId: rawTid > 0 ? rawTid : defaultThreadId,
-      burstCount: jsonIntOr(json['burst_count'], 1).clamp(1, 9),
-      intervalSeconds: jsonIntOr(json['interval_seconds'], 300).clamp(30, 86400),
+      burstCount: burstMax,
+      burstCountMin: burstMin,
+      burstCountMax: burstMax,
+      intervalSeconds: intvMin,
+      intervalMinSeconds: intvMin,
+      intervalMaxSeconds: intvMax,
       dailyLimit: resolvedDaily,
+      dailyLimitMin: dailyMin,
+      dailyLimitMax: dailyMax,
+      todayDailyLimit: rawTodayDaily >= 0 ? rawTodayDaily : 0,
       messageTemplate: jsonStringOr(json['message_template'], '水水'),
       randomizeMessage: jsonBool(json['randomize_message'], fallback: true),
       nextRunAt: jsonIntOr(json['next_run_at'], 0),
@@ -740,8 +801,15 @@ class CloudWaterStatus {
     this.enabled = false,
     this.threadId = 0,
     this.burstCount = 1,
+    int? burstCountMin,
+    int? burstCountMax,
     this.intervalSeconds = 300,
+    int? intervalMinSeconds,
+    int? intervalMaxSeconds,
     this.dailyLimit = 50,
+    int? dailyLimitMin,
+    int? dailyLimitMax,
+    this.todayDailyLimit = 0,
     this.messageTemplate = '水水',
     this.randomizeMessage = true,
     this.nextRunAt = 0,
@@ -759,7 +827,12 @@ class CloudWaterStatus {
     this.ok = true,
     this.message = '',
     this.accounts = const <CloudWaterAccountItem>[],
-  });
+  })  : burstCountMin = burstCountMin ?? burstCount,
+        burstCountMax = burstCountMax ?? burstCount,
+        intervalMinSeconds = intervalMinSeconds ?? intervalSeconds,
+        intervalMaxSeconds = intervalMaxSeconds ?? intervalSeconds,
+        dailyLimitMin = dailyLimitMin ?? dailyLimit,
+        dailyLimitMax = dailyLimitMax ?? dailyLimit;
 
   final bool featureEnabled;
   final bool whitelisted;
@@ -779,8 +852,15 @@ class CloudWaterStatus {
   final bool enabled;
   final int threadId;
   final int burstCount;
+  final int burstCountMin;
+  final int burstCountMax;
   final int intervalSeconds;
+  final int intervalMinSeconds;
+  final int intervalMaxSeconds;
   final int dailyLimit;
+  final int dailyLimitMin;
+  final int dailyLimitMax;
+  final int todayDailyLimit;
   final String messageTemplate;
   final bool randomizeMessage;
   final int nextRunAt;
@@ -798,6 +878,9 @@ class CloudWaterStatus {
   final bool ok;
   final String message;
   final List<CloudWaterAccountItem> accounts;
+
+  int get effectiveDailyLimit =>
+      dailyLimitMax == 0 ? 0 : (todayDailyLimit > 0 ? todayDailyLimit : dailyLimitMax);
 
   bool get hasUsableSession => bbsBound && (credValid || savedPasswordEnabled);
 
@@ -845,16 +928,59 @@ class CloudWaterStatus {
     final resolvedTid = rawTid > 0
         ? rawTid
         : (threads.isNotEmpty ? threads.first.threadId : 0);
+    final minIntvLim = jsonIntOr(lim['min_interval_seconds'], 30);
+    final maxIntvLim = jsonIntOr(lim['max_interval_seconds'], 86400);
+    final maxBurstLim = jsonIntOr(lim['max_burst_count'], 9).clamp(1, 9);
     final rawMaxDaily = jsonInt(lim['max_daily_limit']);
     final resolvedMaxDaily =
         (rawMaxDaily != null && rawMaxDaily > 0) ? rawMaxDaily : null;
-    final rawDaily = jsonInt(wa['daily_limit']);
-    var resolvedDaily =
-        (rawDaily == null || rawDaily < 0) ? 50 : rawDaily;
-    if (resolvedMaxDaily != null &&
-        (resolvedDaily == 0 || resolvedDaily > resolvedMaxDaily)) {
-      resolvedDaily = resolvedMaxDaily;
+
+    final rawBurst = jsonIntOr(wa['burst_count'], 1).clamp(1, maxBurstLim);
+    var burstMin =
+        jsonIntOr(wa['burst_count_min'], rawBurst).clamp(1, maxBurstLim);
+    var burstMax =
+        jsonIntOr(wa['burst_count_max'], rawBurst).clamp(1, maxBurstLim);
+    if (burstMin > burstMax) {
+      final tmp = burstMin;
+      burstMin = burstMax;
+      burstMax = tmp;
     }
+
+    final rawIntv =
+        jsonIntOr(wa['interval_seconds'], 300).clamp(minIntvLim, maxIntvLim);
+    var intvMin = jsonIntOr(wa['interval_min_seconds'], rawIntv)
+        .clamp(minIntvLim, maxIntvLim);
+    var intvMax = jsonIntOr(wa['interval_max_seconds'], rawIntv)
+        .clamp(minIntvLim, maxIntvLim);
+    if (intvMin > intvMax) {
+      final tmp = intvMin;
+      intvMin = intvMax;
+      intvMax = tmp;
+    }
+
+    final rawDaily = jsonInt(wa['daily_limit']);
+    var resolvedDaily = (rawDaily == null || rawDaily < 0) ? 50 : rawDaily;
+    final rawDailyMin = jsonInt(wa['daily_limit_min']);
+    final rawDailyMax = jsonInt(wa['daily_limit_max']);
+    var dailyMin =
+        (rawDailyMin == null || rawDailyMin < 0) ? resolvedDaily : rawDailyMin;
+    var dailyMax =
+        (rawDailyMax == null || rawDailyMax < 0) ? resolvedDaily : rawDailyMax;
+    if (dailyMin == 0 && dailyMax == 0) {
+      resolvedDaily = 0;
+    } else {
+      if (dailyMin <= 0) dailyMin = dailyMax > 0 ? dailyMax : 1;
+      if (dailyMax < dailyMin) dailyMax = dailyMin;
+      resolvedDaily = dailyMax;
+    }
+    if (resolvedMaxDaily != null) {
+      if (dailyMax == 0 || dailyMax > resolvedMaxDaily) {
+        dailyMax = resolvedMaxDaily;
+      }
+      if (dailyMin == 0 || dailyMin > dailyMax) dailyMin = dailyMax;
+      resolvedDaily = dailyMax;
+    }
+    final rawTodayDaily = jsonIntOr(wa['today_daily_limit'], 0);
     final bindingMap = jsonMap(json['binding']);
     final defaultTid = threads.isNotEmpty ? threads.first.threadId : 0;
     final accts = jsonList(json['accounts'])
@@ -884,17 +1010,24 @@ class CloudWaterStatus {
         wa['bbs_username'] ?? bindingMap?['bbs_username'],
       ),
       allowedThreads: threads,
-      minIntervalSeconds: jsonIntOr(lim['min_interval_seconds'], 30),
-      maxIntervalSeconds: jsonIntOr(lim['max_interval_seconds'], 86400),
-      maxBurstCount: jsonIntOr(lim['max_burst_count'], 9),
+      minIntervalSeconds: minIntvLim,
+      maxIntervalSeconds: maxIntvLim,
+      maxBurstCount: maxBurstLim,
       maxDailyLimit: resolvedMaxDaily,
       hardStreakLimit: jsonIntOr(lim['hard_streak_limit'], 9),
       circuitBreakerRemaining: jsonIntOr(json['circuit_breaker_remaining'], 0),
       enabled: jsonBool(wa['enabled']),
       threadId: resolvedTid,
-      burstCount: jsonIntOr(wa['burst_count'], 1).clamp(1, 9),
-      intervalSeconds: jsonIntOr(wa['interval_seconds'], 300).clamp(30, 86400),
+      burstCount: burstMax,
+      burstCountMin: burstMin,
+      burstCountMax: burstMax,
+      intervalSeconds: intvMin,
+      intervalMinSeconds: intvMin,
+      intervalMaxSeconds: intvMax,
       dailyLimit: resolvedDaily,
+      dailyLimitMin: dailyMin,
+      dailyLimitMax: dailyMax,
+      todayDailyLimit: rawTodayDaily >= 0 ? rawTodayDaily : 0,
       messageTemplate: jsonStringOr(wa['message_template'], '水水'),
       randomizeMessage: jsonBool(wa['randomize_message'], fallback: true),
       nextRunAt: jsonIntOr(wa['next_run_at'], 0),

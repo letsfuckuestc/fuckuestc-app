@@ -756,6 +756,67 @@ void main() {
       });
       expect(unlimitedStatus.maxDailyLimit, isNull);
       expect(unlimitedStatus.dailyLimit, 0);
+
+      // Random range fields (burstCountMin/Max, intervalMin/MaxSeconds, dailyLimitMin/Max, todayDailyLimit)
+      final rangeStatus = CloudWaterStatus.fromJson(<String, dynamic>{
+        'ok': true,
+        'whitelisted': true,
+        'bbs_bound': true,
+        'cred_valid': true,
+        'limits': <String, dynamic>{
+          'min_interval_seconds': 30,
+          'max_interval_seconds': 86400,
+          'max_burst_count': 9,
+          'max_daily_limit': null,
+        },
+        'water': <String, dynamic>{
+          'enabled': true,
+          'thread_id': 2234791,
+          'burst_count': 5,
+          'burst_count_min': 2,
+          'burst_count_max': 5,
+          'interval_seconds': 180,
+          'interval_min_seconds': 180,
+          'interval_max_seconds': 600,
+          'daily_limit': 80,
+          'daily_limit_min': 30,
+          'daily_limit_max': 80,
+          'today_daily_limit': 57,
+          'today_sent_count': 14,
+        },
+        'accounts': <dynamic>[
+          <String, dynamic>{
+            'binding_id': 11,
+            'bbs_uid': 309110,
+            'bbs_username': 'test_uestc',
+            'burst_count_min': 7,
+            'burst_count_max': 3,
+            'interval_min_seconds': 900,
+            'interval_max_seconds': 300,
+            'daily_limit_min': 40,
+            'daily_limit_max': 90,
+            'today_daily_limit': 66,
+          },
+        ],
+      });
+      expect(rangeStatus.burstCountMin, 2);
+      expect(rangeStatus.burstCountMax, 5);
+      expect(rangeStatus.intervalMinSeconds, 180);
+      expect(rangeStatus.intervalMaxSeconds, 600);
+      expect(rangeStatus.dailyLimitMin, 30);
+      expect(rangeStatus.dailyLimitMax, 80);
+      expect(rangeStatus.todayDailyLimit, 57);
+      expect(rangeStatus.effectiveDailyLimit, 57);
+      // Inverted min/max in accounts entry is normalized automatically
+      final acct = rangeStatus.accounts.single;
+      expect(acct.burstCountMin, 3);
+      expect(acct.burstCountMax, 7);
+      expect(acct.intervalMinSeconds, 300);
+      expect(acct.intervalMaxSeconds, 900);
+      expect(acct.dailyLimitMin, 40);
+      expect(acct.dailyLimitMax, 90);
+      expect(acct.todayDailyLimit, 66);
+      expect(acct.effectiveDailyLimit, 66);
     });
 
     testWidgets(
@@ -911,6 +972,205 @@ void main() {
         find.byKey(const Key('notif_water_enable_switch')),
       );
       expect(sw.onChanged, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'HepanToolsScreen water range inputs show todayDailyLimit, validate bounds, and submit min/max payload',
+        (tester) async {
+      tester.view.physicalSize = const Size(540, 1100);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      Map<String, dynamic>? submittedBody;
+      final dio = Dio(
+        BaseOptions(
+          baseUrl: 'https://bbs.fuckuestc.com',
+          validateStatus: (s) => s != null && s < 600,
+        ),
+      )..httpClientAdapter = _MockAdapter((options) async {
+          if (options.path == '/api/bbs/water' && options.method == 'POST') {
+            submittedBody = Map<String, dynamic>.from(
+              options.data as Map<dynamic, dynamic>,
+            );
+            return _jsonBody(<String, dynamic>{
+              'ok': true,
+              'whitelisted': true,
+              'bbs_bound': true,
+              'cred_valid': true,
+              'water': <String, dynamic>{
+                'enabled': true,
+                'thread_id': 2234791,
+                ...submittedBody!,
+                'today_daily_limit': 63,
+              },
+            });
+          }
+          return _jsonBody(<String, dynamic>{'ok': true});
+        });
+
+      final vault = SecureVault(backing: MemoryKeyValueVault());
+      final client = FuckUestcClient(
+        config: const AppConfig(),
+        oauthService: OAuthService(
+          config: const AppConfig(),
+          vault: vault,
+          dio: dio,
+        ),
+        dio: dio,
+      );
+
+      const rangedWater = CloudWaterStatus(
+        whitelisted: true,
+        bbsBound: true,
+        credValid: true,
+        savedPasswordEnabled: true,
+        allowedThreads: <WaterAllowedThread>[
+          WaterAllowedThread(threadId: 2234791, label: '官方 16 号大红楼'),
+        ],
+        enabled: true,
+        threadId: 2234791,
+        burstCount: 4,
+        burstCountMin: 2,
+        burstCountMax: 4,
+        intervalMinSeconds: 300,
+        intervalMaxSeconds: 600,
+        dailyLimit: 80,
+        dailyLimitMin: 40,
+        dailyLimitMax: 80,
+        todayDailyLimit: 63,
+        todaySentCount: 15,
+        lastStatus: 'ok',
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: <Override>[
+            localStoreProvider.overrideWithValue(MemoryLocalStore()),
+            secureVaultProvider.overrideWithValue(vault),
+            fuckUestcClientProvider.overrideWithValue(client),
+            cloudWaterProvider.overrideWith((ref) async => rangedWater),
+          ],
+          child: MaterialApp(
+            theme: XTheme.build(XThemeMode.light),
+            home: const HepanToolsScreen(initialTab: 'water'),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Displays rolled todayDailyLimit & configured range
+      expect(find.text('15/63 条'), findsOneWidget);
+      expect(find.textContaining('今日随机上限 63 (40–80)'), findsOneWidget);
+
+      // All 6 range fields hydrated cleanly
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('notif_water_burst_min_input')),
+            )
+            .controller
+            ?.text,
+        '2',
+      );
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('notif_water_burst_max_input')),
+            )
+            .controller
+            ?.text,
+        '4',
+      );
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('notif_water_intv_min_input')),
+            )
+            .controller
+            ?.text,
+        '5',
+      );
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('notif_water_intv_max_input')),
+            )
+            .controller
+            ?.text,
+        '10',
+      );
+      expect(
+        tester
+            .widget<TextField>(find.byKey(const Key('notif_water_daily_input')))
+            .controller
+            ?.text,
+        '40',
+      );
+      expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const Key('notif_water_daily_max_input')),
+            )
+            .controller
+            ?.text,
+        '80',
+      );
+
+      // Invalid min > max blocks submit with clear validation error
+      await tester.enterText(
+        find.byKey(const Key('notif_water_burst_min_input')),
+        '6',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_burst_max_input')),
+        '3',
+      );
+      await tester.ensureVisible(find.text('保存设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存设置'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('每轮条数范围须满足'), findsOneWidget);
+      expect(submittedBody, isNull);
+
+      // Enter valid random ranges and submit -> verifies exact min/max POST body
+      await tester.enterText(
+        find.byKey(const Key('notif_water_burst_min_input')),
+        '1',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_burst_max_input')),
+        '5',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_intv_min_input')),
+        '3',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_intv_max_input')),
+        '8',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_daily_input')),
+        '25',
+      );
+      await tester.enterText(
+        find.byKey(const Key('notif_water_daily_max_input')),
+        '75',
+      );
+      await tester.ensureVisible(find.text('保存设置'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('保存设置'));
+      await tester.pumpAndSettle();
+
+      expect(submittedBody, isNotNull);
+      expect(submittedBody!['burst_count_min'], 1);
+      expect(submittedBody!['burst_count_max'], 5);
+      expect(submittedBody!['interval_min_seconds'], 180);
+      expect(submittedBody!['interval_max_seconds'], 480);
+      expect(submittedBody!['daily_limit_min'], 25);
+      expect(submittedBody!['daily_limit_max'], 75);
       expect(tester.takeException(), isNull);
     });
 

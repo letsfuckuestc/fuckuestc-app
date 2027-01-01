@@ -456,6 +456,10 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
                     ),
                     status: waterStatus,
                     loading: cloudWaterAsync.isLoading && waterStatus == null,
+                    loadError: cloudWaterAsync.hasError && waterStatus == null
+                        ? '加载大红楼自动水水状态失败，请检查网络后重试。'
+                        : null,
+                    onRetry: () => _invalidateCloudWater(effectiveBindingId),
                     busy: _waterBusy,
                     onOpenConnect: () => context.push('/hepan-connect'),
                     onDisable: () =>
@@ -463,9 +467,12 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
                     onSave: ({
                       required enabled,
                       required threadId,
-                      required burstCount,
-                      required intervalSeconds,
-                      required dailyLimit,
+                      required burstCountMin,
+                      required burstCountMax,
+                      required intervalMinSeconds,
+                      required intervalMaxSeconds,
+                      required dailyLimitMin,
+                      required dailyLimitMax,
                       required messageTemplate,
                       required randomizeMessage,
                     }) =>
@@ -473,9 +480,12 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
                       bindingId: effectiveBindingId,
                       enabled: enabled,
                       threadId: threadId,
-                      burstCount: burstCount,
-                      intervalSeconds: intervalSeconds,
-                      dailyLimit: dailyLimit,
+                      burstCountMin: burstCountMin,
+                      burstCountMax: burstCountMax,
+                      intervalMinSeconds: intervalMinSeconds,
+                      intervalMaxSeconds: intervalMaxSeconds,
+                      dailyLimitMin: dailyLimitMin,
+                      dailyLimitMax: dailyLimitMax,
                       messageTemplate: messageTemplate,
                       randomizeMessage: randomizeMessage,
                     ),
@@ -571,8 +581,10 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
       if (!mounted) return;
       _invalidateCloudWater(bindingId);
       ref.read(xToastProvider.notifier).show(
-            updated.message.isNotEmpty ? updated.message : '已关闭大红楼自动水水',
-            kind: XToastKind.success,
+            updated.message.isNotEmpty
+                ? updated.message
+                : (updated.ok ? '已关闭大红楼自动水水' : '关闭大红楼自动水水未生效'),
+            kind: updated.ok ? XToastKind.success : XToastKind.warning,
           );
     } on FuckUestcApiException catch (e) {
       if (mounted) {
@@ -590,9 +602,12 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
     int? bindingId,
     required bool enabled,
     required int threadId,
-    required int burstCount,
-    required int intervalSeconds,
-    required int dailyLimit,
+    required int burstCountMin,
+    required int burstCountMax,
+    required int intervalMinSeconds,
+    required int intervalMaxSeconds,
+    required int dailyLimitMin,
+    required int dailyLimitMax,
     required String messageTemplate,
     required bool randomizeMessage,
   }) async {
@@ -602,19 +617,28 @@ class _HepanToolsScreenState extends ConsumerState<HepanToolsScreen>
             bindingId: bindingId,
             enabled: enabled,
             threadId: threadId,
-            burstCount: burstCount,
-            intervalSeconds: intervalSeconds,
-            dailyLimit: dailyLimit,
+            burstCount: burstCountMax,
+            burstCountMin: burstCountMin,
+            burstCountMax: burstCountMax,
+            intervalSeconds: intervalMinSeconds,
+            intervalMinSeconds: intervalMinSeconds,
+            intervalMaxSeconds: intervalMaxSeconds,
+            dailyLimit: dailyLimitMax,
+            dailyLimitMin: dailyLimitMin,
+            dailyLimitMax: dailyLimitMax,
             messageTemplate: messageTemplate,
             randomizeMessage: randomizeMessage,
           );
       if (!mounted) return;
       _invalidateCloudWater(bindingId);
+      final savedOk = updated.ok && (!enabled || updated.enabled);
       ref.read(xToastProvider.notifier).show(
             updated.message.isNotEmpty
                 ? updated.message
-                : (enabled ? '已开启大红楼自动水水' : '已保存大红楼自动水水配置'),
-            kind: XToastKind.success,
+                : (savedOk
+                    ? (enabled ? '已开启大红楼自动水水' : '已保存大红楼自动水水配置')
+                    : '配置未生效，请检查账号会话或参数范围'),
+            kind: savedOk ? XToastKind.success : XToastKind.warning,
           );
     } on FuckUestcApiException catch (e) {
       if (mounted) {
@@ -895,6 +919,8 @@ class _WaterTabPanel extends StatefulWidget {
     super.key,
     required this.status,
     required this.loading,
+    this.loadError,
+    this.onRetry,
     required this.busy,
     required this.onOpenConnect,
     required this.onDisable,
@@ -904,15 +930,20 @@ class _WaterTabPanel extends StatefulWidget {
 
   final CloudWaterStatus? status;
   final bool loading;
+  final String? loadError;
+  final VoidCallback? onRetry;
   final bool busy;
   final VoidCallback onOpenConnect;
   final Future<void> Function() onDisable;
   final Future<void> Function({
     required bool enabled,
     required int threadId,
-    required int burstCount,
-    required int intervalSeconds,
-    required int dailyLimit,
+    required int burstCountMin,
+    required int burstCountMax,
+    required int intervalMinSeconds,
+    required int intervalMaxSeconds,
+    required int dailyLimitMin,
+    required int dailyLimitMax,
     required String messageTemplate,
     required bool randomizeMessage,
   }) onSave;
@@ -924,20 +955,29 @@ class _WaterTabPanel extends StatefulWidget {
 
 class _WaterTabPanelState extends State<_WaterTabPanel> {
   int _selectedTid = 0;
-  int _burst = 1;
   String _unit = 'm';
   bool _randomize = true;
-  int _lastPositiveDaily = 50;
-  late final TextEditingController _intvCtrl;
-  late final TextEditingController _dailyCtrl;
+  int _lastPositiveDailyMin = 50;
+  int _lastPositiveDailyMax = 50;
+  late final TextEditingController _burstMinCtrl;
+  late final TextEditingController _burstMaxCtrl;
+  late final TextEditingController _intvMinCtrl;
+  late final TextEditingController _intvMaxCtrl;
+  late final TextEditingController _dailyMinCtrl;
+  late final TextEditingController _dailyMaxCtrl;
   late final TextEditingController _msgCtrl;
   String? _validationError;
 
-  static (int, String) _splitInterval(int seconds) {
-    final s = seconds.clamp(30, 86400);
-    if (s % 3600 == 0 && s >= 3600) return (s ~/ 3600, 'h');
-    if (s % 60 == 0 && s >= 60) return (s ~/ 60, 'm');
-    return (s, 's');
+  static (int, int, String) _splitIntervalRange(int minSec, int maxSec) {
+    final lo = minSec.clamp(30, 86400);
+    final hi = maxSec.clamp(lo, 86400);
+    if (lo % 3600 == 0 && hi % 3600 == 0 && lo >= 3600) {
+      return (lo ~/ 3600, hi ~/ 3600, 'h');
+    }
+    if (lo % 60 == 0 && hi % 60 == 0 && lo >= 60) {
+      return (lo ~/ 60, hi ~/ 60, 'm');
+    }
+    return (lo, hi, 's');
   }
 
   static bool _allowedChanged(
@@ -972,13 +1012,22 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
     } else {
       _selectedTid = st.threadId;
     }
-    final (iv, u) = _splitInterval(st.intervalSeconds);
-    _burst = st.burstCount.clamp(1, st.maxBurstCount);
+    final bMin = st.burstCountMin.clamp(1, st.maxBurstCount);
+    final bMax = st.burstCountMax.clamp(bMin, st.maxBurstCount);
+    final (ivMin, ivMax, u) =
+        _splitIntervalRange(st.intervalMinSeconds, st.intervalMaxSeconds);
     _unit = u;
     _randomize = st.randomizeMessage;
-    if (st.dailyLimit > 0) _lastPositiveDaily = st.dailyLimit;
-    _intvCtrl.text = '$iv';
-    _dailyCtrl.text = '${st.dailyLimit}';
+    if (st.dailyLimitMax > 0) {
+      _lastPositiveDailyMin = st.dailyLimitMin > 0 ? st.dailyLimitMin : st.dailyLimitMax;
+      _lastPositiveDailyMax = st.dailyLimitMax;
+    }
+    _burstMinCtrl.text = '$bMin';
+    _burstMaxCtrl.text = '$bMax';
+    _intvMinCtrl.text = '$ivMin';
+    _intvMaxCtrl.text = '$ivMax';
+    _dailyMinCtrl.text = '${st.dailyLimitMin}';
+    _dailyMaxCtrl.text = '${st.dailyLimitMax}';
     _msgCtrl.text = st.messageTemplate;
     _validationError = null;
   }
@@ -986,8 +1035,12 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
   @override
   void initState() {
     super.initState();
-    _intvCtrl = TextEditingController();
-    _dailyCtrl = TextEditingController();
+    _burstMinCtrl = TextEditingController();
+    _burstMaxCtrl = TextEditingController();
+    _intvMinCtrl = TextEditingController();
+    _intvMaxCtrl = TextEditingController();
+    _dailyMinCtrl = TextEditingController();
+    _dailyMaxCtrl = TextEditingController();
     _msgCtrl = TextEditingController();
     if (widget.status != null) {
       _syncFromStatus(widget.status!);
@@ -1005,9 +1058,12 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
       return;
     }
     final changed = a.threadId != b.threadId ||
-        a.burstCount != b.burstCount ||
-        a.intervalSeconds != b.intervalSeconds ||
-        a.dailyLimit != b.dailyLimit ||
+        a.burstCountMin != b.burstCountMin ||
+        a.burstCountMax != b.burstCountMax ||
+        a.intervalMinSeconds != b.intervalMinSeconds ||
+        a.intervalMaxSeconds != b.intervalMaxSeconds ||
+        a.dailyLimitMin != b.dailyLimitMin ||
+        a.dailyLimitMax != b.dailyLimitMax ||
         a.messageTemplate != b.messageTemplate ||
         a.randomizeMessage != b.randomizeMessage ||
         _allowedChanged(a.allowedThreads, b.allowedThreads);
@@ -1018,8 +1074,12 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
 
   @override
   void dispose() {
-    _intvCtrl.dispose();
-    _dailyCtrl.dispose();
+    _burstMinCtrl.dispose();
+    _burstMaxCtrl.dispose();
+    _intvMinCtrl.dispose();
+    _intvMaxCtrl.dispose();
+    _dailyMinCtrl.dispose();
+    _dailyMaxCtrl.dispose();
     _msgCtrl.dispose();
     super.dispose();
   }
@@ -1032,52 +1092,135 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
     return '${p2(dt.month)}-${p2(dt.day)} ${p2(dt.hour)}:${p2(dt.minute)}:${p2(dt.second)}';
   }
 
+  Widget _buildRangeInput({
+    Key? fieldKey,
+    required TextEditingController controller,
+    required double width,
+    required XPalette palette,
+    ValueChanged<String>? onChanged,
+  }) {
+    return SizedBox(
+      width: width,
+      height: 34,
+      child: TextField(
+        key: fieldKey,
+        controller: controller,
+        enabled: !widget.busy,
+        textAlign: TextAlign.center,
+        keyboardType: TextInputType.number,
+        onChanged: onChanged,
+        style: TextStyle(
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+          color: palette.inkPrimary,
+          fontFeatures: XTheme.tabularFigures,
+        ),
+        decoration: InputDecoration(
+          isDense: true,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 4,
+            vertical: 8,
+          ),
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: palette.divider),
+          ),
+          enabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(8),
+            borderSide: BorderSide(color: palette.divider),
+          ),
+        ),
+      ),
+    );
+  }
+
   void _submit({bool? enabledOverride}) {
     final st = widget.status;
     if (st == null) return;
     final effectiveTid = _resolveEffectiveTid(st);
-    if (_burst < 1 || _burst > st.maxBurstCount) {
-      setState(
-        () => _validationError = '受河畔 9 连硬规限制，每轮条数须在 1–${st.maxBurstCount} 之间。',
-      );
-      return;
-    }
-    final rawVal = int.tryParse(_intvCtrl.text.trim()) ?? 0;
-    final mult = _unit == 'h' ? 3600 : (_unit == 'm' ? 60 : 1);
-    final intvSec = rawVal * mult;
-    if (rawVal <= 0 ||
-        intvSec < st.minIntervalSeconds ||
-        intvSec > st.maxIntervalSeconds) {
+
+    final bMin = int.tryParse(_burstMinCtrl.text.trim());
+    final bMax = int.tryParse(_burstMaxCtrl.text.trim());
+    if (bMin == null ||
+        bMax == null ||
+        bMin < 1 ||
+        bMax > st.maxBurstCount ||
+        bMin > bMax) {
       setState(
         () => _validationError =
-            '发帖周期须在 ${st.minIntervalSeconds} 秒至 24 小时之间。',
+            '受河畔 9 连硬规限制，每轮条数范围须满足 1 ≤ 最小 ≤ 最大 ≤ ${st.maxBurstCount}。',
       );
       return;
     }
-    final rawDailyText = _dailyCtrl.text.trim();
-    final daily = rawDailyText.isEmpty ? null : int.tryParse(rawDailyText);
+
+    final rawIntvMin = int.tryParse(_intvMinCtrl.text.trim()) ?? 0;
+    final rawIntvMax = int.tryParse(_intvMaxCtrl.text.trim()) ?? 0;
+    final mult = _unit == 'h' ? 3600 : (_unit == 'm' ? 60 : 1);
+    final intvMinSec = rawIntvMin * mult;
+    final intvMaxSec = rawIntvMax * mult;
+    if (rawIntvMin <= 0 ||
+        rawIntvMax <= 0 ||
+        intvMinSec < st.minIntervalSeconds ||
+        intvMaxSec > st.maxIntervalSeconds ||
+        intvMinSec > intvMaxSec) {
+      setState(
+        () => _validationError =
+            '发帖周期范围须满足 ${st.minIntervalSeconds} 秒 ≤ 最小 ≤ 最大 ≤ 24 小时。',
+      );
+      return;
+    }
+
+    final rawDailyMinText = _dailyMinCtrl.text.trim();
+    final rawDailyMaxText = _dailyMaxCtrl.text.trim();
+    final dailyMin =
+        rawDailyMinText.isEmpty ? null : int.tryParse(rawDailyMinText);
+    final dailyMax =
+        rawDailyMaxText.isEmpty ? null : int.tryParse(rawDailyMaxText);
     final maxDaily = st.maxDailyLimit;
-    if (daily == null || daily < 0 || daily > 9007199254740991) {
+    if (dailyMin == null ||
+        dailyMax == null ||
+        dailyMin < 0 ||
+        dailyMax < 0 ||
+        dailyMin > 9007199254740991 ||
+        dailyMax > 9007199254740991) {
       setState(
         () => _validationError = '请输入有效的单日上限整数（显式填 0 表示不限）。',
       );
       return;
     }
-    if (maxDaily != null && maxDaily > 0 && (daily == 0 || daily > maxDaily)) {
+    if ((dailyMin == 0) != (dailyMax == 0)) {
+      setState(
+        () => _validationError = '单日上限不限时请将最小值与最大值均设为 0，否则两者须均 ≥ 1。',
+      );
+      return;
+    }
+    if (dailyMin > dailyMax) {
+      setState(
+        () => _validationError = '单日上限最小值不能大于最大值。',
+      );
+      return;
+    }
+    if (maxDaily != null &&
+        maxDaily > 0 &&
+        (dailyMax == 0 || dailyMax > maxDaily)) {
       setState(
         () => _validationError = '单日上限须在 1–$maxDaily 之间。',
       );
       return;
     }
+
     final msg = _msgCtrl.text.trim().isEmpty ? '水水' : _msgCtrl.text.trim();
     setState(() => _validationError = null);
     unawaited(
       widget.onSave(
         enabled: enabledOverride ?? st.enabled,
         threadId: effectiveTid,
-        burstCount: _burst,
-        intervalSeconds: intvSec,
-        dailyLimit: daily,
+        burstCountMin: bMin,
+        burstCountMax: bMax,
+        intervalMinSeconds: intvMinSec,
+        intervalMaxSeconds: intvMaxSec,
+        dailyLimitMin: dailyMin,
+        dailyLimitMax: dailyMax,
         messageTemplate: msg,
         randomizeMessage: _randomize,
       ),
@@ -1089,6 +1232,33 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
     final palette = context.xPalette;
     if (widget.loading) {
       return const Center(child: CircularProgressIndicator(strokeWidth: 2.2));
+    }
+    if (widget.loadError != null && widget.status == null) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              Text(
+                widget.loadError!,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  color: palette.inkSecondary,
+                ),
+              ),
+              if (widget.onRetry != null) ...<Widget>[
+                const SizedBox(height: 14),
+                OutlinedButton(
+                  onPressed: widget.onRetry,
+                  child: const Text('重试'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
     }
     final st = widget.status;
     if (st == null || !st.bbsBound) {
@@ -1134,7 +1304,11 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
 
     final effectiveTid = _resolveEffectiveTid(st);
     final hasDailyCap = st.maxDailyLimit != null && st.maxDailyLimit! > 0;
-    final isDailyZero = _dailyCtrl.text.trim() == '0';
+    final isDailyZero =
+        _dailyMinCtrl.text.trim() == '0' && _dailyMaxCtrl.text.trim() == '0';
+    final effectiveDaily = st.effectiveDailyLimit;
+    final hasDailyRange =
+        st.dailyLimitMax > 0 && st.dailyLimitMin != st.dailyLimitMax;
 
     return ListView(
       key: const Key('tools_water_panel'),
@@ -1159,7 +1333,8 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      '${st.statusLabel} · 下次 ${_fmtNext(st.nextRunAt)}',
+                      '${st.statusLabel} · 下次 ${_fmtNext(st.nextRunAt)}'
+                      '${hasDailyRange ? ' · 今日随机上限 $effectiveDaily (${st.dailyLimitMin}–${st.dailyLimitMax})' : ''}',
                       style: TextStyle(
                         fontSize: 13,
                         color: st.isWarningStatus
@@ -1210,9 +1385,9 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
           items: <(String, String)>[
             (
               '今日',
-              st.dailyLimit == 0
+              effectiveDaily == 0
                   ? '${st.todaySentCount} 条 · 不限'
-                  : '${st.todaySentCount}/${st.dailyLimit} 条',
+                  : '${st.todaySentCount}/$effectiveDaily 条',
             ),
             ('累计', '${st.totalSentCount}'),
             ('连楼', '${st.lastStreakSeen}/${st.hardStreakLimit}'),
@@ -1331,84 +1506,62 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
                 ),
                 Divider(color: palette.divider, height: 1),
 
-                // Row 2: Burst count inline stepper (1–9)
+                // Row 2: Burst count range (min – max, 1–9 hard limit)
                 _SettingRow(
                   title: '每轮条数',
-                  hint: '9 连硬限',
-                  trailing: Container(
-                    height: 34,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: palette.divider),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        _StepButton(
-                          icon: Icons.remove_rounded,
-                          enabled: !widget.busy && _burst > 1,
-                          onTap: () => setState(() => _burst--),
+                  hint: '随机范围 · 9 连硬限',
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_burst_min_input'),
+                        controller: _burstMinCtrl,
+                        width: 44,
+                        palette: palette,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Text(
+                          '–',
+                          style: TextStyle(color: palette.inkSecondary),
                         ),
-                        SizedBox(
-                          width: 30,
-                          child: Text(
-                            '$_burst',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: palette.inkPrimary,
-                              fontFeatures: XTheme.tabularFigures,
-                            ),
-                          ),
-                        ),
-                        _StepButton(
-                          icon: Icons.add_rounded,
-                          enabled: !widget.busy && _burst < st.maxBurstCount,
-                          onTap: () => setState(() => _burst++),
-                        ),
-                      ],
-                    ),
+                      ),
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_burst_max_input'),
+                        controller: _burstMaxCtrl,
+                        width: 44,
+                        palette: palette,
+                      ),
+                    ],
                   ),
                 ),
                 Divider(color: palette.divider, height: 1),
 
-                // Row 3: Interval number + segmented unit (秒 / 分 / 时)
+                // Row 3: Interval range (min – max) + segmented unit (秒 / 分 / 时)
                 _SettingRow(
                   title: '发帖周期',
+                  hint: '随机范围',
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      SizedBox(
-                        width: 60,
-                        height: 34,
-                        child: TextField(
-                          controller: _intvCtrl,
-                          enabled: !widget.busy,
-                          textAlign: TextAlign.center,
-                          keyboardType: TextInputType.number,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: palette.inkPrimary,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: palette.divider),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: palette.divider),
-                            ),
-                          ),
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_intv_min_input'),
+                        controller: _intvMinCtrl,
+                        width: 46,
+                        palette: palette,
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          '–',
+                          style: TextStyle(color: palette.inkSecondary),
                         ),
+                      ),
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_intv_max_input'),
+                        controller: _intvMaxCtrl,
+                        width: 46,
+                        palette: palette,
                       ),
                       const SizedBox(width: 6),
                       Container(
@@ -1432,7 +1585,7 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
                                 child: Container(
                                   height: 30,
                                   padding: const EdgeInsets.symmetric(
-                                    horizontal: 9,
+                                    horizontal: 8,
                                   ),
                                   alignment: Alignment.center,
                                   decoration: BoxDecoration(
@@ -1461,51 +1614,45 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
                 ),
                 Divider(color: palette.divider, height: 1),
 
-                // Row 4: Daily limit + one-tap 不限 toggle pill
+                // Row 4: Daily limit range (min – max) + one-tap 不限 toggle pill
                 _SettingRow(
                   title: '单日上限',
                   hint: hasDailyCap ? '上限 ${st.maxDailyLimit}' : '0 为不限',
                   trailing: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: <Widget>[
-                      SizedBox(
-                        width: 78,
-                        height: 34,
-                        child: TextField(
-                          key: const Key('notif_water_daily_input'),
-                          controller: _dailyCtrl,
-                          enabled: !widget.busy,
-                          textAlign: TextAlign.center,
-                          keyboardType: TextInputType.number,
-                          onChanged: (v) {
-                            final parsed = int.tryParse(v.trim());
-                            if (parsed != null && parsed > 0) {
-                              _lastPositiveDaily = parsed;
-                            }
-                            setState(() {});
-                          },
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: palette.inkPrimary,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 8,
-                            ),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: palette.divider),
-                            ),
-                            enabledBorder: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide(color: palette.divider),
-                            ),
-                          ),
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_daily_input'),
+                        controller: _dailyMinCtrl,
+                        width: 54,
+                        palette: palette,
+                        onChanged: (v) {
+                          final parsed = int.tryParse(v.trim());
+                          if (parsed != null && parsed > 0) {
+                            _lastPositiveDailyMin = parsed;
+                          }
+                          setState(() {});
+                        },
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        child: Text(
+                          '–',
+                          style: TextStyle(color: palette.inkSecondary),
                         ),
+                      ),
+                      _buildRangeInput(
+                        fieldKey: const Key('notif_water_daily_max_input'),
+                        controller: _dailyMaxCtrl,
+                        width: 54,
+                        palette: palette,
+                        onChanged: (v) {
+                          final parsed = int.tryParse(v.trim());
+                          if (parsed != null && parsed > 0) {
+                            _lastPositiveDailyMax = parsed;
+                          }
+                          setState(() {});
+                        },
                       ),
                       if (!hasDailyCap) ...<Widget>[
                         const SizedBox(width: 6),
@@ -1516,21 +1663,35 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
                               : () {
                                   setState(() {
                                     if (isDailyZero) {
-                                      _dailyCtrl.text =
-                                          '${_lastPositiveDaily > 0 ? _lastPositiveDaily : 50}';
+                                      final lo = _lastPositiveDailyMin > 0
+                                          ? _lastPositiveDailyMin
+                                          : 50;
+                                      final hi = _lastPositiveDailyMax >= lo
+                                          ? _lastPositiveDailyMax
+                                          : lo;
+                                      _dailyMinCtrl.text = '$lo';
+                                      _dailyMaxCtrl.text = '$hi';
                                     } else {
-                                      final cur =
-                                          int.tryParse(_dailyCtrl.text.trim());
-                                      if (cur != null && cur > 0) {
-                                        _lastPositiveDaily = cur;
+                                      final curMin = int.tryParse(
+                                        _dailyMinCtrl.text.trim(),
+                                      );
+                                      final curMax = int.tryParse(
+                                        _dailyMaxCtrl.text.trim(),
+                                      );
+                                      if (curMin != null && curMin > 0) {
+                                        _lastPositiveDailyMin = curMin;
                                       }
-                                      _dailyCtrl.text = '0';
+                                      if (curMax != null && curMax > 0) {
+                                        _lastPositiveDailyMax = curMax;
+                                      }
+                                      _dailyMinCtrl.text = '0';
+                                      _dailyMaxCtrl.text = '0';
                                     }
                                   });
                                 },
                           child: Container(
                             height: 34,
-                            padding: const EdgeInsets.symmetric(horizontal: 11),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
                             alignment: Alignment.center,
                             decoration: BoxDecoration(
                               color: isDailyZero
@@ -1640,7 +1801,7 @@ class _WaterTabPanelState extends State<_WaterTabPanel> {
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
             child: Text(
-              '每轮发前实时查原站倒序尾楼严守 9 连硬规 · 连发条间自动冷却 18–24s',
+              '每轮发前实时查原站倒序尾楼严守 9 连硬规 · 条数、周期与单日上限均在所设范围内随机取值 · 连发条间自动冷却 18–24s',
               style: TextStyle(
                 fontSize: 12,
                 height: 1.45,
@@ -1808,38 +1969,6 @@ class _SettingRow extends StatelessWidget {
           const SizedBox(width: 10),
           trailing,
         ],
-      ),
-    );
-  }
-}
-
-class _StepButton extends StatelessWidget {
-  const _StepButton({
-    required this.icon,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    return InkWell(
-      borderRadius: BorderRadius.circular(999),
-      onTap: enabled ? onTap : null,
-      child: SizedBox(
-        width: 32,
-        height: 32,
-        child: Icon(
-          icon,
-          size: 16,
-          color: enabled
-              ? palette.inkPrimary
-              : palette.inkTertiary.withValues(alpha: 0.4),
-        ),
       ),
     );
   }

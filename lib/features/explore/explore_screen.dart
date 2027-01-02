@@ -1,132 +1,17 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 
 import '../../core/core.dart';
 import '../../shared/state/app_state.dart';
-import '../../shared/utils/sample_data.dart';
-import '../../shared/utils/time_format.dart';
-import '../../shared/widgets/x_motion_widgets.dart';
-import '../../shared/widgets/x_pressable.dart';
 import '../../shared/widgets/x_toast.dart';
-
-enum _HotWindowTab {
-  now('now', '今日热榜'),
-  h24('24h', '24h 热议'),
-  d7('7d', '7日精华');
-
-  const _HotWindowTab(this.window, this.label);
-
-  final String window;
-  final String label;
-}
-
-enum _TimeRangePreset {
-  all('全部时间'),
-  d7('近 7 天'),
-  d30('近 30 天'),
-  y1('近 1 年'),
-  custom('自定义日期');
-
-  const _TimeRangePreset(this.label);
-
-  final String label;
-}
-
-const List<(String, String)> _kInlineSyntaxChips = <(String, String)>[
-  ('@作者', '@'),
-  ('OR', 'OR '),
-  ('topic:', 'topic:'),
-  ('in:title', 'in:title'),
-  ('after:', 'after:'),
-  ('with:images', 'with:images'),
-  ('-排除词', '-'),
-  ('in:seen', 'in:seen'),
-  ('in:bookmarks', 'in:bookmarks'),
-];
-
-/// Local search history controller (persisted to app support dir outside tests).
-final _localSearchHistoryProvider =
-    StateNotifierProvider<_LocalSearchHistoryNotifier, List<String>>((ref) {
-  return _LocalSearchHistoryNotifier();
-});
-
-class _LocalSearchHistoryNotifier extends StateNotifier<List<String>> {
-  _LocalSearchHistoryNotifier() : super(const <String>[]) {
-    unawaited(_hydrate());
-  }
-
-  static const int _maxEntries = 15;
-
-  bool get _canPersist =>
-      !kIsWeb && Platform.environment['FLUTTER_TEST'] != 'true';
-
-  Future<File?> _historyFile() async {
-    if (!_canPersist) return null;
-    try {
-      final dir = await getApplicationSupportDirectory();
-      await dir.create(recursive: true);
-      return File(p.join(dir.path, 'search_history_v1.json'));
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<void> _hydrate() async {
-    final file = await _historyFile();
-    if (file == null || !await file.exists()) return;
-    try {
-      final raw = await file.readAsString();
-      final list = jsonStringList(jsonDecode(raw));
-      if (mounted && list.isNotEmpty) {
-        state = list.take(_maxEntries).toList(growable: false);
-      }
-    } catch (_) {
-      // Ignore corrupt local history file.
-    }
-  }
-
-  Future<void> _persist(List<String> next) async {
-    final file = await _historyFile();
-    if (file == null) return;
-    try {
-      final tmp = File('${file.path}.tmp');
-      await tmp.writeAsString(jsonEncode(next), flush: true);
-      await tmp.rename(file.path);
-    } catch (_) {
-      // Best-effort persistence.
-    }
-  }
-
-  void record(String query) {
-    final trimmed = query.trim();
-    if (trimmed.isEmpty) return;
-    final next = <String>[
-      trimmed,
-      ...state.where((q) => q != trimmed),
-    ].take(_maxEntries).toList(growable: false);
-    state = next;
-    unawaited(_persist(next));
-  }
-
-  void remove(String query) {
-    final next = state.where((q) => q != query).toList(growable: false);
-    state = next;
-    unawaited(_persist(next));
-  }
-
-  void clear() {
-    state = const <String>[];
-    unawaited(_persist(const <String>[]));
-  }
-}
+import 'widgets/explore_filter_sheet.dart';
+import 'widgets/explore_hot_and_history.dart';
+import 'widgets/explore_models_and_history.dart';
+import 'widgets/explore_search_header.dart';
+import 'widgets/explore_search_results.dart';
 
 /// X Explore & 37.9M-post Rust Tantivy Search screen:
 /// - Legal backend `scope` (`all | title | body | author | forum`, BUG-3 fixed)
@@ -135,7 +20,7 @@ class _LocalSearchHistoryNotifier extends StateNotifier<List<String>> {
 /// - Time range presets & custom start/end date pickers (`after` / `before`)
 /// - Advanced filter sheet (forum / author / hasImages / hasAttachments / sort / groupBy)
 /// - Saved searches CRUD (`/api/saved-searches/*`) + local search history + live autocomplete
-/// - Instant Hepan URL / thread ID jump tile (`直达归档帖 #2513226 →`)
+/// - Instant Hepan URL / thread ID / goto / pid jump tile
 class ExploreScreen extends ConsumerStatefulWidget {
   const ExploreScreen({super.key, this.initialQuery});
 
@@ -166,7 +51,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   String _authorFilter = '';
   bool _hasImages = false;
   bool _hasAttachments = false;
-  _TimeRangePreset _timePreset = _TimeRangePreset.all;
+  ExploreTimeRangePreset _timePreset = ExploreTimeRangePreset.all;
   String? _afterDate; // YYYY-MM-DD
   String? _beforeDate; // YYYY-MM-DD
 
@@ -183,6 +68,10 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   List<SavedSearchItem> _savedSearches = const <SavedSearchItem>[];
   bool _showAllSavedSearches = false;
   bool _showAllHistory = false;
+
+  int _searchSeq = 0;
+  int? _authorIdFilter;
+  int? _threadIdFilter;
 
   late final Map<int, bool Function()> _branchBackHandlers;
   late final bool Function() _branchBackHandler = _handleBranchBack;
@@ -208,7 +97,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     _rawInput = (widget.initialQuery ?? '').trim();
     _searchController = TextEditingController(text: _rawInput);
     _hotTabController = TabController(
-      length: _HotWindowTab.values.length,
+      length: ExploreHotWindowTab.values.length,
       vsync: this,
     );
     _resultsScrollController.addListener(_onResultsScroll);
@@ -281,24 +170,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
       if (mounted) {
-        setState(() {
-          _savedSearches = const <SavedSearchItem>[
-            SavedSearchItem(
-              id: 1,
-              canonicalKey: 'demo_offer',
-              name: '秋招薪资面经',
-              query: '秋招 薪资',
-              scope: 'title',
-            ),
-            SavedSearchItem(
-              id: 2,
-              canonicalKey: 'demo_food',
-              name: '银桦美食附图',
-              query: '银桦',
-              hasImages: true,
-            ),
-          ];
-        });
+        setState(() => _savedSearches = kDemoSavedSearches);
       }
       return;
     }
@@ -364,9 +236,36 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     unawaited(_runSearch(trimmed, reset: true));
   }
 
-  int _searchSeq = 0;
-  int? _authorIdFilter;
-  int? _threadIdFilter;
+  void _handleSuggestionSelected(SearchSuggestItem sug) {
+    if (sug.threadId != null && sug.threadId! > 0) {
+      context.push('/thread/${sug.threadId}');
+      return;
+    }
+    if (sug.kind == 'forum' && sug.forumId != null) {
+      setState(() {
+        _forumId = sug.forumId;
+        _forumLabel = sug.text;
+        _suggestions = const <SearchSuggestItem>[];
+      });
+      _searchController.clear();
+      _rawInput = '';
+      unawaited(_runSearch('', reset: true));
+      return;
+    }
+    if (sug.kind == 'author') {
+      setState(() {
+        _authorFilter = sug.text;
+        _suggestions = const <SearchSuggestItem>[];
+      });
+      _searchController.clear();
+      _rawInput = '';
+      unawaited(_runSearch('', reset: true));
+      return;
+    }
+    _searchController.text = sug.text;
+    _rawInput = sug.text;
+    unawaited(_runSearch(sug.text, reset: true));
+  }
 
   Future<void> _runSearch(String query, {required bool reset}) async {
     final trimmed = query.trim();
@@ -379,7 +278,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
 
     if (reset) {
       if (trimmed.isNotEmpty) {
-        ref.read(_localSearchHistoryProvider.notifier).record(trimmed);
+        ref.read(localSearchHistoryProvider.notifier).record(trimmed);
       }
       setState(() {
         _submittedQuery = trimmed;
@@ -397,56 +296,24 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     final reqSeq = ++_searchSeq;
     final session = ref.read(authSessionProvider);
     if (session.isDemoMode) {
-      final matched = DemoFixtures.feedCards
-          .where((c) {
-            if (_forumId != null && c.forumId != _forumId) return false;
-            if (_threadIdFilter != null && c.threadId != _threadIdFilter) {
-              return false;
-            }
-            if (_authorIdFilter != null && c.authorId != _authorIdFilter) {
-              return false;
-            }
-            if (_hasImages && c.images.isEmpty) return false;
-            if (_authorFilter.trim().isNotEmpty &&
-                !c.author.contains(_authorFilter.trim())) {
-              return false;
-            }
-            if (trimmed.isEmpty) return true;
-            return c.subject.contains(trimmed) ||
-                c.excerpt.contains(trimmed) ||
-                c.author.contains(trimmed) ||
-                c.forumName.contains(trimmed);
-          })
-          .map(
-            (c) => SearchHit(
-              threadId: c.threadId,
-              forumId: c.forumId,
-              forumName: c.forumName,
-              subject: c.subject,
-              snippet: c.excerpt,
-              author: c.author,
-              authorId: c.authorId,
-              postedAt: c.latestPostAt,
-              replyCount: c.replyCount,
-              hasImages: c.images.isNotEmpty,
-            ),
-          )
-          .toList(growable: false);
+      final resp = runExploreDemoSearch(
+        query: trimmed,
+        scope: _scope,
+        sort: _sort,
+        groupBy: _groupBy,
+        forumId: _forumId,
+        threadIdFilter: _threadIdFilter,
+        authorIdFilter: _authorIdFilter,
+        authorFilter: _authorFilter,
+        hasImages: _hasImages,
+      );
       if (!mounted || _searchSeq != reqSeq) return;
       setState(() {
         _searching = false;
         _loadingMore = false;
-        _hits = matched;
+        _hits = resp.hits;
         _hasMore = false;
-        _searchMeta = SearchResponse(
-          query: trimmed,
-          scope: _scope,
-          sort: _sort,
-          groupBy: _groupBy,
-          totalEstimate: matched.length,
-          totalIsExact: true,
-          hits: matched,
-        );
+        _searchMeta = resp;
       });
       return;
     }
@@ -508,440 +375,63 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
     bool requestFocus = true,
   }) {
     final cur = _searchController.text;
-    // Toggle standalone operators like in:seen / in:bookmarks / with:images / in:title
-    final isToggleOp = token == 'in:seen' ||
-        token == 'in:bookmarks' ||
-        token == 'with:images' ||
-        token == 'in:title';
-    if (isToggleOp && cur.contains(token)) {
-      final cleaned = cur.replaceAll(token, '').replaceAll(RegExp(r'\s+'), ' ').trim();
-      _searchController.value = TextEditingValue(
-        text: cleaned,
-        selection: TextSelection.collapsed(offset: cleaned.length),
-      );
-      _onInputChanged(cleaned);
-      if (autoRun && _hasExecutedSearch) {
-        unawaited(_runSearch(cleaned, reset: true));
-      }
-      return;
-    }
-
-    final needsSpace = cur.isNotEmpty && !cur.endsWith(' ');
-    final next = '${needsSpace ? '$cur ' : cur}$token';
+    final applied = applyExploreSyntaxChip(cur, token);
     _searchController.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
+      text: applied.text,
+      selection: TextSelection.collapsed(offset: applied.text.length),
     );
-    _onInputChanged(next);
-    if (requestFocus) {
+    _onInputChanged(applied.text);
+    if (!applied.toggledOff && requestFocus) {
       _searchFocusNode.requestFocus();
     }
-    if (autoRun && isToggleOp && cur.trim().isNotEmpty) {
-      unawaited(_runSearch(next, reset: true));
+    if (autoRun &&
+        ((applied.toggledOff && _hasExecutedSearch) ||
+            (!applied.toggledOff &&
+                applied.isToggleOp &&
+                cur.trim().isNotEmpty))) {
+      unawaited(_runSearch(applied.text, reset: true));
     }
-  }
-
-  static String _formatYmd(DateTime dt) {
-    final y = dt.year.toString().padLeft(4, '0');
-    final m = dt.month.toString().padLeft(2, '0');
-    final d = dt.day.toString().padLeft(2, '0');
-    return '$y-$m-$d';
   }
 
   Future<void> _openAdvancedFilterSheet() async {
-    final forums = ref.read(forumsDirectoryProvider).valueOrNull ??
-        const <ForumItem>[];
-    final authorCtrl = TextEditingController(text: _authorFilter);
-    var draftScope = _scope;
-    var draftSort = _sort;
-    var draftGroupBy = _groupBy;
-    var draftForumId = _forumId;
-    var draftForumLabel = _forumLabel;
-    var draftHasImages = _hasImages;
-    var draftHasAttachments = _hasAttachments;
-    var draftPreset = _timePreset;
-    var draftAfter = _afterDate;
-    var draftBefore = _beforeDate;
-
-    final applied = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setSheetState) {
-            final palette = ctx.xPalette;
-
-            Future<void> pickDate({required bool isAfter}) async {
-              final now = DateTime.now();
-              final initial = DateTime.tryParse(
-                    (isAfter ? draftAfter : draftBefore) ?? '',
-                  ) ??
-                  now;
-              final picked = await showDatePicker(
-                context: ctx,
-                initialDate: initial.isAfter(now) ? now : initial,
-                firstDate: DateTime(2005),
-                lastDate: now,
-              );
-              if (picked == null) return;
-              setSheetState(() {
-                draftPreset = _TimeRangePreset.custom;
-                if (isAfter) {
-                  draftAfter = _formatYmd(picked);
-                } else {
-                  draftBefore = _formatYmd(picked);
-                }
-              });
-            }
-
-            return Align(
-              alignment: Alignment.bottomCenter,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(
-                  maxWidth: 640,
-                  maxHeight: MediaQuery.sizeOf(ctx).height * 0.88,
-                ),
-                child: Material(
-                  color: palette.surface,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(22)),
-                  clipBehavior: Clip.antiAlias,
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 12, 8),
-                        child: Row(
-                          children: <Widget>[
-                            Text(
-                              '高级搜索筛选',
-                              style: TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
-                                color: palette.inkPrimary,
-                              ),
-                            ),
-                            const Spacer(),
-                            TextButton(
-                              onPressed: () {
-                                authorCtrl.clear();
-                                setSheetState(() {
-                                  draftScope = 'all';
-                                  draftSort = 'newest';
-                                  draftGroupBy = 'none';
-                                  draftForumId = null;
-                                  draftForumLabel = null;
-                                  draftHasImages = false;
-                                  draftHasAttachments = false;
-                                  draftPreset = _TimeRangePreset.all;
-                                  draftAfter = null;
-                                  draftBefore = null;
-                                });
-                              },
-                              child: const Text('重置'),
-                            ),
-                            IconButton(
-                              onPressed: () => Navigator.of(ctx).pop(false),
-                              icon: const Icon(Icons.close_rounded),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      Flexible(
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              const _SheetLabel('匹配范围'),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: <Widget>[
-                                  for (final item in const <(String, String)>[
-                                    ('all', '全部'),
-                                    ('title', '仅标题'),
-                                    ('body', '仅正文'),
-                                    ('author', '仅作者'),
-                                    ('forum', '仅版面'),
-                                  ])
-                                    _FilterPill(
-                                      label: item.$2,
-                                      selected: draftScope == item.$1,
-                                      onTap: () => setSheetState(
-                                        () => draftScope = item.$1,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('排序与聚合'),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: <Widget>[
-                                  for (final item in const <(String, String)>[
-                                    ('newest', '最新'),
-                                    ('relevance', '相关度'),
-                                    ('hot', '最热'),
-                                    ('oldest', '最早'),
-                                  ])
-                                    _FilterPill(
-                                      label: item.$2,
-                                      selected: draftSort == item.$1,
-                                      onTap: () => setSheetState(
-                                        () => draftSort = item.$1,
-                                      ),
-                                    ),
-                                  _FilterPill(
-                                    label: '按主题聚合',
-                                    selected: draftGroupBy == 'thread',
-                                    onTap: () => setSheetState(
-                                      () => draftGroupBy =
-                                          draftGroupBy == 'thread'
-                                              ? 'none'
-                                              : 'thread',
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('媒体与附件'),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                children: <Widget>[
-                                  _FilterPill(
-                                    label: '仅含图片',
-                                    selected: draftHasImages,
-                                    onTap: () => setSheetState(
-                                      () => draftHasImages = !draftHasImages,
-                                    ),
-                                  ),
-                                  _FilterPill(
-                                    label: '仅含附件',
-                                    selected: draftHasAttachments,
-                                    onTap: () => setSheetState(
-                                      () => draftHasAttachments =
-                                          !draftHasAttachments,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('按作者限定'),
-                              const SizedBox(height: 8),
-                              TextField(
-                                controller: authorCtrl,
-                                decoration: const InputDecoration(
-                                  hintText: '输入河畔用户名（精确匹配）…',
-                                  prefixIcon: Icon(
-                                    Icons.person_outline_rounded,
-                                    size: 18,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('限定版面'),
-                              const SizedBox(height: 8),
-                              DropdownButtonFormField<int?>(
-                                value: forums.any((f) => f.forumId == draftForumId)
-                                    ? draftForumId
-                                    : null,
-                                isExpanded: true,
-                                decoration: const InputDecoration(
-                                  prefixIcon: Icon(
-                                    Icons.grid_view_outlined,
-                                    size: 18,
-                                  ),
-                                ),
-                                items: <DropdownMenuItem<int?>>[
-                                  const DropdownMenuItem<int?>(
-                                    child: Text('全部版面'),
-                                  ),
-                                  for (final f in forums)
-                                    DropdownMenuItem<int?>(
-                                      value: f.forumId,
-                                      child: Text(
-                                        f.forumName,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
-                                ],
-                                onChanged: (val) {
-                                  setSheetState(() {
-                                    draftForumId = val;
-                                    draftForumLabel = val == null
-                                        ? null
-                                        : forums
-                                            .where((f) => f.forumId == val)
-                                            .firstOrNull
-                                            ?.forumName;
-                                  });
-                                },
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('时间范围'),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: <Widget>[
-                                  for (final p in _TimeRangePreset.values)
-                                    if (p != _TimeRangePreset.custom)
-                                      _FilterPill(
-                                        label: p.label,
-                                        selected: draftPreset == p,
-                                        onTap: () {
-                                          final now = DateTime.now();
-                                          setSheetState(() {
-                                            draftPreset = p;
-                                            draftBefore = null;
-                                            draftAfter = switch (p) {
-                                              _TimeRangePreset.all => null,
-                                              _TimeRangePreset.d7 => _formatYmd(
-                                                  now.subtract(
-                                                    const Duration(days: 7),
-                                                  ),
-                                                ),
-                                              _TimeRangePreset.d30 =>
-                                                _formatYmd(
-                                                  now.subtract(
-                                                    const Duration(days: 30),
-                                                  ),
-                                                ),
-                                              _TimeRangePreset.y1 => _formatYmd(
-                                                  now.subtract(
-                                                    const Duration(days: 365),
-                                                  ),
-                                                ),
-                                              _TimeRangePreset.custom =>
-                                                draftAfter,
-                                            };
-                                          });
-                                        },
-                                      ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Row(
-                                children: <Widget>[
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () => pickDate(isAfter: true),
-                                      icon: const Icon(
-                                        Icons.calendar_today_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        draftAfter ?? '起始日期',
-                                        style: const TextStyle(
-                                          fontFeatures: XTheme.tabularFigures,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const Padding(
-                                    padding: EdgeInsets.symmetric(horizontal: 8),
-                                    child: Text('至'),
-                                  ),
-                                  Expanded(
-                                    child: OutlinedButton.icon(
-                                      onPressed: () => pickDate(isAfter: false),
-                                      icon: const Icon(
-                                        Icons.event_rounded,
-                                        size: 16,
-                                      ),
-                                      label: Text(
-                                        draftBefore ?? '截止日期',
-                                        style: const TextStyle(
-                                          fontFeatures: XTheme.tabularFigures,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              const _SheetLabel('行内语法快捷插入'),
-                              const SizedBox(height: 8),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: <Widget>[
-                                  for (final chip in _kInlineSyntaxChips)
-                                    _FilterPill(
-                                      label: chip.$1,
-                                      selected:
-                                          _rawInput.contains(chip.$2.trim()) &&
-                                              chip.$2.trim().length > 2,
-                                      onTap: () {
-                                        _insertSyntaxChip(
-                                          chip.$2,
-                                          autoRun: false,
-                                          requestFocus: false,
-                                        );
-                                        setSheetState(() {});
-                                      },
-                                    ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      Divider(color: palette.divider, height: 1),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                        child: Row(
-                          children: <Widget>[
-                            Expanded(
-                              child: OutlinedButton(
-                                onPressed: () => Navigator.of(ctx).pop(false),
-                                child: const Text('取消'),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              flex: 2,
-                              child: FilledButton(
-                                onPressed: () => Navigator.of(ctx).pop(true),
-                                child: const Text('应用并搜索'),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
+    final forums =
+        ref.read(forumsDirectoryProvider).valueOrNull ?? const <ForumItem>[];
+    final nextDraft = await showExploreAdvancedFilterSheet(
+      context,
+      initial: ExploreFilterDraft(
+        scope: _scope,
+        sort: _sort,
+        groupBy: _groupBy,
+        forumId: _forumId,
+        forumLabel: _forumLabel,
+        authorFilter: _authorFilter,
+        hasImages: _hasImages,
+        hasAttachments: _hasAttachments,
+        timePreset: _timePreset,
+        afterDate: _afterDate,
+        beforeDate: _beforeDate,
+      ),
+      forums: forums,
+      readCurrentInput: () => _rawInput,
+      onInsertSyntaxChip: (token) => _insertSyntaxChip(
+        token,
+        autoRun: false,
+        requestFocus: false,
+      ),
     );
-
-    final nextAuthor = authorCtrl.text.trim();
-    authorCtrl.dispose();
-    if (applied == true && mounted) {
+    if (nextDraft != null && mounted) {
       setState(() {
-        _scope = draftScope;
-        _sort = draftSort;
-        _groupBy = draftGroupBy;
-        _forumId = draftForumId;
-        _forumLabel = draftForumLabel;
-        _authorFilter = nextAuthor;
-        _hasImages = draftHasImages;
-        _hasAttachments = draftHasAttachments;
-        _timePreset = draftPreset;
-        _afterDate = draftAfter;
-        _beforeDate = draftBefore;
+        _scope = nextDraft.scope;
+        _sort = nextDraft.sort;
+        _groupBy = nextDraft.groupBy;
+        _forumId = nextDraft.forumId;
+        _forumLabel = nextDraft.forumLabel;
+        _authorFilter = nextDraft.authorFilter;
+        _hasImages = nextDraft.hasImages;
+        _hasAttachments = nextDraft.hasAttachments;
+        _timePreset = nextDraft.timePreset;
+        _afterDate = nextDraft.afterDate;
+        _beforeDate = nextDraft.beforeDate;
       });
       if (_rawInput.trim().isNotEmpty || _hasStructuredFilters) {
         unawaited(_runSearch(_rawInput, reset: true));
@@ -952,31 +442,12 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   Future<void> _saveCurrentSearch() async {
     final defaultName = _submittedQuery.isNotEmpty
         ? _submittedQuery
-        : (_forumLabel ?? (_authorFilter.isNotEmpty ? '@$_authorFilter' : '自定义搜索'));
-    final nameCtrl = TextEditingController(text: defaultName);
-    final confirmed = await showDialog<String>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('保存搜索条件'),
-        content: TextField(
-          controller: nameCtrl,
-          autofocus: true,
-          decoration: const InputDecoration(hintText: '为这条常用搜索起个名字…'),
-          onSubmitted: (v) => Navigator.of(ctx).pop(v.trim()),
-        ),
-        actions: <Widget>[
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(nameCtrl.text.trim()),
-            child: const Text('保存'),
-          ),
-        ],
-      ),
+        : (_forumLabel ??
+            (_authorFilter.isNotEmpty ? '@$_authorFilter' : '自定义搜索'));
+    final confirmed = await showSaveSearchNameDialog(
+      context,
+      defaultName: defaultName,
     );
-    nameCtrl.dispose();
     if (confirmed == null || !mounted) return;
 
     final session = ref.read(authSessionProvider);
@@ -1090,8 +561,8 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       _afterDate = item.after;
       _beforeDate = item.before;
       _timePreset = (item.after != null || item.before != null)
-          ? _TimeRangePreset.custom
-          : _TimeRangePreset.all;
+          ? ExploreTimeRangePreset.custom
+          : ExploreTimeRangePreset.all;
       _hasImages = item.hasImages;
       _hasAttachments = item.hasAttachments;
     });
@@ -1118,7 +589,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
       _threadIdFilter = null;
       _hasImages = false;
       _hasAttachments = false;
-      _timePreset = _TimeRangePreset.all;
+      _timePreset = ExploreTimeRangePreset.all;
       _afterDate = null;
       _beforeDate = null;
       _searchMeta = null;
@@ -1133,8 +604,7 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
   Widget build(BuildContext context) {
     final palette = context.xPalette;
     final jumpTarget = parseThreadJumpTarget(_rawInput);
-    final history = ref.watch(_localSearchHistoryProvider);
-    final advCount = _advancedFilterCount;
+    final history = ref.watch(localSearchHistoryProvider);
 
     ref.listen<int>(focusSearchSignalProvider, (_, __) {
       if (_searchFocusNode.canRequestFocus) {
@@ -1144,256 +614,19 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
 
     return Column(
       children: <Widget>[
-        // Sticky Search Header
-        SafeArea(
-          bottom: false,
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: TextField(
-                        key: const Key('x_explore_search_field'),
-                        controller: _searchController,
-                        focusNode: _searchFocusNode,
-                        textInputAction: TextInputAction.search,
-                        onChanged: _onInputChanged,
-                        onSubmitted: _onSubmitted,
-                        decoration: InputDecoration(
-                          isDense: true,
-                          filled: true,
-                          fillColor: palette.surfaceElevated,
-                          hintText: '搜索归档帖或粘贴河畔链接 / tid…',
-                          contentPadding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(999),
-                            borderSide: BorderSide.none,
-                          ),
-                          enabledBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(999),
-                            borderSide: BorderSide.none,
-                          ),
-                          focusedBorder: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(999),
-                            borderSide: BorderSide(
-                              color: palette.accent,
-                              width: 1.5,
-                            ),
-                          ),
-                          prefixIcon: Icon(
-                            Icons.search_rounded,
-                            size: 19,
-                            color: palette.inkSecondary,
-                          ),
-                          suffixIcon: (_rawInput.isNotEmpty || _hasExecutedSearch)
-                              ? IconButton(
-                                  tooltip: '清空',
-                                  onPressed: _resetAllSearch,
-                                  icon: const Icon(
-                                    Icons.close_rounded,
-                                    size: 17,
-                                  ),
-                                )
-                              : null,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    InkWell(
-                      key: const Key('x_explore_advanced_filter_btn'),
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: _openAdvancedFilterSheet,
-                      child: Container(
-                        height: 40,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        decoration: BoxDecoration(
-                          color: advCount > 0
-                              ? palette.accentSoft
-                              : palette.surfaceElevated,
-                          borderRadius: BorderRadius.circular(999),
-                          border: advCount > 0
-                              ? Border.all(color: palette.accent)
-                              : null,
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            Icon(
-                              Icons.tune_rounded,
-                              size: 17,
-                              color: advCount > 0
-                                  ? palette.accent
-                                  : palette.inkSecondary,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              advCount > 0 ? '筛选·$advCount' : '筛选',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: advCount > 0
-                                    ? palette.accent
-                                    : palette.inkPrimary,
-                                fontFeatures: XTheme.tabularFigures,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-
-                // Instant Thread Jump Tile (直达归档帖 #2513226 →)
-                if (jumpTarget != null) ...<Widget>[
-                  const SizedBox(height: 10),
-                  Material(
-                    key: const Key('x_explore_instant_jump_tile'),
-                    color: palette.accentSoft,
-                    borderRadius: BorderRadius.circular(14),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
-                      onTap: () => context.push(jumpTarget.toAppRoute()),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 12,
-                        ),
-                        child: Row(
-                          children: <Widget>[
-                            Icon(
-                              Icons.bolt_rounded,
-                              size: 20,
-                              color: palette.accent,
-                            ),
-                            const SizedBox(width: 10),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: <Widget>[
-                                  Text(
-                                    '直达归档帖 #${jumpTarget.threadId} →',
-                                    style: TextStyle(
-                                      fontSize: 14.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: palette.accent,
-                                      fontFeatures: XTheme.tabularFigures,
-                                    ),
-                                  ),
-                                  if (jumpTarget.floor != null ||
-                                      jumpTarget.page != null ||
-                                      jumpTarget.pid != null)
-                                    Text(
-                                      [
-                                        if (jumpTarget.floor != null)
-                                          '定位 #${jumpTarget.floor}楼',
-                                        if (jumpTarget.page != null)
-                                          '第 ${jumpTarget.page} 页',
-                                        if (jumpTarget.pid != null)
-                                          'PID ${jumpTarget.pid}',
-                                      ].join(' · '),
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: palette.inkSecondary,
-                                        fontFeatures: XTheme.tabularFigures,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                            Icon(
-                              Icons.arrow_forward_ios_rounded,
-                              size: 14,
-                              color: palette.accent,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-
-                // Live Autocomplete Suggestions (forums / authors / queries)
-                if (_suggestions.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 8),
-                  Material(
-                    color: palette.surfaceElevated,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      side: BorderSide(color: palette.divider),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: Column(
-                      children: <Widget>[
-                        for (final sug in _suggestions)
-                          ListTile(
-                            dense: true,
-                            leading: Icon(
-                              switch (sug.kind) {
-                                'forum' => Icons.grid_view_rounded,
-                                'author' => Icons.person_outline_rounded,
-                                _ => sug.threadId != null
-                                    ? Icons.article_outlined
-                                    : Icons.search_rounded,
-                              },
-                              size: 18,
-                              color: palette.inkSecondary,
-                            ),
-                            title: Text(
-                              sug.text,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            subtitle: sug.subtitle != null
-                                ? Text(
-                                    sug.subtitle!,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: palette.inkSecondary,
-                                    ),
-                                  )
-                                : null,
-                            onTap: () {
-                              if (sug.threadId != null && sug.threadId! > 0) {
-                                context.push('/thread/${sug.threadId}');
-                              } else if (sug.kind == 'forum' &&
-                                  sug.forumId != null) {
-                                setState(() {
-                                  _forumId = sug.forumId;
-                                  _forumLabel = sug.text;
-                                  _suggestions = const <SearchSuggestItem>[];
-                                });
-                                _searchController.clear();
-                                _rawInput = '';
-                                unawaited(_runSearch('', reset: true));
-                              } else if (sug.kind == 'author') {
-                                setState(() {
-                                  _authorFilter = sug.text;
-                                  _suggestions = const <SearchSuggestItem>[];
-                                });
-                                _searchController.clear();
-                                _rawInput = '';
-                                unawaited(_runSearch('', reset: true));
-                              } else {
-                                _searchController.text = sug.text;
-                                _rawInput = sug.text;
-                                unawaited(_runSearch(sug.text, reset: true));
-                              }
-                            },
-                          ),
-                      ],
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
+        ExploreSearchHeader(
+          controller: _searchController,
+          focusNode: _searchFocusNode,
+          rawInput: _rawInput,
+          hasExecutedSearch: _hasExecutedSearch,
+          advancedFilterCount: _advancedFilterCount,
+          jumpTarget: jumpTarget,
+          suggestions: _suggestions,
+          onInputChanged: _onInputChanged,
+          onSubmitted: _onSubmitted,
+          onClearAll: _resetAllSearch,
+          onOpenAdvancedFilter: _openAdvancedFilterSheet,
+          onSelectSuggestion: _handleSuggestionSelected,
         ),
 
         Divider(color: palette.divider, height: 1),
@@ -1401,701 +634,49 @@ class _ExploreScreenState extends ConsumerState<ExploreScreen>
         // Body: Search Results OR (Saved Searches + History + Hotlist 3-Tab)
         Expanded(
           child: _hasExecutedSearch
-              ? _buildSearchResults(context)
-              : LayoutBuilder(
-                  builder: (context, constraints) {
-                    final maxStripHeight =
-                        (constraints.maxHeight * 0.42).clamp(0.0, 280.0);
-                    return Column(
-                      children: <Widget>[
-                        if ((_savedSearches.isNotEmpty || history.isNotEmpty) &&
-                            maxStripHeight >= 60)
-                          ConstrainedBox(
-                            constraints: BoxConstraints(
-                              maxHeight: maxStripHeight,
-                            ),
-                            child: SingleChildScrollView(
-                              child: _buildSavedAndHistoryStrip(
-                                palette,
-                                history,
-                              ),
-                            ),
-                          ),
-                        TabBar(
-                          controller: _hotTabController,
-                          tabs: <Tab>[
-                            for (final t in _HotWindowTab.values)
-                              Tab(text: t.label),
-                          ],
-                        ),
-                        Expanded(
-                          child: XAnimatedTabView(
-                            controller: _hotTabController,
-                            children: <Widget>[
-                              for (final t in _HotWindowTab.values)
-                                _HotlistTabView(window: t.window),
-                            ],
-                          ),
-                        ),
-                      ],
-                    );
+              ? ExploreSearchResultsView(
+                  scrollController: _resultsScrollController,
+                  searching: _searching,
+                  loadingMore: _loadingMore,
+                  hasMore: _hasMore,
+                  searchError: _searchError,
+                  searchMeta: _searchMeta,
+                  hits: _hits,
+                  submittedQuery: _submittedQuery,
+                  forumLabel: _forumLabel,
+                  authorFilter: _authorFilter,
+                  afterDate: _afterDate,
+                  beforeDate: _beforeDate,
+                  groupBy: _groupBy,
+                  onRetry: () => _runSearch(_submittedQuery, reset: true),
+                  onResetAll: _resetAllSearch,
+                  onSaveCurrentSearch: _saveCurrentSearch,
+                )
+              : ExploreLandingBody(
+                  hotTabController: _hotTabController,
+                  savedSearches: _savedSearches,
+                  history: history,
+                  showAllSavedSearches: _showAllSavedSearches,
+                  showAllHistory: _showAllHistory,
+                  onToggleShowAllSaved: () => setState(
+                    () => _showAllSavedSearches = !_showAllSavedSearches,
+                  ),
+                  onToggleShowAllHistory: () =>
+                      setState(() => _showAllHistory = !_showAllHistory),
+                  onApplySavedSearch: _applySavedSearch,
+                  onDeleteSavedSearch: _deleteSavedSearch,
+                  onSelectHistoryQuery: (q) {
+                    _searchController.text = q;
+                    _rawInput = q;
+                    unawaited(_runSearch(q, reset: true));
                   },
+                  onRemoveHistoryQuery: (q) =>
+                      ref.read(localSearchHistoryProvider.notifier).remove(q),
+                  onClearHistory: () =>
+                      ref.read(localSearchHistoryProvider.notifier).clear(),
                 ),
         ),
       ],
-    );
-  }
-
-  Widget _buildSavedAndHistoryStrip(XPalette palette, List<String> history) {
-    final visibleSaved = _showAllSavedSearches
-        ? _savedSearches
-        : _savedSearches.take(3).toList(growable: false);
-    final visibleHistory = _showAllHistory
-        ? history
-        : history.take(4).toList(growable: false);
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        border: Border(bottom: BorderSide(color: palette.divider)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          if (visibleSaved.isNotEmpty) ...<Widget>[
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
-              child: Row(
-                children: <Widget>[
-                  Text(
-                    '已保存搜索',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: palette.inkSecondary,
-                    ),
-                  ),
-                  const Spacer(),
-                  if (_savedSearches.length > 3)
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () => setState(
-                        () => _showAllSavedSearches = !_showAllSavedSearches,
-                      ),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          _showAllSavedSearches
-                              ? '收起'
-                              : '全部 ${_savedSearches.length}',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.accent,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-            for (final item in visibleSaved)
-              _SearchHistoryRow(
-                icon: Icons.bookmark_outline_rounded,
-                iconColor: palette.accent,
-                label: item.name,
-                subtitle: item.scope == 'title'
-                    ? '仅标题'
-                    : (item.hasImages ? '含图' : null),
-                onTap: () => _applySavedSearch(item),
-                onDelete: () => _deleteSavedSearch(item),
-              ),
-          ],
-          if (visibleHistory.isNotEmpty) ...<Widget>[
-            Padding(
-              padding: EdgeInsets.fromLTRB(
-                16,
-                visibleSaved.isNotEmpty ? 8 : 10,
-                16,
-                4,
-              ),
-              child: Row(
-                children: <Widget>[
-                  Text(
-                    '最近搜索',
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: palette.inkSecondary,
-                    ),
-                  ),
-                  const Spacer(),
-                  if (history.length > 4) ...<Widget>[
-                    InkWell(
-                      borderRadius: BorderRadius.circular(999),
-                      onTap: () =>
-                          setState(() => _showAllHistory = !_showAllHistory),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 2,
-                        ),
-                        child: Text(
-                          _showAllHistory ? '收起' : '全部 ${history.length}',
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            color: palette.inkSecondary,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                  ],
-                  InkWell(
-                    borderRadius: BorderRadius.circular(999),
-                    onTap: () =>
-                        ref.read(_localSearchHistoryProvider.notifier).clear(),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      child: Text(
-                        '清空',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: palette.accent,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            for (final q in visibleHistory)
-              _SearchHistoryRow(
-                icon: Icons.search_rounded,
-                iconColor: palette.inkTertiary,
-                label: q,
-                onTap: () {
-                  _searchController.text = q;
-                  _rawInput = q;
-                  unawaited(_runSearch(q, reset: true));
-                },
-                onDelete: () =>
-                    ref.read(_localSearchHistoryProvider.notifier).remove(q),
-              ),
-          ],
-          const SizedBox(height: 4),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildSearchResults(BuildContext context) {
-    final palette = context.xPalette;
-    if (_searching) {
-      return const Center(child: CircularProgressIndicator(strokeWidth: 2));
-    }
-    if (_searchError != null) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(_searchError!, style: TextStyle(color: palette.inkSecondary)),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: () => _runSearch(_submittedQuery, reset: true),
-                child: const Text('重试'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final result = _searchMeta;
-    if (result == null || _hits.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              Text(
-                _submittedQuery.isEmpty
-                    ? '当前筛选条件下没有找到归档帖'
-                    : '未找到与「$_submittedQuery」相关的归档帖',
-                style: TextStyle(color: palette.inkSecondary),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: _resetAllSearch,
-                child: const Text('清空筛选返回热榜'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    final activeFilterSummaries = <String>[
-      if (_forumLabel != null) '版面：$_forumLabel',
-      if (_authorFilter.isNotEmpty) '作者：@$_authorFilter',
-      if (_afterDate != null || _beforeDate != null)
-        '日期：${_afterDate ?? '..'}~${_beforeDate ?? '..'}',
-      if (_groupBy == 'thread') '按主题聚合',
-    ];
-
-    return ListView.builder(
-      controller: _resultsScrollController,
-      itemCount: _hits.length + 2,
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: palette.divider)),
-            ),
-            child: Row(
-              children: <Widget>[
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        '${result.totalIsExact ? '' : '约 '}${result.totalEstimate ?? _hits.length} 条命中 · Tantivy 全文引擎',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: palette.inkSecondary,
-                          fontFeatures: XTheme.tabularFigures,
-                        ),
-                      ),
-                      if (activeFilterSummaries.isNotEmpty)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 2),
-                          child: Text(
-                            activeFilterSummaries.join(' · '),
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: palette.accent,
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: _saveCurrentSearch,
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 10),
-                  ),
-                  icon: const Icon(Icons.bookmark_add_outlined, size: 16),
-                  label: const Text('保存搜索', style: TextStyle(fontSize: 12.5)),
-                ),
-              ],
-            ),
-          );
-        }
-
-        if (index == _hits.length + 1) {
-          if (_loadingMore) {
-            return const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
-              child: Center(
-                child: SizedBox(
-                  width: 22,
-                  height: 22,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                ),
-              ),
-            );
-          }
-          if (!_hasMore) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 18),
-              child: Center(
-                child: Text(
-                  '已展示全部 ${_hits.length} 条结果',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: palette.inkTertiary,
-                    fontFeatures: XTheme.tabularFigures,
-                  ),
-                ),
-              ),
-            );
-          }
-          return const SizedBox(height: 24);
-        }
-
-        final hit = _hits[index - 1];
-        final timeStr = formatRelativeTime(hit.postedAt ?? hit.createdAt);
-        return XHoverSurface(
-          onTap: () {
-            final q = hit.sourcePostId != null
-                ? '?pid=${hit.sourcePostId}'
-                : (hit.sequenceNo != null && hit.sequenceNo! > 1
-                    ? '?floor=${hit.sequenceNo}'
-                    : '');
-            context.push('/thread/${hit.threadId}$q');
-          },
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            decoration: BoxDecoration(
-              border: Border(bottom: BorderSide(color: palette.divider)),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                Row(
-                  children: <Widget>[
-                    Text(
-                      hit.author.isEmpty ? '匿名' : hit.author,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w700,
-                        color: palette.inkPrimary,
-                      ),
-                    ),
-                    if (hit.forumName.isNotEmpty) ...<Widget>[
-                      const SizedBox(width: 6),
-                      Text(
-                        hit.forumName,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.inkSecondary,
-                        ),
-                      ),
-                    ],
-                    if (timeStr.isNotEmpty)
-                      Text(
-                        ' · $timeStr',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.inkSecondary,
-                          fontFeatures: XTheme.tabularFigures,
-                        ),
-                      ),
-                    const Spacer(),
-                    if (hit.hasImages)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Icon(
-                          Icons.image_outlined,
-                          size: 14,
-                          color: palette.inkTertiary,
-                        ),
-                      ),
-                    if (hit.hasAttachments)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: Icon(
-                          Icons.attach_file_rounded,
-                          size: 14,
-                          color: palette.inkTertiary,
-                        ),
-                      ),
-                    if (hit.sequenceNo != null && hit.sequenceNo! > 1)
-                      Text(
-                        '#${hit.sequenceNo}楼',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.inkTertiary,
-                          fontFeatures: XTheme.tabularFigures,
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  hit.subject,
-                  style: TextStyle(
-                    fontSize: 15.5,
-                    fontWeight: FontWeight.w600,
-                    color: palette.inkPrimary,
-                    height: 1.35,
-                  ),
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-                if (hit.snippet.trim().isNotEmpty) ...<Widget>[
-                  const SizedBox(height: 4),
-                  Text(
-                    hit.snippet.trim(),
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      color: palette.inkSecondary,
-                      height: 1.42,
-                    ),
-                    maxLines: 3,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ],
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _SheetLabel extends StatelessWidget {
-  const _SheetLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    return Text(
-      text,
-      style: TextStyle(
-        fontSize: 13.5,
-        fontWeight: FontWeight.w700,
-        color: palette.inkPrimary,
-      ),
-    );
-  }
-}
-
-class _FilterPill extends StatelessWidget {
-  const _FilterPill({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: ChoiceChip(
-        label: Text(label),
-        selected: selected,
-        showCheckmark: false,
-        visualDensity: VisualDensity.compact,
-        selectedColor: palette.accentSoft,
-        backgroundColor: palette.surfaceElevated,
-        side: BorderSide(
-          color: selected ? palette.accent : palette.divider,
-        ),
-        labelStyle: TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w600,
-          color: selected ? palette.accent : palette.inkSecondary,
-        ),
-        onSelected: (_) => onTap(),
-      ),
-    );
-  }
-}
-
-class _HotlistTabView extends ConsumerWidget {
-  const _HotlistTabView({required this.window});
-
-  final String window;
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final palette = context.xPalette;
-    final asyncHot = ref.watch(hotlistProvider(window));
-
-    return asyncHot.when(
-      data: (items) {
-        if (items.isEmpty) {
-          return Center(
-            child: Text(
-              '暂无热榜数据，请登录后刷新',
-              style: TextStyle(color: palette.inkSecondary),
-            ),
-          );
-        }
-        return RefreshIndicator(
-          onRefresh: () async => ref.invalidate(hotlistProvider(window)),
-          child: ListView.builder(
-            key: PageStorageKey<String>('explore_hot_$window'),
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final item = items[index];
-              final rank = index + 1;
-              return XHoverSurface(
-                onTap: () => context.push('/thread/${item.threadId}'),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 12,
-                  ),
-                  decoration: BoxDecoration(
-                    border: Border(bottom: BorderSide(color: palette.divider)),
-                  ),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      SizedBox(
-                        width: 28,
-                        child: Text(
-                          '$rank',
-                          style: TextStyle(
-                            fontSize: 16,
-                            fontWeight: FontWeight.w800,
-                            color: rank <= 3
-                                ? palette.accent
-                                : palette.inkTertiary,
-                            fontFeatures: XTheme.tabularFigures,
-                          ),
-                        ),
-                      ),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: <Widget>[
-                            Row(
-                              children: <Widget>[
-                                Text(
-                                  item.forumName.isEmpty
-                                      ? '清水河畔'
-                                      : item.forumName,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: palette.inkSecondary,
-                                  ),
-                                ),
-                                if (item.author.isNotEmpty)
-                                  Text(
-                                    ' · ${item.author}',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: palette.inkSecondary,
-                                    ),
-                                  ),
-                                const Spacer(),
-                                Text(
-                                  '${item.replyCount} 回复',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: palette.inkSecondary,
-                                    fontFeatures: XTheme.tabularFigures,
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              item.subject,
-                              style: TextStyle(
-                                fontSize: 15,
-                                fontWeight: FontWeight.w700,
-                                color: palette.inkPrimary,
-                                height: 1.35,
-                              ),
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        );
-      },
-      loading: () =>
-          const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-      error: (_, __) => Center(
-        child: FilledButton(
-          onPressed: () => ref.invalidate(hotlistProvider(window)),
-          child: const Text('重试加载热榜'),
-        ),
-      ),
-    );
-  }
-}
-
-class _SearchHistoryRow extends StatelessWidget {
-  const _SearchHistoryRow({
-    required this.icon,
-    required this.iconColor,
-    required this.label,
-    this.subtitle,
-    required this.onTap,
-    required this.onDelete,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String label;
-  final String? subtitle;
-  final VoidCallback onTap;
-  final VoidCallback onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = context.xPalette;
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-        child: Row(
-          children: <Widget>[
-            Icon(icon, size: 17, color: iconColor),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text.rich(
-                TextSpan(
-                  text: label,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w500,
-                    color: palette.inkPrimary,
-                  ),
-                  children: <InlineSpan>[
-                    if (subtitle != null && subtitle!.isNotEmpty)
-                      TextSpan(
-                        text: ' · $subtitle',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w400,
-                          color: palette.inkTertiary,
-                        ),
-                      ),
-                  ],
-                ),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            IconButton(
-              tooltip: '移除',
-              visualDensity: VisualDensity.compact,
-              iconSize: 16,
-              color: palette.inkTertiary,
-              onPressed: onDelete,
-              icon: const Icon(Icons.close_rounded),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

@@ -164,7 +164,10 @@ class _XLightboxState extends ConsumerState<XLightbox>
   void initState() {
     super.initState();
     _currentIndex = widget.initialIndex;
-    _pageController = PageController(initialPage: widget.initialIndex);
+    _pageController = PageController(
+      initialPage: widget.initialIndex,
+      keepPage: false,
+    );
     _springController = AnimationController.unbounded(vsync: this)
       ..addListener(_syncSpringToOffset);
     _zoomAnimController = AnimationController(

@@ -94,10 +94,29 @@ class _XMediaGridState extends State<XMediaGrid> {
   @override
   void didUpdateWidget(covariant XMediaGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _syncPageController();
+    final sequenceChanged =
+        _itemsSequenceChanged(oldWidget.items, widget.items);
+    if (sequenceChanged) {
+      _currentIndex = 0;
+    }
+    _syncPageController(resetIfExists: sequenceChanged);
     if (_currentIndex >= widget.items.length && widget.items.isNotEmpty) {
       _currentIndex = widget.items.length - 1;
     }
+  }
+
+  bool _itemsSequenceChanged(
+    List<XMediaItem> oldItems,
+    List<XMediaItem> newItems,
+  ) {
+    if (oldItems.length != newItems.length) return true;
+    for (var i = 0; i < oldItems.length; i++) {
+      if (oldItems[i].heroTag != newItems[i].heroTag ||
+          oldItems[i].originalUrl != newItems[i].originalUrl) {
+        return true;
+      }
+    }
+    return false;
   }
 
   bool get _useTwoUpPortraitSplit =>
@@ -105,11 +124,26 @@ class _XMediaGridState extends State<XMediaGrid> {
       _isPortraitLike(widget.items[0]) &&
       _isPortraitLike(widget.items[1]);
 
-  void _syncPageController() {
+  void _syncPageController({bool resetIfExists = false}) {
     if (widget.items.length >= 2 && !_useTwoUpPortraitSplit) {
-      _pageController ??= PageController(
-        viewportFraction: _carouselViewportFraction,
-      );
+      final existing = _pageController;
+      if (existing == null) {
+        _pageController = PageController(
+          viewportFraction: _carouselViewportFraction,
+          keepPage: false,
+        );
+      } else if (resetIfExists) {
+        if (existing.hasClients &&
+            existing.positions.every((p) => p.hasViewportDimension)) {
+          existing.jumpToPage(0);
+        } else {
+          existing.dispose();
+          _pageController = PageController(
+            viewportFraction: _carouselViewportFraction,
+            keepPage: false,
+          );
+        }
+      }
     } else {
       _pageController?.dispose();
       _pageController = null;

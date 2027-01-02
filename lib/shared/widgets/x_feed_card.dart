@@ -329,7 +329,12 @@ class XFeedCard extends ConsumerWidget {
                         // Smart media: top-aligned wide single, 2-up portrait split, or swipeable carousel
                         if (mediaItems.isNotEmpty) ...<Widget>[
                           const SizedBox(height: 10),
-                          XMediaGrid(items: mediaItems),
+                          XMediaGrid(
+                            key: ValueKey<String>(
+                              'feed_media_${item.threadId}',
+                            ),
+                            items: mediaItems,
+                          ),
                         ],
 
                         // Unread progress indicator (minimal inline accent text)

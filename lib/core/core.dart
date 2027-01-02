@@ -2,6 +2,7 @@ export 'auth/hepan_auth_service.dart';
 export 'auth/oauth_service.dart';
 export 'auth/secure_vault.dart';
 export 'bbcode/bbcode_parser.dart';
+export 'config/app_build_info.dart';
 export 'config/app_config.dart';
 export 'media/media.dart';
 export 'models/models.dart';

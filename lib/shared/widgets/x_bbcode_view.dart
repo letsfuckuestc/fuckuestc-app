@@ -384,13 +384,19 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
     if (widget.isShareCard) return;
     final internal = parseInternalHepanRoute(url);
     if (internal != null) {
-      if (internal.threadJump != null && widget.onQuoteJump != null) {
+      if (internal.threadJump != null) {
         final jump = internal.threadJump!;
-        widget.onQuoteJump!(
-          threadId: jump.threadId,
-          floor: jump.floor,
-          pid: jump.pid,
-        );
+        if (!jump.isPostOnly && widget.onQuoteJump != null) {
+          widget.onQuoteJump!(
+            threadId: jump.threadId,
+            floor: jump.floor,
+            pid: jump.pid,
+          );
+          return;
+        }
+        if (mounted) {
+          await context.push(internal.route);
+        }
         return;
       }
       if (internal.authorUid != null && widget.onMentionTap != null) {
@@ -423,13 +429,16 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
       );
       return;
     }
-    if (node.targetThreadId != null && node.targetThreadId! > 0 && mounted) {
+    if (!mounted) return;
+    if (node.targetThreadId != null && node.targetThreadId! > 0) {
       final target = ThreadJumpTarget(
-        threadId: node.targetThreadId!,
+        threadId: node.targetThreadId,
         floor: node.targetFloor,
         pid: node.targetPid,
       );
       context.push(target.toAppRoute());
+    } else if (node.targetPid != null && node.targetPid!.isNotEmpty) {
+      context.push('/goto/${node.targetPid}');
     }
   }
 
@@ -512,6 +521,9 @@ class _XBbCodeViewState extends ConsumerState<XBbCodeView> {
           out.add(
             SelectionContainer.disabled(
               child: XMediaGrid(
+                key: ValueKey<String>(
+                  'bb_media_${widget.scopeTag}_$firstGalleryIdx',
+                ),
                 items: groupItems,
                 minSingleAspect: 1.0,
                 maxSingleHeight: 300.0,

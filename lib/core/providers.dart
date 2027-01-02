@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'auth/hepan_auth_service.dart';
 import 'auth/oauth_service.dart';
 import 'auth/secure_vault.dart';
+import 'config/app_build_info.dart';
 import 'config/app_config.dart';
 import 'media/media.dart';
 import 'network/fuckuestc_client.dart';
@@ -439,6 +440,49 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
         );
       }
       return false;
+    }
+  }
+
+  /// Ensures release metadata is loaded (preferring embedded [policy] assets,
+  /// then falling back to fetching `latest.json`) and starts download + install
+  /// for the Server-Controlled Force-Update Gate.
+  Future<void> downloadAndInstallForForceUpdate({
+    AppUpdatePolicy? policy,
+  }) async {
+    if (state.status == AppUpdateStatus.downloading ||
+        state.status == AppUpdateStatus.verifying ||
+        state.status == AppUpdateStatus.installing) {
+      return;
+    }
+
+    if (state.result?.recommendedAsset == null && policy != null) {
+      final policyManifest = UpdateManifest.fromUpdatePolicy(policy);
+      if (policyManifest != null && policyManifest.assets.isNotEmpty) {
+        final built = await _service.buildResultFromManifest(policyManifest);
+        if (!mounted) return;
+        if (built.recommendedAsset != null) {
+          state = state.copyWith(
+            status: AppUpdateStatus.available,
+            result: built,
+            checkedAt: DateTime.now(),
+            clearErrorMessage: true,
+          );
+        }
+      }
+    }
+
+    if (state.result?.recommendedAsset == null) {
+      await checkForUpdate();
+      if (!mounted) return;
+    }
+
+    if (state.result?.recommendedAsset != null) {
+      await downloadAndInstall();
+    } else if (state.errorMessage == null || state.errorMessage!.isEmpty) {
+      state = state.copyWith(
+        status: AppUpdateStatus.error,
+        errorMessage: '暂未获取到适合当前设备的直连安装包，请点击下方“浏览器打开下载页”获取最新版本。',
+      );
     }
   }
 

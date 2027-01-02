@@ -813,6 +813,60 @@ class HepanDirectClient {
     return snapshot;
   }
 
+  /// Resolves `(threadId, position)` for a post ID via direct NewBBS
+  /// `GET https://bbs.uestc.edu.cn/_/post/find?pid=<pid>[&tid=<tid>]`.
+  ///
+  /// Used as a direct-mode / unarchived fallback when cloud `/api/goto/<pid>`
+  /// is unavailable or cannot reach login-restricted boards.
+  Future<({int threadId, int? position})?> findPostLocation(
+    int pid, {
+    int? tid,
+  }) async {
+    if (pid <= 0) return null;
+    return _withSessionRetry(
+      run: (session) async {
+        final response = await _sendDirect(
+          () => _dio.get<dynamic>(
+            '${config.normalizedHepanOrigin}/_/post/find',
+            queryParameters: <String, dynamic>{
+              'pid': pid,
+              if (tid != null && tid > 0) 'tid': tid,
+            },
+            options: Options(
+              followRedirects: false,
+              headers: <String, String>{
+                'Accept': 'application/json, text/plain, */*',
+                'Authorization': session.authorization,
+                'Cookie': session.cookie,
+                'Referer': '${config.normalizedHepanOrigin}/goto/$pid',
+                'X-UESTC-BBS': '1',
+              },
+              responseType: ResponseType.plain,
+            ),
+          ),
+        );
+        if (response.statusCode == 404) return null;
+        final payload = await _parseAndCheckAuth(response);
+        final status = response.statusCode ?? 0;
+        final upstreamCode = jsonInt(payload['code']);
+        if (status >= 400 || (upstreamCode != null && upstreamCode != 0)) {
+          return null;
+        }
+        final data = jsonMap(payload['data']);
+        if (data == null) return null;
+        final resolvedTid = jsonInt(data['thread_id'] ?? data['tid']);
+        if (resolvedTid == null || resolvedTid <= 0) return null;
+        final pos = jsonInt(
+          data['position'] ?? data['sequence_no'] ?? data['floor'],
+        );
+        return (
+          threadId: resolvedTid,
+          position: (pos != null && pos > 0) ? pos : null,
+        );
+      },
+    );
+  }
+
   /// Exposes a request guard check for any arbitrary [Uri] against the pinned
   /// Qingshuihepan origin (`https://bbs.uestc.edu.cn` by default).
   void assertPinnedUri(Uri uri) {

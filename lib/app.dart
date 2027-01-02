@@ -20,11 +20,14 @@ import 'features/profile/author_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/settings/changelog_screen.dart';
 import 'features/settings/settings_screen.dart';
+import 'features/thread/goto_resolver_screen.dart';
 import 'features/thread/thread_screen.dart';
 import 'features/tools/hepan_tools_screen.dart';
 import 'features/uptime/uptime_screen.dart';
 import 'shared/state/app_state.dart';
+import 'shared/state/force_update_provider.dart';
 import 'shared/state/notifications_keepalive_providers.dart';
+import 'shared/widgets/force_update_gate.dart';
 import 'shared/widgets/x_adaptive_shell.dart';
 import 'shared/widgets/x_notification_banner.dart';
 import 'shared/widgets/x_toast.dart';
@@ -127,6 +130,7 @@ int _branchIndexForPath(String path) {
 
 bool _isDetailPath(String path) {
   return path.startsWith('/thread/') ||
+      path.startsWith('/goto/') ||
       path.startsWith('/author/') ||
       path.startsWith('/hepan-connect') ||
       path.startsWith('/changelog') ||
@@ -303,6 +307,46 @@ GoRouter buildAppRouter({
                   targetFloor: floor,
                   highlightPid: pid,
                 ),
+              );
+            },
+          ),
+
+          // Hepan `/goto/:tid/:pid` pair immediately redirects to `/thread/:tid?pid=:pid`.
+          GoRoute(
+            path: '/goto/:tid/:pid',
+            parentNavigatorKey: shellNavigatorKey,
+            redirect: (context, state) {
+              final tid = int.tryParse(state.pathParameters['tid'] ?? '');
+              final pid = (state.pathParameters['pid'] ?? '').trim();
+              if (tid != null &&
+                  tid > 0 &&
+                  RegExp(r'^[1-9]\d{0,17}$').hasMatch(pid)) {
+                return '/thread/$tid?pid=$pid';
+              }
+              return null;
+            },
+            pageBuilder: (context, state) {
+              final tid = int.tryParse(state.pathParameters['tid'] ?? '');
+              final pid = (state.pathParameters['pid'] ?? '').trim();
+              return _xRoutePage(
+                state: state,
+                child: GotoResolverScreen(
+                  pid: pid,
+                  threadIdHint: tid,
+                ),
+              );
+            },
+          ),
+
+          // Hepan `/goto/:tidOrPid` post-ID resolver route.
+          GoRoute(
+            path: '/goto/:tidOrPid',
+            parentNavigatorKey: shellNavigatorKey,
+            pageBuilder: (context, state) {
+              final raw = (state.pathParameters['tidOrPid'] ?? '').trim();
+              return _xRoutePage(
+                state: state,
+                child: GotoResolverScreen(pid: raw),
               );
             },
           ),
@@ -540,10 +584,12 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
   Future<void> _runSilentUpdateCheck() async {
     if (!mounted || _promptedUpdate) return;
     if (ref.read(authSessionProvider).isDemoMode) return;
+    if (ref.read(forceUpdateProvider).isBlocked) return;
     final shouldPrompt = await ref
         .read(appUpdateProvider.notifier)
         .checkForUpdate(silent: true);
     if (!mounted || !shouldPrompt || _promptedUpdate) return;
+    if (ref.read(forceUpdateProvider).isBlocked) return;
     final GoRouter router = widget.routerOverride ?? ref.read(appRouterProvider);
     final navContext = router.routerDelegate.navigatorKey.currentContext;
     if (navContext == null || !navContext.mounted) return;
@@ -581,10 +627,13 @@ class _FuckUestcAppState extends ConsumerState<FuckUestcApp> {
       darkTheme: darkTheme,
       routerConfig: router,
       builder: (context, child) {
-        final content = XNotificationBannerOverlay(
-          onNavigate: _navigateFromNotification,
-          child: XToastOverlay(
-            child: child ?? const SizedBox.shrink(),
+        final content = XToastOverlay(
+          child: ForceUpdateGate(
+            enableLifecycleChecks: widget.enableAutoUpdateCheck,
+            child: XNotificationBannerOverlay(
+              onNavigate: _navigateFromNotification,
+              child: child ?? const SizedBox.shrink(),
+            ),
           ),
         );
         if ((readingPrefs.fontScale - 1.0).abs() <= 0.001) {

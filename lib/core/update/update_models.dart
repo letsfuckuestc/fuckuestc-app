@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import '../config/app_build_info.dart';
 import '../models/json_helpers.dart';
 
 /// Parsed Semantic Version (`major.minor.patch[-prerelease][+build]`).
@@ -181,6 +182,7 @@ class UpdateManifest {
     this.publishedAt,
     this.notes = '',
     this.assets = const <UpdateAssetKind, ReleaseAsset>{},
+    this.updatePolicy,
   });
 
   final String version;
@@ -190,6 +192,7 @@ class UpdateManifest {
   final DateTime? publishedAt;
   final String notes;
   final Map<UpdateAssetKind, ReleaseAsset> assets;
+  final AppUpdatePolicy? updatePolicy;
 
   AppSemVer? get semVer => AppSemVer.tryParse(version) ?? AppSemVer.tryParse(tag);
 
@@ -217,6 +220,7 @@ class UpdateManifest {
       }
     }
 
+    final rawPolicy = jsonMap(json['update_policy']);
     return UpdateManifest(
       version: version,
       tag: tag.isNotEmpty ? tag : 'v$version',
@@ -225,6 +229,48 @@ class UpdateManifest {
       publishedAt: jsonDateTime(json['published_at']),
       notes: jsonStringOr(json['notes']),
       assets: Map<UpdateAssetKind, ReleaseAsset>.unmodifiable(assetsMap),
+      updatePolicy:
+          rawPolicy != null ? AppUpdatePolicy.fromJson(rawPolicy) : null,
+    );
+  }
+
+  /// Builds an [UpdateManifest] from the release metadata embedded in an
+  /// [AppUpdatePolicy] payload (from `GET /api/app/update-policy` or HTTP `426`).
+  static UpdateManifest? fromUpdatePolicy(AppUpdatePolicy policy) {
+    if (policy.latestVersion.isEmpty &&
+        policy.latestTag.isEmpty &&
+        policy.rawAssets.isEmpty) {
+      return null;
+    }
+    final assetsMap = <UpdateAssetKind, ReleaseAsset>{};
+    for (final entry in policy.rawAssets.entries) {
+      final kind = UpdateAssetKind.fromKey(entry.key);
+      if (kind == null) continue;
+      final asset = ReleaseAsset.fromJson(kind, entry.value);
+      if (asset.url.isNotEmpty) {
+        assetsMap[kind] = asset;
+      }
+    }
+    final ver = policy.latestVersion.isNotEmpty
+        ? policy.latestVersion
+        : (policy.latestTag.startsWith('v')
+            ? policy.latestTag.substring(1)
+            : policy.latestTag);
+    final tag = policy.latestTag.isNotEmpty
+        ? policy.latestTag
+        : (ver.isNotEmpty ? 'v$ver' : '');
+    return UpdateManifest(
+      version: ver,
+      tag: tag,
+      releaseUrl: policy.releaseUrl.isNotEmpty
+          ? policy.releaseUrl
+          : policy.downloadUrl,
+      minSupportedVersion:
+          policy.minVersion.isNotEmpty ? policy.minVersion : null,
+      publishedAt: jsonDateTime(policy.latestPublishedAt),
+      notes: policy.releaseNotes,
+      assets: Map<UpdateAssetKind, ReleaseAsset>.unmodifiable(assetsMap),
+      updatePolicy: policy,
     );
   }
 

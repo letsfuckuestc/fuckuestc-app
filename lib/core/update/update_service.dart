@@ -7,6 +7,7 @@ import 'package:dio/dio.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../config/app_build_info.dart';
 import '../config/app_config.dart';
 import '../models/json_helpers.dart';
 import '../network/proxy_router.dart';
@@ -58,6 +59,8 @@ class AppUpdateService {
                 headers: <String, String>{
                   'Accept': 'application/json',
                   'User-Agent': config.userAgent,
+                  'X-Fuckuestc-App-Version': config.appVersion,
+                  'X-Fuckuestc-App-Build-Date': kAppReleaseDate,
                 },
                 followRedirects: true,
                 maxRedirects: 5,
@@ -120,13 +123,21 @@ class AppUpdateService {
     required String currentVersion,
     required UpdateManifest manifest,
     required UpdatePlatformInfo platform,
+    String currentBuildDate = kAppReleaseDate,
   }) {
     final currentSem = AppSemVer.tryParse(currentVersion);
     final remoteSem = manifest.semVer;
     final hasUpdate =
         currentSem != null && remoteSem != null && remoteSem > currentSem;
     final minSem = manifest.minSupportedSemVer;
-    final isMandatory = hasUpdate && minSem != null && currentSem < minSem;
+    final blockedByPolicy = manifest.updatePolicy != null &&
+        isClientBlockedByUpdatePolicy(
+          policy: manifest.updatePolicy!,
+          currentVersion: currentVersion,
+          currentBuildDate: currentBuildDate,
+        );
+    final isMandatory =
+        (hasUpdate && minSem != null && currentSem < minSem) || blockedByPolicy;
 
     return UpdateCheckResult(
       currentVersion: currentVersion,
@@ -134,6 +145,22 @@ class AppUpdateService {
       hasUpdate: hasUpdate,
       isMandatory: isMandatory,
       recommendedAsset: selectAssetForPlatform(manifest, platform),
+    );
+  }
+
+  /// Resolves an [UpdateCheckResult] directly from an already-fetched [manifest]
+  /// (for example, release metadata attached to `GET /api/app/update-policy` or
+  /// an HTTP `426 APP_UPDATE_REQUIRED` payload).
+  Future<UpdateCheckResult> buildResultFromManifest(
+    UpdateManifest manifest, {
+    String currentBuildDate = kAppReleaseDate,
+  }) async {
+    final platformInfo = await _installer.detectPlatform();
+    return evaluateManifest(
+      currentVersion: _config.appVersion,
+      manifest: manifest,
+      platform: platformInfo,
+      currentBuildDate: currentBuildDate,
     );
   }
 

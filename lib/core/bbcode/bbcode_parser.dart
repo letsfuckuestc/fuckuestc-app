@@ -596,7 +596,7 @@ abstract final class BbCodeParser {
     caseSensitive: false,
   );
   static final RegExp _quoteFindPostUrlRe = RegExp(
-    r'\[url=([^\]]*(?:findpost|viewthread|/thread/)[^\]]*)\]([\s\S]*?)\[/url\]',
+    r'\[url=([^\]]*(?:findpost|viewthread|/thread/|/?goto/)[^\]]*)\]([\s\S]*?)\[/url\]',
     caseSensitive: false,
   );
   static final RegExp _quoteFloorHintRe = RegExp(
@@ -625,11 +625,15 @@ abstract final class BbCodeParser {
     caseSensitive: false,
   );
   static final RegExp _mdLinkRe = RegExp(
-    r'^\[([^\]]+)\]\((https?://[^)\s]+)\)',
+    r'^\[([^\]]+)\]\(((?:https?://|/?goto/|/?thread/|/?forum\.php\?)[^)\s]+)\)',
     caseSensitive: false,
   );
   static final RegExp _bareUrlRe = RegExp(
     r'^https?://[^\s<>"\x27\[\u3000-\u303f\uff00-\uffef]+',
+    caseSensitive: false,
+  );
+  static final RegExp _bareGotoRe = RegExp(
+    r'^/?goto/([1-9]\d*)(?:/([1-9]\d{0,17}))?(?![A-Za-z0-9_/])',
     caseSensitive: false,
   );
   static final RegExp _bareMentionRe = RegExp(
@@ -649,7 +653,7 @@ abstract final class BbCodeParser {
   );
 
   static final RegExp _mdQuoteGotoHeaderRe = RegExp(
-    r'^(.+?)\s*发表于\s*\[([^\]]+)\]\(/goto/(\d+)\)\s*$',
+    r'^(.+?)\s*发表于\s*\[([^\]]+)\]\(/goto/(?:(\d+)/)?(\d+)\)\s*$',
   );
   static const int _maxParseCacheEntries = 256;
   static final Map<String, BbDocument> _parseCache = <String, BbDocument>{};
@@ -991,6 +995,7 @@ abstract final class BbCodeParser {
         String? mdQuoteHeader;
         String? mdQuoteAuthor;
         String? mdQuotePid;
+        int? mdQuoteThreadId;
         if (quotedLines.isNotEmpty) {
           final hdrM = _mdQuoteGotoHeaderRe.firstMatch(quotedLines.first.trim());
           if (hdrM != null) {
@@ -999,7 +1004,11 @@ abstract final class BbCodeParser {
             mdQuoteAuthor = rawAuthor.isNotEmpty ? rawAuthor : null;
             mdQuoteHeader =
                 rawAuthor.isNotEmpty ? '$rawAuthor 发表于 $timeStr' : timeStr;
-            mdQuotePid = hdrM.group(3);
+            final rawTid = hdrM.group(3);
+            if (rawTid != null && rawTid.isNotEmpty) {
+              mdQuoteThreadId = int.tryParse(rawTid);
+            }
+            mdQuotePid = hdrM.group(4);
             quotedLines.removeAt(0);
           }
         }
@@ -1015,6 +1024,7 @@ abstract final class BbCodeParser {
               header: mdQuoteHeader,
               author: mdQuoteAuthor,
               targetPid: mdQuotePid,
+              targetThreadId: mdQuoteThreadId,
             ),
           );
         }
@@ -1274,10 +1284,10 @@ abstract final class BbCodeParser {
           }
         }
 
-        // 4) Markdown link [label](https://...)
+        // 4) Markdown link [label](https://... or /goto/... or goto/...)
         final mdLinkM = _mdLinkRe.firstMatch(slice);
         if (mdLinkM != null) {
-          final href = _safeHttpUrl(mdLinkM.group(2) ?? '');
+          final href = _safeLinkUrl(mdLinkM.group(2) ?? '');
           if (href != null) {
             flushText();
             final labelChildren = _parseInline(
@@ -1302,7 +1312,7 @@ abstract final class BbCodeParser {
             flushText();
             if (tagName == 'url') {
               final targetUrl =
-                  _safeHttpUrl(attr.isNotEmpty ? attr : inner.trim());
+                  _safeLinkUrl(attr.isNotEmpty ? attr : inner.trim());
               if (targetUrl != null) {
                 final children = inner.trim().isEmpty
                     ? <BbInlineNode>[BbTextNode(targetUrl)]
@@ -1418,6 +1428,28 @@ abstract final class BbCodeParser {
             continue;
           }
         }
+      } else if ((ch == '/' || ch == 'g' || ch == 'G') &&
+          (i == 0 || !_isBareGotoPrevDisallowed(text.codeUnitAt(i - 1)))) {
+        final slice = text.substring(i);
+        final bareGotoM = _bareGotoRe.firstMatch(slice);
+        if (bareGotoM != null) {
+          final rawMatch = bareGotoM.group(0)!;
+          final jump = parseThreadJumpTarget(rawMatch);
+          if (jump != null) {
+            final first = bareGotoM.group(1)!;
+            final second = bareGotoM.group(2);
+            final href = second != null ? '/goto/$first/$second' : '/goto/$first';
+            flushText();
+            nodes.add(
+              BbLinkNode(
+                url: href,
+                children: <BbInlineNode>[BbTextNode(rawMatch)],
+              ),
+            );
+            i += rawMatch.length;
+            continue;
+          }
+        }
       } else if (ch == '@' &&
           (i == 0 || !_isAsciiAlnum(text.codeUnitAt(i - 1)))) {
         final slice = text.substring(i);
@@ -1506,6 +1538,20 @@ abstract final class BbCodeParser {
     return (unit >= 48 && unit <= 57) ||
         (unit >= 65 && unit <= 90) ||
         (unit >= 97 && unit <= 122);
+  }
+
+  static bool _isBareGotoPrevDisallowed(int unit) {
+    if (_isAsciiAlnum(unit)) return true;
+    return unit == 47 || // /
+        unit == 46 || // .
+        unit == 58 || // :
+        unit == 45 || // -
+        unit == 95 || // _
+        unit == 63 || // ?
+        unit == 38 || // &
+        unit == 61 || // =
+        unit == 64 || // @
+        unit == 92; // \
   }
 
   /// Trims trailing sentence punctuation from auto-linked URLs while preserving
@@ -1611,6 +1657,24 @@ abstract final class BbCodeParser {
     final scheme = uri.scheme.toLowerCase();
     if ((scheme == 'http' || scheme == 'https') && uri.host.isNotEmpty) {
       return clean;
+    }
+    return null;
+  }
+
+  static String? _safeLinkUrl(String raw) {
+    final httpUrl = _safeHttpUrl(raw);
+    if (httpUrl != null) return httpUrl;
+    final clean =
+        _unescapeHtml(raw).trim().replaceAll('"', '').replaceAll("'", '');
+    if (clean.isEmpty || clean.startsWith('//')) return null;
+    final lower = clean.toLowerCase();
+    if (lower.startsWith('javascript:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('vbscript:')) {
+      return null;
+    }
+    if (parseInternalHepanRoute(clean) != null) {
+      return clean.startsWith('/') ? clean : '/$clean';
     }
     return null;
   }

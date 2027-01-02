@@ -57,8 +57,59 @@ String hepanNotificationActionText(String kind, {String collectionName = ''}) {
 
 final RegExp _kHtmlTagRe = RegExp(r'<[^>]+>');
 final RegExp _kWsRe = RegExp(r'\s+');
-final RegExp _kHrefTidRe = RegExp(r'(?:tid=|/thread/)(\d+)', caseSensitive: false);
-final RegExp _kHrefPidRe = RegExp(r'(?:pid=|/goto/)(\d+)', caseSensitive: false);
+final RegExp _kHrefGotoPairRe = RegExp(
+  r'/goto/(\d+)/(\d+)(?:[/?#"\x27]|$)',
+  caseSensitive: false,
+);
+final RegExp _kHrefTidRe = RegExp(
+  r'(?:(?:[?&]|&amp;)(?:p?tid)=|/thread/)(\d+)',
+  caseSensitive: false,
+);
+final RegExp _kHrefPidRe = RegExp(
+  r'(?:(?:[?&]|&amp;)pid=|/goto/(?!\d+/\d))(\d+)',
+  caseSensitive: false,
+);
+
+({int threadId, int postId}) _reconcileNotificationIds({
+  required String kind,
+  required int threadId,
+  required int postId,
+  required String rawHtml,
+}) {
+  var tid = threadId;
+  var pid = postId;
+  if (rawHtml.isEmpty) {
+    return (threadId: tid, postId: pid);
+  }
+  var htmlTid = 0;
+  var htmlPid = 0;
+  final gotoPair = _kHrefGotoPairRe.firstMatch(rawHtml);
+  if (gotoPair != null) {
+    htmlTid = int.tryParse(gotoPair.group(1) ?? '') ?? 0;
+    htmlPid = int.tryParse(gotoPair.group(2) ?? '') ?? 0;
+  }
+  if (htmlTid <= 0) {
+    htmlTid =
+        int.tryParse(_kHrefTidRe.firstMatch(rawHtml)?.group(1) ?? '') ?? 0;
+  }
+  if (htmlPid <= 0) {
+    htmlPid =
+        int.tryParse(_kHrefPidRe.firstMatch(rawHtml)?.group(1) ?? '') ?? 0;
+  }
+  // Upstream NewBBS `kind="rate"` notifications swap `thread_id` and `post_id`
+  // relative to `html_message`'s `findpost&pid=<P>&ptid=<T>` or `/goto/<T>/<P>`.
+  if (htmlTid > 0 &&
+      htmlPid > 0 &&
+      ((tid == htmlPid && pid == htmlTid) ||
+          (kind == 'rate' && tid != htmlTid))) {
+    tid = htmlTid;
+    pid = htmlPid;
+  } else {
+    if (tid <= 0 && htmlTid > 0) tid = htmlTid;
+    if (pid <= 0 && htmlPid > 0) pid = htmlPid;
+  }
+  return (threadId: tid, postId: pid);
+}
 
 String stripUpstreamHtml(String raw, {int maxLen = 280}) {
   if (raw.isEmpty) return '';
@@ -229,6 +280,36 @@ class HepanNotificationItem {
   final String localUrl;
   final String sourceUrl;
 
+  /// Builds the in-app GoRouter destination for this notification:
+  /// - `/thread/:tid` (preserving optional `page`, `floor`, `pid`) when
+  ///   [threadId] > 0
+  /// - `/goto/:postId` when only [postId] > 0 (e.g. pid-only reminders)
+  /// - `null` when neither ID is available
+  String? get inAppRoute {
+    if (threadId > 0) {
+      final params = <String, String>{};
+      final localUri = Uri.tryParse(localUrl);
+      final pageStr = localUri?.queryParameters['page'];
+      if (pageStr != null && int.tryParse(pageStr) != null) {
+        params['page'] = pageStr;
+      }
+      if (sequenceNo != null && sequenceNo! > 0) {
+        params['floor'] = '$sequenceNo';
+      }
+      if (postId > 0) {
+        params['pid'] = '$postId';
+      }
+      return Uri(
+        path: '/thread/$threadId',
+        queryParameters: params.isEmpty ? null : params,
+      ).toString();
+    }
+    if (postId > 0) {
+      return '/goto/$postId';
+    }
+    return null;
+  }
+
   HepanNotificationItem copyWith({bool? unread}) => HepanNotificationItem(
         id: id,
         kind: kind,
@@ -250,6 +331,24 @@ class HepanNotificationItem {
 
   factory HepanNotificationItem.fromServerJson(Map<String, dynamic> json) {
     final kind = jsonStringOr(json['kind'], 'system').toLowerCase();
+    final rawTid = jsonIntOr(json['thread_id'], 0);
+    final rawPid = jsonIntOr(json['post_id'], 0);
+    final rawHtml = jsonStringOr(json['html_message'] ?? json['htmlMessage']);
+    final fixed = _reconcileNotificationIds(
+      kind: kind,
+      threadId: rawTid,
+      postId: rawPid,
+      rawHtml: rawHtml,
+    );
+    final tid = fixed.threadId;
+    final pid = fixed.postId;
+    final idsRepaired = tid != rawTid || pid != rawPid;
+    var localUrl = jsonStringOr(json['local_url']);
+    if (idsRepaired && tid > 0) {
+      localUrl = pid > 0 ? '/thread/$tid?pid=$pid' : '/thread/$tid';
+    } else if (localUrl.isEmpty && tid <= 0 && pid > 0) {
+      localUrl = '/goto/$pid';
+    }
     return HepanNotificationItem(
       id: jsonIntOr(json['id'], 0),
       kind: kind,
@@ -265,13 +364,13 @@ class HepanNotificationItem {
       author: jsonStringOr(json['author']),
       authorId: jsonIntOr(json['author_id'], 0),
       dateline: jsonIntOr(json['dateline'], 0),
-      threadId: jsonIntOr(json['thread_id'], 0),
-      postId: jsonIntOr(json['post_id'], 0),
+      threadId: tid,
+      postId: pid,
       subject: jsonStringOr(json['subject']),
       summary: jsonStringOr(json['summary']),
       sequenceNo: jsonInt(json['sequence_no']),
       archived: jsonBool(json['archived']),
-      localUrl: jsonStringOr(json['local_url']),
+      localUrl: localUrl,
       sourceUrl: jsonStringOr(json['source_url']),
     );
   }
@@ -282,18 +381,21 @@ class HepanNotificationItem {
     String sourceOrigin = 'https://bbs.uestc.edu.cn',
   }) {
     final kind = jsonStringOr(json['kind'], fallbackKind).trim().toLowerCase();
-    final rawHtml = jsonStringOr(json['html_message']);
-    var tid = jsonIntOr(json['thread_id'], 0);
-    var pid = jsonIntOr(json['post_id'], 0);
-    if (tid <= 0 && rawHtml.isNotEmpty) {
-      tid = int.tryParse(_kHrefTidRe.firstMatch(rawHtml)?.group(1) ?? '') ?? 0;
-    }
-    if (pid <= 0 && rawHtml.isNotEmpty) {
-      pid = int.tryParse(_kHrefPidRe.firstMatch(rawHtml)?.group(1) ?? '') ?? 0;
-    }
+    final rawHtml = jsonStringOr(json['html_message'] ?? json['htmlMessage']);
+    final fixed = _reconcileNotificationIds(
+      kind: kind,
+      threadId: jsonIntOr(json['thread_id'], 0),
+      postId: jsonIntOr(json['post_id'], 0),
+      rawHtml: rawHtml,
+    );
+    final tid = fixed.threadId;
+    final pid = fixed.postId;
     final summary = stripUpstreamHtml(jsonStringOr(json['summary']));
     final plainHtml = stripUpstreamHtml(rawHtml);
     final base = sourceOrigin.replaceAll(RegExp(r'/+$'), '');
+    final localUrl = tid > 0
+        ? (pid > 0 ? '/thread/$tid?pid=$pid' : '/thread/$tid')
+        : (pid > 0 ? '/goto/$pid' : '');
     final sourceUrl = pid > 0
         ? '$base/goto/$pid'
         : (tid > 0 ? '$base/thread/$tid' : '$base/messages/posts');
@@ -312,6 +414,7 @@ class HepanNotificationItem {
       subject: jsonStringOr(json['subject']),
       summary: summary.isNotEmpty ? summary : plainHtml,
       archived: tid > 0,
+      localUrl: localUrl,
       sourceUrl: sourceUrl,
     );
   }

@@ -67,14 +67,16 @@ case "$1" in
     ;;
   apk)
     shift
-    CMD_STR="flutter pub get && flutter build apk --release --split-per-abi"
+    BUILD_DATE="${APP_RELEASE_DATE:-$(date -u +%Y-%m-%d)}"
+    CMD_STR="flutter pub get && flutter build apk --release --split-per-abi --dart-define=$(printf '%q' "APP_RELEASE_DATE=${BUILD_DATE}")"
     for arg in "$@"; do
       CMD_STR+=" $(printf '%q' "$arg")"
     done
     ;;
   apk-all)
     shift
-    EXTRA=""
+    BUILD_DATE="${APP_RELEASE_DATE:-$(date -u +%Y-%m-%d)}"
+    EXTRA=" --dart-define=$(printf '%q' "APP_RELEASE_DATE=${BUILD_DATE}")"
     for arg in "$@"; do
       EXTRA+=" $(printf '%q' "$arg")"
     done
@@ -82,7 +84,8 @@ case "$1" in
     ;;
   linux)
     shift
-    CMD_STR="flutter pub get && flutter build linux --release"
+    BUILD_DATE="${APP_RELEASE_DATE:-$(date -u +%Y-%m-%d)}"
+    CMD_STR="flutter pub get && flutter build linux --release --dart-define=$(printf '%q' "APP_RELEASE_DATE=${BUILD_DATE}")"
     for arg in "$@"; do
       CMD_STR+=" $(printf '%q' "$arg")"
     done

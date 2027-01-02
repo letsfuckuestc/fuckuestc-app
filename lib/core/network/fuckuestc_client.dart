@@ -5,6 +5,7 @@ import 'package:dio/dio.dart';
 import 'package:meta/meta.dart';
 
 import '../auth/oauth_service.dart';
+import '../config/app_build_info.dart';
 import '../config/app_config.dart';
 import '../models/feed_models.dart';
 import '../models/json_helpers.dart';
@@ -33,6 +34,7 @@ class FuckUestcApiException implements Exception {
   bool get isUnauthorized => statusCode == 401;
   bool get isForbidden => statusCode == 403;
   bool get isNotFound => statusCode == 404;
+  bool get isUpgradeRequired => statusCode == 426;
   bool get isRateLimited => statusCode == 429;
 
   @override
@@ -140,6 +142,73 @@ class HistoryListResponse {
   }
 }
 
+/// Response from `GET /api/goto/<pid>`.
+@immutable
+class GotoPostResolution {
+  const GotoPostResolution({
+    required this.threadId,
+    required this.postId,
+    this.sequenceNo,
+    this.page,
+    this.archived = false,
+    this.localUrl = '',
+    this.sourceUrl = '',
+  });
+
+  final int threadId;
+  final String postId;
+  final int? sequenceNo;
+  final int? page;
+  final bool archived;
+  final String localUrl;
+  final String sourceUrl;
+
+  factory GotoPostResolution.fromJson(
+    Map<String, dynamic> json, {
+    String fallbackPid = '',
+  }) {
+    final pid =
+        jsonStringOr(json['post_id'] ?? json['pid'], fallbackPid).trim();
+    return GotoPostResolution(
+      threadId: jsonIntOr(json['thread_id'] ?? json['tid'], 0),
+      postId: pid,
+      sequenceNo: jsonInt(json['sequence_no'] ?? json['position']),
+      page: jsonInt(json['page']),
+      archived: jsonBool(json['archived']),
+      localUrl: jsonStringOr(json['local_url']),
+      sourceUrl: jsonStringOr(json['source_url']),
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is GotoPostResolution &&
+            other.threadId == threadId &&
+            other.postId == postId &&
+            other.sequenceNo == sequenceNo &&
+            other.page == page &&
+            other.archived == archived &&
+            other.localUrl == localUrl &&
+            other.sourceUrl == sourceUrl);
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        threadId,
+        postId,
+        sequenceNo,
+        page,
+        archived,
+        localUrl,
+        sourceUrl,
+      );
+
+  @override
+  String toString() =>
+      'GotoPostResolution(threadId: $threadId, postId: $postId, sequenceNo: $sequenceNo, page: $page, archived: $archived)';
+}
+
 /// Response from `GET /api/authors/<uid>`.
 @immutable
 class AuthorDetailResponse {
@@ -203,7 +272,10 @@ class FuckUestcClient {
     ProxyEndpointConfig proxyConfig = ProxyEndpointConfig.system,
     Dio? dio,
     void Function(String line)? logSink,
-  }) : _dio = dio ??
+    this.appBuildDate = kAppReleaseDate,
+    void Function(AppUpdatePolicy policy)? onForceUpdateRequired,
+  })  : _onForceUpdateRequired = onForceUpdateRequired,
+        _dio = dio ??
             Dio(
               BaseOptions(
                 baseUrl: config.normalizedBbsOrigin,
@@ -212,6 +284,8 @@ class FuckUestcClient {
                 headers: <String, String>{
                   'Accept': 'application/json',
                   'User-Agent': config.userAgent,
+                  'X-Fuckuestc-App-Version': config.appVersion,
+                  'X-Fuckuestc-App-Build-Date': appBuildDate,
                 },
                 validateStatus: (status) => status != null && status < 600,
               ),
@@ -223,6 +297,8 @@ class FuckUestcClient {
       InterceptorsWrapper(
         onRequest: (options, handler) async {
           options.headers['User-Agent'] = config.userAgent;
+          options.headers['X-Fuckuestc-App-Version'] = config.appVersion;
+          options.headers['X-Fuckuestc-App-Build-Date'] = appBuildDate;
           if (options.extra['skipAuth'] != true) {
             options.extra['_sessionGen'] = oauthService.sessionGeneration;
             try {
@@ -334,7 +410,17 @@ class FuckUestcClient {
 
   final AppConfig config;
   final OAuthService oauthService;
+  final String appBuildDate;
   final Dio _dio;
+  void Function(AppUpdatePolicy policy)? _onForceUpdateRequired;
+
+  /// Registers or clears the callback triggered immediately when any API call
+  /// receives HTTP `426 APP_UPDATE_REQUIRED`.
+  void setOnForceUpdateRequired(
+    void Function(AppUpdatePolicy policy)? callback,
+  ) {
+    _onForceUpdateRequired = callback;
+  }
 
   /// Updates Client 1's proxy routing independently of Client 2.
   void updateProxyConfig(ProxyEndpointConfig proxyConfig) {
@@ -344,7 +430,11 @@ class FuckUestcClient {
   /// Builds Bearer headers for authenticated media requests (`/avatar/*`,
   /// `/attachment-preview/*`, `/attachment/*`).
   Future<Map<String, String>> buildMediaAuthHeaders() async {
-    final headers = <String, String>{'User-Agent': config.userAgent};
+    final headers = <String, String>{
+      'User-Agent': config.userAgent,
+      'X-Fuckuestc-App-Version': config.appVersion,
+      'X-Fuckuestc-App-Build-Date': appBuildDate,
+    };
     try {
       final token = await oauthService.getValidAccessToken();
       if (token != null && token.isNotEmpty) {
@@ -408,6 +498,30 @@ class FuckUestcClient {
     if (lower == 'recent' || lower.isEmpty) return 'pinned_newest';
     if (_validBookmarkSorts.contains(lower)) return lower;
     return 'pinned_newest';
+  }
+
+  /// Public `GET /api/app/update-policy` (no login required).
+  Future<AppUpdatePolicy> fetchAppUpdatePolicy() async {
+    try {
+      final response = await _dio.get<dynamic>(
+        '/api/app/update-policy',
+        options: Options(
+          extra: const <String, dynamic>{'skipAuth': true},
+        ),
+      );
+      final raw = _unwrapResponse(response);
+      final map = jsonMap(raw);
+      if (map == null) {
+        throw const FuckUestcApiException(
+          statusCode: 502,
+          code: 'INVALID_JSON',
+          message: '服务端返回了非预期的更新策略数据。',
+        );
+      }
+      return AppUpdatePolicy.fromJson(map);
+    } on DioException catch (err) {
+      throw _fromDioException(err);
+    }
   }
 
   /// `GET /api/app/bootstrap`
@@ -676,6 +790,27 @@ class FuckUestcClient {
       return null;
     }
     return PostItem.fromJson(postMap);
+  }
+
+  /// `GET /api/goto/<pid>` — resolves a Hepan post ID (`pid`) to its parent
+  /// thread and archive location. Returns `null` on 404 or invalid `pid`.
+  Future<GotoPostResolution?> resolveGotoPost(String pid) async {
+    final cleanPid = pid.trim();
+    if (cleanPid.isEmpty || !RegExp(r'^[1-9]\d{0,17}$').hasMatch(cleanPid)) {
+      return null;
+    }
+    try {
+      final json = await getJsonMap('/api/goto/$cleanPid');
+      if (json['ok'] == false) return null;
+      final res = GotoPostResolution.fromJson(json, fallbackPid: cleanPid);
+      if (res.threadId <= 0) return null;
+      return res;
+    } on FuckUestcApiException catch (err) {
+      if (err.isNotFound || err.statusCode == 400) {
+        return null;
+      }
+      rethrow;
+    }
   }
 
   /// `GET /api/search` (37.9M-post Rust Tantivy search)
@@ -1630,10 +1765,22 @@ class FuckUestcClient {
     }
     final retryAfter =
         int.tryParse(response.headers.value('retry-after') ?? '');
+    final normalizedCode = code.toUpperCase();
+
+    if (status == 426 &&
+        (normalizedCode == 'APP_UPDATE_REQUIRED' ||
+            normalizedCode == 'HTTP_426' ||
+            (map != null && map.containsKey('policy')))) {
+      final policy = AppUpdatePolicy.fromJson(
+        map ?? const <String, dynamic>{},
+        forceBlockedHint: true,
+      );
+      _onForceUpdateRequired?.call(policy);
+    }
 
     throw FuckUestcApiException(
       statusCode: status,
-      code: code.toUpperCase(),
+      code: normalizedCode,
       message: message,
       retryAfterSeconds: retryAfter,
       isTransient: status >= 500 || status == 429 || status == 408,

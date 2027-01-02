@@ -443,9 +443,69 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
     }
   }
 
-  /// Ensures release metadata is loaded (preferring embedded [policy] assets,
-  /// then falling back to fetching `latest.json`) and starts download + install
-  /// for the Server-Controlled Force-Update Gate.
+  /// Returns `true` when [result] has an installable asset that satisfies
+  /// [policy] (not blocked by [policy]'s date/version cutoffs and at least as
+  /// new as `policy.latestVersion` / `policy.latestReleaseDate`).
+  static bool isResultValidForForceUpdatePolicy(
+    UpdateCheckResult? result,
+    AppUpdatePolicy? policy,
+  ) {
+    if (result == null || result.recommendedAsset == null) {
+      return false;
+    }
+    if (policy == null) {
+      return true;
+    }
+
+    final candVer = result.manifest.version.trim();
+    final candDate =
+        extractIsoDate(result.manifest.publishedAt?.toUtc().toIso8601String()) ??
+            '';
+
+    if (policy.enabled) {
+      if (isClientBlockedByUpdatePolicy(
+        policy: policy,
+        currentVersion: candVer,
+        currentBuildDate: candDate,
+      )) {
+        return false;
+      }
+      if (policy.minReleaseDate.isNotEmpty && candDate.isEmpty) {
+        final policyLatest = policy.latestVersion.trim();
+        if (policyLatest.isEmpty) {
+          return false;
+        }
+        final cmp = compareSemVer(candVer, policyLatest);
+        if (cmp == null || cmp < 0) {
+          return false;
+        }
+      }
+    }
+
+    final policyLatest = policy.latestVersion.trim();
+    if (policyLatest.isNotEmpty) {
+      final cmp = compareSemVer(candVer, policyLatest);
+      if (cmp == null || cmp < 0) {
+        return false;
+      }
+    }
+
+    final policyLatestDate = extractIsoDate(policy.latestReleaseDate) ??
+        extractIsoDate(policy.latestPublishedAt) ??
+        '';
+    if (policyLatestDate.isNotEmpty &&
+        candDate.isNotEmpty &&
+        candDate.compareTo(policyLatestDate) < 0) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /// Ensures release metadata satisfies [policy] (rejecting stale cached
+  /// results, preferring embedded [policy] assets, then falling back to
+  /// fetching a fresh `latest.json`) and starts download + install for the
+  /// Server-Controlled Force-Update Gate.
   Future<void> downloadAndInstallForForceUpdate({
     AppUpdatePolicy? policy,
   }) async {
@@ -455,12 +515,13 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
       return;
     }
 
-    if (state.result?.recommendedAsset == null && policy != null) {
+    if (!isResultValidForForceUpdatePolicy(state.result, policy) &&
+        policy != null) {
       final policyManifest = UpdateManifest.fromUpdatePolicy(policy);
       if (policyManifest != null && policyManifest.assets.isNotEmpty) {
         final built = await _service.buildResultFromManifest(policyManifest);
         if (!mounted) return;
-        if (built.recommendedAsset != null) {
+        if (isResultValidForForceUpdatePolicy(built, policy)) {
           state = state.copyWith(
             status: AppUpdateStatus.available,
             result: built,
@@ -471,17 +532,17 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
       }
     }
 
-    if (state.result?.recommendedAsset == null) {
+    if (!isResultValidForForceUpdatePolicy(state.result, policy)) {
       await checkForUpdate();
       if (!mounted) return;
     }
 
-    if (state.result?.recommendedAsset != null) {
+    if (isResultValidForForceUpdatePolicy(state.result, policy)) {
       await downloadAndInstall();
     } else if (state.errorMessage == null || state.errorMessage!.isEmpty) {
       state = state.copyWith(
         status: AppUpdateStatus.error,
-        errorMessage: '暂未获取到适合当前设备的直连安装包，请点击下方“浏览器打开下载页”获取最新版本。',
+        errorMessage: '暂未获取到满足当前版本策略的安装包，请点击下方“浏览器打开下载页”获取最新版本。',
       );
     }
   }

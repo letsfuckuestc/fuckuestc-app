@@ -125,7 +125,7 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
     if (!mounted) return;
 
     if (cloudRes != null && cloudRes.threadId > 0) {
-      if (cloudRes.archived || hasDirect) {
+      if (cloudRes.archived) {
         context.pushReplacement(
           '/thread/${cloudRes.threadId}?pid=${cloudRes.postId}',
         );
@@ -137,9 +137,9 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
         _sourceUrl = cloudRes.sourceUrl.isNotEmpty
             ? cloudRes.sourceUrl
             : defaultSourceUrl;
-        _title = '该楼层所属主题暂未归档';
+        _title = '主题 #${cloudRes.threadId} 尚未归档';
         _message =
-            '已定位到原站主题 #${cloudRes.threadId}（楼层编号 #$pid），但归档站暂未收录该帖。';
+            '已定位到原站主题 #${cloudRes.threadId}（楼层编号 #$pid），但归档站暂未收录该帖，可在浏览器中打开原站楼层查看。';
       });
       return;
     }
@@ -154,7 +154,36 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
               .findPostLocation(pidInt);
           if (!mounted) return;
           if (loc != null && loc.threadId > 0) {
-            context.pushReplacement('/thread/${loc.threadId}?pid=$pid');
+            // ThreadScreen loads exclusively from the archive API; verify the
+            // resolved thread exists in the archive before redirecting so we
+            // never replace a working original-site fallback with a 404.
+            var archivedInCloud = false;
+            if (auth.isAuthenticated) {
+              try {
+                await ref.read(fuckUestcClientProvider).fetchThreadDetail(
+                      loc.threadId,
+                      pageSize: 1,
+                      summary: true,
+                    );
+                archivedInCloud = true;
+              } catch (_) {
+                archivedInCloud = false;
+              }
+            }
+            if (!mounted) return;
+            if (archivedInCloud) {
+              context.pushReplacement('/thread/${loc.threadId}?pid=$pid');
+              return;
+            }
+            setState(() {
+              _loading = false;
+              _resolvedThreadId = loc.threadId;
+              _sourceUrl = defaultSourceUrl;
+              _title = '主题 #${loc.threadId} 尚未归档';
+              _message = auth.isAuthenticated
+                  ? '已通过直连定位到原站主题 #${loc.threadId}（楼层编号 #$pid），但归档站暂未收录该帖，可在浏览器中打开原站楼层查看。'
+                  : '已通过直连定位到原站主题 #${loc.threadId}（楼层编号 #$pid），登录后可查看归档内容，或直接在浏览器中打开原站楼层。';
+            });
             return;
           }
         } catch (_) {

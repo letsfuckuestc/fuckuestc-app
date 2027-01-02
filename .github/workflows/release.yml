@@ -25,6 +25,7 @@ jobs:
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
+      release_date: ${{ steps.meta.outputs.release_date }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
@@ -43,8 +44,10 @@ jobs:
             echo "ERROR: pubspec.yaml version ($PUBSPEC_VER) does not match release tag ($TAG)!" >&2
             exit 1
           fi
+          RELEASE_DATE="$(date -u +%Y-%m-%d)"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "release_date=${RELEASE_DATE}" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -95,11 +98,12 @@ jobs:
         run: |
           TAG="${{ needs.verify.outputs.tag }}"
           VERSION="${{ needs.verify.outputs.version }}"
+          RELEASE_DATE="${{ needs.verify.outputs.release_date }}"
           EXPECTED_SHA256="152c2013bc90aff5d89c65db0ba8ce307c9e5994376e24a575df6738829a2a0b"
-          flutter build apk --release --split-per-abi --dart-define="APP_VERSION=${VERSION}"
+          flutter build apk --release --split-per-abi --dart-define="APP_VERSION=${VERSION}" --dart-define="APP_RELEASE_DATE=${RELEASE_DATE}"
           mkdir -p dist
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk "dist/fuckuestc-app-${TAG}-android-arm64-v8a.apk"
-          flutter build apk --release --dart-define="APP_VERSION=${VERSION}"
+          flutter build apk --release --dart-define="APP_VERSION=${VERSION}" --dart-define="APP_RELEASE_DATE=${RELEASE_DATE}"
           cp build/app/outputs/flutter-apk/app-release.apk "dist/fuckuestc-app-${TAG}-android-universal.apk"
           APKSIGNER="$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
           for apk in dist/*.apk; do
@@ -147,7 +151,8 @@ jobs:
       - name: Build Linux release bundle
         run: |
           VERSION="${{ needs.verify.outputs.version }}"
-          flutter build linux --release --dart-define="APP_VERSION=${VERSION}"
+          RELEASE_DATE="${{ needs.verify.outputs.release_date }}"
+          flutter build linux --release --dart-define="APP_VERSION=${VERSION}" --dart-define="APP_RELEASE_DATE=${RELEASE_DATE}"
       - name: Package tar.gz, .deb, and .AppImage
         run: |
           TAG="${{ needs.verify.outputs.tag }}"
@@ -231,7 +236,8 @@ jobs:
         run: |
           $Tag = "${{ needs.verify.outputs.tag }}"
           $Version = "${{ needs.verify.outputs.version }}"
-          flutter build windows --release --dart-define="APP_VERSION=$Version"
+          $ReleaseDate = "${{ needs.verify.outputs.release_date }}"
+          flutter build windows --release --dart-define="APP_VERSION=$Version" --dart-define="APP_RELEASE_DATE=$ReleaseDate"
           New-Item -ItemType Directory -Force -Path dist | Out-Null
 
           # 1) Portable ZIP

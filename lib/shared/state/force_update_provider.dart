@@ -69,6 +69,7 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
   final DateTime Function() _clock;
 
   Future<bool>? _inFlight;
+  int _policyGeneration = 0;
 
   String get currentVersion => _config.appVersion;
   String get currentBuildDate => _buildDate;
@@ -88,7 +89,8 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
       return Future<bool>.value(state.isBlocked);
     }
 
-    final future = _runCheck(force: force);
+    final gen = _policyGeneration;
+    final future = _runCheck(force: force, generation: gen);
     _inFlight = future;
     future.whenComplete(() {
       if (identical(_inFlight, future)) {
@@ -98,7 +100,10 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
     return future;
   }
 
-  Future<bool> _runCheck({required bool force}) async {
+  Future<bool> _runCheck({
+    required bool force,
+    required int generation,
+  }) async {
     if (!mounted) return state.isBlocked;
     state = state.copyWith(
       isChecking: true,
@@ -106,7 +111,9 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
     );
     try {
       final fetched = await _client.fetchAppUpdatePolicy();
-      if (!mounted) return state.isBlocked;
+      if (!mounted || generation != _policyGeneration) {
+        return state.isBlocked;
+      }
       final blockedLocal = isClientBlockedByUpdatePolicy(
         policy: fetched,
         currentVersion: _config.appVersion,
@@ -124,7 +131,9 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
       );
       return blocked;
     } catch (err) {
-      if (!mounted) return state.isBlocked;
+      if (!mounted || generation != _policyGeneration) {
+        return state.isBlocked;
+      }
       final msg = err is FuckUestcApiException
           ? err.message
           : '检查更新策略失败，请检查网络或代理设置后重试。';
@@ -142,6 +151,8 @@ class ForceUpdateNotifier extends StateNotifier<ForceUpdateState> {
   /// HTTP `426 APP_UPDATE_REQUIRED`.
   void notifyServer426(AppUpdatePolicy policy) {
     if (!mounted) return;
+    _policyGeneration += 1;
+    _inFlight = null;
     state = state.copyWith(
       isBlocked: true,
       isChecking: false,

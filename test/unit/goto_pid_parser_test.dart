@@ -28,6 +28,15 @@ class _MockAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
+class _FixedAuthSessionNotifier extends AuthSessionNotifier {
+  _FixedAuthSessionNotifier(super.ref, AuthSessionState initial) {
+    state = initial;
+  }
+
+  @override
+  Future<void> hydrate() async {}
+}
+
 ResponseBody _jsonBody(Object data, {int statusCode = 200}) {
   return ResponseBody.fromString(
     jsonEncode(data),
@@ -509,6 +518,266 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
 
         expect(landedRoute, '/thread/2234791?pid=42058027');
         expect(find.text('THREAD_2234791'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'GotoResolverScreen keeps fallback card for unarchived cloud result even with valid Hepan direct session',
+      (tester) async {
+        const cfg = AppConfig();
+        final vault = SecureVault(backing: MemoryKeyValueVault());
+        final oauth = OAuthService(config: cfg, vault: vault);
+        final cloudDio = Dio(
+          BaseOptions(
+            baseUrl: cfg.normalizedBbsOrigin,
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        )..httpClientAdapter = _MockAdapter((opts) async {
+            if (opts.path == '/api/goto/42058027') {
+              return _jsonBody(<String, dynamic>{
+                'ok': true,
+                'thread_id': 2484012,
+                'post_id': '42058027',
+                'archived': false,
+                'source_url': 'https://bbs.uestc.edu.cn/goto/42058027',
+              });
+            }
+            return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
+          });
+        final cloudClient = FuckUestcClient(
+          config: cfg,
+          oauthService: oauth,
+          dio: cloudDio,
+        );
+
+        String? landedThread;
+        final router = GoRouter(
+          initialLocation: '/goto/42058027',
+          routes: <RouteBase>[
+            GoRoute(
+              path: '/goto/:pid',
+              builder: (_, state) => GotoResolverScreen(
+                pid: state.pathParameters['pid'] ?? '',
+              ),
+            ),
+            GoRoute(
+              path: '/thread/:tid',
+              builder: (_, state) {
+                landedThread = state.uri.toString();
+                return const Scaffold(body: Text('UNEXPECTED_THREAD'));
+              },
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+
+        final authState = AuthSessionState(
+          initialized: true,
+          isAuthenticated: true,
+          hepanSession: HepanDirectSession(
+            bbsUid: 1001,
+            bbsUsername: 'tester',
+            authorization: 'auth-token',
+            cookie: 'sid=1',
+            refreshedAt: DateTime.utc(2027, 1, 2),
+          ),
+        );
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              appConfigProvider.overrideWithValue(cfg),
+              localStoreProvider.overrideWithValue(MemoryLocalStore()),
+              secureVaultProvider.overrideWithValue(vault),
+              fuckUestcClientProvider.overrideWithValue(cloudClient),
+              authSessionProvider.overrideWith(
+                (ref) => _FixedAuthSessionNotifier(ref, authState),
+              ),
+              xNetworkImagesEnabledProvider.overrideWithValue(false),
+            ],
+            child: MaterialApp.router(
+              theme: XTheme.build(XThemeMode.light),
+              routerConfig: router,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(landedThread, isNull);
+        expect(find.byKey(const Key('goto_resolver_fallback_card')), findsOneWidget);
+        expect(find.text('主题 #2484012 尚未归档'), findsOneWidget);
+        expect(find.text('在浏览器打开原站楼层'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'GotoResolverScreen direct lookup verifies archive existence before redirecting',
+      (tester) async {
+        const cfg = AppConfig();
+        final vault = SecureVault(backing: MemoryKeyValueVault());
+        final session = HepanDirectSession(
+          bbsUid: 1001,
+          bbsUsername: 'tester',
+          authorization: 'auth-token',
+          cookie: 'sid=1',
+          refreshedAt: DateTime.utc(2027, 1, 2),
+        );
+        await vault.writeHepanSession(session);
+        final oauth = OAuthService(config: cfg, vault: vault);
+
+        var threadArchived = false;
+        final cloudDio = Dio(
+          BaseOptions(
+            baseUrl: cfg.normalizedBbsOrigin,
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        )..httpClientAdapter = _MockAdapter((opts) async {
+            if (opts.path == '/api/goto/42058027') {
+              return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
+            }
+            if (opts.path == '/api/threads/2499999') {
+              if (threadArchived) {
+                return _jsonBody(<String, dynamic>{
+                  'thread': <String, dynamic>{
+                    'thread_id': 2499999,
+                    'subject': '已归档主题',
+                    'forum_id': 25,
+                    'forum_name': '水手之家',
+                  },
+                  'posts': <Object>[],
+                  'pagination': <String, dynamic>{'page': 1, 'total_pages': 1},
+                });
+              }
+              return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
+            }
+            return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
+          });
+        final cloudClient = FuckUestcClient(
+          config: cfg,
+          oauthService: oauth,
+          dio: cloudDio,
+        );
+
+        final directDio = Dio(
+          BaseOptions(
+            baseUrl: cfg.normalizedHepanOrigin,
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        )..httpClientAdapter = _MockAdapter((opts) async {
+            if (opts.path.contains('/_/post/find')) {
+              return _jsonBody(<String, dynamic>{
+                'code': 0,
+                'data': <String, dynamic>{'tid': 2499999, 'position': 12},
+              });
+            }
+            return _jsonBody(<String, dynamic>{'code': 404}, statusCode: 404);
+          });
+        final directClient = HepanDirectClient(
+          config: cfg,
+          vault: vault,
+          dio: directDio,
+        );
+
+        final authState = AuthSessionState(
+          initialized: true,
+          isAuthenticated: true,
+          hepanSession: session,
+        );
+
+        // Case A: direct lookup finds tid=2499999, but archive returns 404 -> fallback card!
+        String? landedRoute;
+        final routerUnarchived = GoRouter(
+          initialLocation: '/goto/42058027',
+          routes: <RouteBase>[
+            GoRoute(
+              path: '/goto/:pid',
+              builder: (_, state) => GotoResolverScreen(
+                pid: state.pathParameters['pid'] ?? '',
+              ),
+            ),
+            GoRoute(
+              path: '/thread/:tid',
+              builder: (_, state) {
+                landedRoute = state.uri.toString();
+                return Scaffold(body: Text('THREAD_${state.pathParameters['tid']}'));
+              },
+            ),
+          ],
+        );
+        addTearDown(routerUnarchived.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              appConfigProvider.overrideWithValue(cfg),
+              localStoreProvider.overrideWithValue(MemoryLocalStore()),
+              secureVaultProvider.overrideWithValue(vault),
+              fuckUestcClientProvider.overrideWithValue(cloudClient),
+              hepanDirectClientProvider.overrideWithValue(directClient),
+              authSessionProvider.overrideWith(
+                (ref) => _FixedAuthSessionNotifier(ref, authState),
+              ),
+              xNetworkImagesEnabledProvider.overrideWithValue(false),
+            ],
+            child: MaterialApp.router(
+              theme: XTheme.build(XThemeMode.light),
+              routerConfig: routerUnarchived,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(landedRoute, isNull);
+        expect(find.byKey(const Key('goto_resolver_fallback_card')), findsOneWidget);
+        expect(find.text('主题 #2499999 尚未归档'), findsOneWidget);
+
+        // Case B: direct lookup finds tid=2499999 AND archive has it -> redirects to ThreadScreen!
+        threadArchived = true;
+        final routerArchived = GoRouter(
+          initialLocation: '/goto/42058027',
+          routes: <RouteBase>[
+            GoRoute(
+              path: '/goto/:pid',
+              builder: (_, state) => GotoResolverScreen(
+                pid: state.pathParameters['pid'] ?? '',
+              ),
+            ),
+            GoRoute(
+              path: '/thread/:tid',
+              builder: (_, state) {
+                landedRoute = state.uri.toString();
+                return Scaffold(body: Text('THREAD_${state.pathParameters['tid']}'));
+              },
+            ),
+          ],
+        );
+        addTearDown(routerArchived.dispose);
+
+        await tester.pumpWidget(
+          ProviderScope(
+            overrides: <Override>[
+              appConfigProvider.overrideWithValue(cfg),
+              localStoreProvider.overrideWithValue(MemoryLocalStore()),
+              secureVaultProvider.overrideWithValue(vault),
+              fuckUestcClientProvider.overrideWithValue(cloudClient),
+              hepanDirectClientProvider.overrideWithValue(directClient),
+              authSessionProvider.overrideWith(
+                (ref) => _FixedAuthSessionNotifier(ref, authState),
+              ),
+              xNetworkImagesEnabledProvider.overrideWithValue(false),
+            ],
+            child: MaterialApp.router(
+              theme: XTheme.build(XThemeMode.light),
+              routerConfig: routerArchived,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(landedRoute, '/thread/2499999?pid=42058027');
+        expect(find.text('THREAD_2499999'), findsOneWidget);
         expect(tester.takeException(), isNull);
       },
     );

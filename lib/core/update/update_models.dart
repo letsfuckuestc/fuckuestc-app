@@ -267,7 +267,10 @@ class UpdateManifest {
           : policy.downloadUrl,
       minSupportedVersion:
           policy.minVersion.isNotEmpty ? policy.minVersion : null,
-      publishedAt: jsonDateTime(policy.latestPublishedAt),
+      publishedAt: jsonDateTime(policy.latestPublishedAt) ??
+          (policy.latestReleaseDate.isNotEmpty
+              ? DateTime.tryParse('${policy.latestReleaseDate}T00:00:00Z')
+              : null),
       notes: policy.releaseNotes,
       assets: Map<UpdateAssetKind, ReleaseAsset>.unmodifiable(assetsMap),
       updatePolicy: policy,

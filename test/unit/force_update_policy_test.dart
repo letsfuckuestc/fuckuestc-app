@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -9,7 +11,7 @@ import 'package:fuckuestc_app/shared/state/force_update_provider.dart';
 class _StubAdapter implements HttpClientAdapter {
   _StubAdapter(this.handler);
 
-  final ResponseBody Function(RequestOptions options) handler;
+  final FutureOr<ResponseBody> Function(RequestOptions options) handler;
   final List<RequestOptions> requests = <RequestOptions>[];
 
   @override
@@ -19,11 +21,71 @@ class _StubAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
-    return handler(options);
+    return await handler(options);
   }
 
   @override
   void close({bool force = false}) {}
+}
+
+class _FakeInstaller implements UpdateInstaller {
+  final List<ReleaseAsset> installedAssets = <ReleaseAsset>[];
+
+  @override
+  Future<UpdatePlatformInfo> detectPlatform() async {
+    return const UpdatePlatformInfo(
+      isAndroid: true,
+      isWindows: false,
+      isLinux: false,
+      androidAbis: <String>['arm64-v8a'],
+    );
+  }
+
+  @override
+  Future<InstallOutcome> installVerifiedPackage({
+    required ReleaseAsset asset,
+    required File verifiedFile,
+  }) async {
+    installedAssets.add(asset);
+    return const InstallOutcome(
+      kind: InstallOutcomeKind.launched,
+      message: '已调起安装器',
+    );
+  }
+
+  @override
+  Future<void> openAndroidInstallPermissionSettings() async {}
+}
+
+class _StubUpdateService extends AppUpdateService {
+  _StubUpdateService({
+    required super.config,
+    required super.installer,
+    required super.dio,
+  });
+
+  int fetchManifestCalls = 0;
+  final List<ReleaseAsset> downloadedAssets = <ReleaseAsset>[];
+
+  @override
+  Future<UpdateManifest> fetchManifest({CancelToken? cancelToken}) {
+    fetchManifestCalls += 1;
+    return super.fetchManifest(cancelToken: cancelToken);
+  }
+
+  @override
+  Future<File> downloadAndVerify({
+    required ReleaseAsset asset,
+    required void Function(int received, int total) onProgress,
+    void Function()? onVerifying,
+    void Function(String sourceLabel)? onSourceChanged,
+    CancelToken? cancelToken,
+  }) async {
+    downloadedAssets.add(asset);
+    onProgress(asset.sizeBytes, asset.sizeBytes);
+    onVerifying?.call();
+    return File('/tmp/${asset.filename}');
+  }
 }
 
 ResponseBody _jsonResponse(int statusCode, Map<String, dynamic> body) {
@@ -296,5 +358,205 @@ void main() {
       expect(notifier.state.isBlocked, isFalse);
       expect(fetchCount, 2);
     });
+
+    test(
+      'in-flight older policy check returning non-blocking never clears newer 426 block',
+      () async {
+        final slowFirstCheck = Completer<ResponseBody>();
+        var requestCount = 0;
+        final adapter = _StubAdapter((options) async {
+          requestCount += 1;
+          if (requestCount == 1) {
+            return slowFirstCheck.future;
+          }
+          return _jsonResponse(200, <String, dynamic>{
+            'ok': true,
+            'policy': <String, dynamic>{
+              'enabled': false,
+              'min_release_date': '',
+              'min_version': '',
+              'message': '',
+            },
+          });
+        });
+
+        const cfg = AppConfig(appVersion: '0.2.17');
+        final vault = SecureVault(backing: MemoryKeyValueVault());
+        final oauth = OAuthService(config: cfg, vault: vault);
+        final dio = Dio(
+          BaseOptions(
+            baseUrl: cfg.normalizedBbsOrigin,
+            validateStatus: (s) => s != null && s < 600,
+          ),
+        )..httpClientAdapter = adapter;
+        final client = FuckUestcClient(
+          config: cfg,
+          oauthService: oauth,
+          dio: dio,
+          appBuildDate: '2027-01-01',
+        );
+        final notifier = ForceUpdateNotifier(
+          client: client,
+          config: cfg,
+          buildDate: '2027-01-01',
+        );
+
+        // Start startup check (gen=0) while response is in flight
+        final staleCheckFuture = notifier.checkPolicy();
+        await Future<void>.delayed(Duration.zero);
+        expect(notifier.state.isChecking, isTrue);
+
+        // Mid-flight HTTP 426 arrives synchronously (bumps gen to 1)
+        const server426Policy = AppUpdatePolicy(
+          enabled: true,
+          minReleaseDate: '2027-01-05',
+          message: '紧急强制更新',
+          serverRequiresUpdate: true,
+        );
+        notifier.notifyServer426(server426Policy);
+        expect(notifier.state.isBlocked, isTrue);
+        expect(notifier.state.triggeredBy426, isTrue);
+        expect(notifier.state.policy?.minReleaseDate, '2027-01-05');
+
+        // Stale gen=0 check finally resolves as non-blocking -> MUST be discarded!
+        slowFirstCheck.complete(
+          _jsonResponse(200, <String, dynamic>{
+            'ok': true,
+            'policy': <String, dynamic>{
+              'enabled': false,
+              'min_release_date': '',
+              'min_version': '',
+            },
+          }),
+        );
+        expect(await staleCheckFuture, isTrue);
+        expect(notifier.state.isBlocked, isTrue);
+        expect(notifier.state.triggeredBy426, isTrue);
+        expect(notifier.state.policy?.minReleaseDate, '2027-01-05');
+
+        // A NEW check initiated AFTER the 426 is allowed to lift the block
+        expect(await notifier.checkPolicy(force: true), isFalse);
+        expect(notifier.state.isBlocked, isFalse);
+        expect(notifier.state.triggeredBy426, isFalse);
+        expect(requestCount, 2);
+      },
+    );
+
+    test(
+      'downloadAndInstallForForceUpdate rejects stale cached asset and installs policy-compliant release',
+      () async {
+        var manifestVersion = '0.2.18';
+        var manifestPublishedAt = '2027-01-02T03:00:00Z';
+        var manifestFilename = 'fuckuestc-app-v0.2.18-android-arm64-v8a.apk';
+
+        final adapter = _StubAdapter((options) {
+          return _jsonResponse(200, <String, dynamic>{
+            'version': manifestVersion,
+            'tag': 'v$manifestVersion',
+            'published_at': manifestPublishedAt,
+            'release_url': 'https://bbs.fuckuestc.com/download',
+            'assets': <String, dynamic>{
+              'android_arm64': <String, dynamic>{
+                'filename': manifestFilename,
+                'url':
+                    'https://download.fuckuestc.com/app/releases/download/v$manifestVersion/$manifestFilename',
+                'sha256': 'b' * 64,
+                'size': 2048,
+              },
+            },
+          });
+        });
+
+        const cfg = AppConfig(appVersion: '0.2.17');
+        final dio = Dio()..httpClientAdapter = adapter;
+        final installer = _FakeInstaller();
+        final service = _StubUpdateService(
+          config: cfg,
+          installer: installer,
+          dio: dio,
+        );
+        final notifier = AppUpdateNotifier(
+          service: service,
+          store: MemoryLocalStore(),
+        );
+
+        // 1. Earlier silent check caches v0.2.18 (2027-01-02)
+        expect(await notifier.checkForUpdate(silent: true), isTrue);
+        expect(
+          notifier.state.result?.recommendedAsset?.filename,
+          'fuckuestc-app-v0.2.18-android-arm64-v8a.apk',
+        );
+
+        // 2. Newer 426 policy requires >= 2027-01-05 / v0.2.19 with embedded asset
+        final policyWithAssets = AppUpdatePolicy.fromJson(<String, dynamic>{
+          'policy': <String, dynamic>{
+            'enabled': true,
+            'min_release_date': '2027-01-05',
+            'min_version': '0.2.19',
+          },
+          'latest_version': '0.2.19',
+          'latest_tag': 'v0.2.19',
+          'latest_published_at': '2027-01-05T03:00:00Z',
+          'assets': <String, dynamic>{
+            'android_arm64': <String, dynamic>{
+              'filename': 'fuckuestc-app-v0.2.19-android-arm64-v8a.apk',
+              'url':
+                  'https://download.fuckuestc.com/app/releases/download/v0.2.19/fuckuestc-app-v0.2.19-android-arm64-v8a.apk',
+              'sha256': 'c' * 64,
+              'size': 4096,
+            },
+          },
+        });
+        expect(
+          AppUpdateNotifier.isResultValidForForceUpdatePolicy(
+            notifier.state.result,
+            policyWithAssets,
+          ),
+          isFalse,
+        );
+
+        await notifier.downloadAndInstallForForceUpdate(
+          policy: policyWithAssets,
+        );
+        expect(
+          installer.installedAssets.last.filename,
+          'fuckuestc-app-v0.2.19-android-arm64-v8a.apk',
+        );
+
+        // 3. Even newer 426 policy WITHOUT embedded assets forces a fresh manifest fetch
+        manifestVersion = '0.2.20';
+        manifestPublishedAt = '2027-01-10T03:00:00Z';
+        manifestFilename = 'fuckuestc-app-v0.2.20-android-arm64-v8a.apk';
+        const policyNoAssets = AppUpdatePolicy(
+          enabled: true,
+          minReleaseDate: '2027-01-10',
+          minVersion: '0.2.20',
+          latestVersion: '0.2.20',
+          latestPublishedAt: '2027-01-10T03:00:00Z',
+        );
+        final fetchesBefore = service.fetchManifestCalls;
+        await notifier.downloadAndInstallForForceUpdate(policy: policyNoAssets);
+        expect(service.fetchManifestCalls, greaterThan(fetchesBefore));
+        expect(
+          installer.installedAssets.last.filename,
+          'fuckuestc-app-v0.2.20-android-arm64-v8a.apk',
+        );
+
+        // 4. If fresh manifest STILL serves stale release, refuse to install stale asset
+        const stricterUnpublishedPolicy = AppUpdatePolicy(
+          enabled: true,
+          minReleaseDate: '2027-02-01',
+          minVersion: '0.2.25',
+          latestVersion: '0.2.25',
+          latestPublishedAt: '2027-02-01T03:00:00Z',
+        );
+        final installsBefore = installer.installedAssets.length;
+        await notifier.downloadAndInstallForForceUpdate(
+          policy: stricterUnpublishedPolicy,
+        );
+        expect(installer.installedAssets.length, installsBefore);
+        expect(notifier.state.status, AppUpdateStatus.error);
+      },
+    );
   });
 }

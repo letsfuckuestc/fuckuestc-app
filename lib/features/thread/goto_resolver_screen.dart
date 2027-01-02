@@ -158,6 +158,7 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
             // resolved thread exists in the archive before redirecting so we
             // never replace a working original-site fallback with a 404.
             var archivedInCloud = false;
+            FuckUestcApiException? archiveCheckError;
             if (auth.isAuthenticated) {
               try {
                 await ref.read(fuckUestcClientProvider).fetchThreadDetail(
@@ -166,8 +167,15 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
                       summary: true,
                     );
                 archivedInCloud = true;
+              } on FuckUestcApiException catch (err) {
+                archiveCheckError = err;
               } catch (_) {
-                archivedInCloud = false;
+                archiveCheckError = const FuckUestcApiException(
+                  statusCode: 0,
+                  code: 'NETWORK_ERROR',
+                  message: '连接归档校验服务失败，请稍后重试，或直接在浏览器中打开原站楼层。',
+                  isTransient: true,
+                );
               }
             }
             if (!mounted) return;
@@ -175,14 +183,37 @@ class _GotoResolverScreenState extends ConsumerState<GotoResolverScreen> {
               context.pushReplacement('/thread/${loc.threadId}?pid=$pid');
               return;
             }
-            setState(() {
-              _loading = false;
-              _resolvedThreadId = loc.threadId;
-              _sourceUrl = defaultSourceUrl;
-              _title = '主题 #${loc.threadId} 尚未归档';
-              _message = auth.isAuthenticated
+            final retryableArchiveError = archiveCheckError != null &&
+                !archiveCheckError.isNotFound &&
+                !archiveCheckError.isForbidden &&
+                (archiveCheckError.isTransient ||
+                    archiveCheckError.isRateLimited ||
+                    archiveCheckError.statusCode >= 500 ||
+                    archiveCheckError.statusCode == 0);
+            final String directTitle;
+            final String directMessage;
+            if (archiveCheckError != null && archiveCheckError.isForbidden) {
+              directTitle = '受限版面楼层';
+              directMessage = archiveCheckError.message;
+            } else if (retryableArchiveError) {
+              directTitle = archiveCheckError.isRateLimited
+                  ? '解析请求过于频繁'
+                  : '归档校验暂不可用';
+              directMessage =
+                  '已通过直连定位到原站主题 #${loc.threadId}（楼层编号 #$pid），但校验归档状态时遇到临时错误：${archiveCheckError.message}';
+            } else {
+              directTitle = '主题 #${loc.threadId} 尚未归档';
+              directMessage = auth.isAuthenticated
                   ? '已通过直连定位到原站主题 #${loc.threadId}（楼层编号 #$pid），但归档站暂未收录该帖，可在浏览器中打开原站楼层查看。'
                   : '已通过直连定位到原站主题 #${loc.threadId}（楼层编号 #$pid），登录后可查看归档内容，或直接在浏览器中打开原站楼层。';
+            }
+            setState(() {
+              _loading = false;
+              _canRetry = retryableArchiveError;
+              _resolvedThreadId = loc.threadId;
+              _sourceUrl = defaultSourceUrl;
+              _title = directTitle;
+              _message = directMessage;
             });
             return;
           }

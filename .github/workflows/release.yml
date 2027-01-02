@@ -26,6 +26,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
       release_date: ${{ steps.meta.outputs.release_date }}
+      published_at: ${{ steps.meta.outputs.published_at }}
     steps:
       - uses: actions/checkout@v4
       - id: meta
@@ -44,10 +45,12 @@ jobs:
             echo "ERROR: pubspec.yaml version ($PUBSPEC_VER) does not match release tag ($TAG)!" >&2
             exit 1
           fi
-          RELEASE_DATE="$(date -u +%Y-%m-%d)"
+          PUBLISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          RELEASE_DATE="${PUBLISHED_AT%%T*}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "release_date=${RELEASE_DATE}" >> "$GITHUB_OUTPUT"
+          echo "published_at=${PUBLISHED_AT}" >> "$GITHUB_OUTPUT"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: ${{ env.FLUTTER_VERSION }}
@@ -315,6 +318,7 @@ jobs:
         env:
           RELEASE_TAG: ${{ needs.verify.outputs.tag }}
           RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_PUBLISHED_AT: ${{ needs.verify.outputs.published_at }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           sha256sum * | sort -k 2 > SHA256SUMS.txt
@@ -366,10 +370,13 @@ jobs:
                   "size": p.stat().st_size,
               }
 
+          published_at = os.environ.get("RELEASE_PUBLISHED_AT", "").strip() or (
+              datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          )
           manifest = {
               "version": version,
               "tag": tag,
-              "published_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "published_at": published_at,
               "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
               "notes": f"清水河畔原生跨平台客户端 {tag} 正式发布（Android / Linux / Windows）。",
               "assets": assets,

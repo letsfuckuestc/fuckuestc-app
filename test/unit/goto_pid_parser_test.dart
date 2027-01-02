@@ -627,7 +627,7 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
         await vault.writeHepanSession(session);
         final oauth = OAuthService(config: cfg, vault: vault);
 
-        var threadArchived = false;
+        var archiveStatusCode = 404;
         final cloudDio = Dio(
           BaseOptions(
             baseUrl: cfg.normalizedBbsOrigin,
@@ -638,7 +638,7 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
               return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
             }
             if (opts.path == '/api/threads/2499999') {
-              if (threadArchived) {
+              if (archiveStatusCode == 200) {
                 return _jsonBody(<String, dynamic>{
                   'thread': <String, dynamic>{
                     'thread_id': 2499999,
@@ -650,7 +650,13 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
                   'pagination': <String, dynamic>{'page': 1, 'total_pages': 1},
                 });
               }
-              return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
+              return _jsonBody(
+                <String, dynamic>{
+                  'error': archiveStatusCode == 503 ? 'UPSTREAM_BUSY' : 'not_found',
+                  'message': archiveStatusCode == 503 ? '服务暂时不可用' : '未找到',
+                },
+                statusCode: archiveStatusCode,
+              );
             }
             return _jsonBody(<String, dynamic>{'error': 'not_found'}, statusCode: 404);
           });
@@ -686,7 +692,7 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
           hepanSession: session,
         );
 
-        // Case A: direct lookup finds tid=2499999, but archive returns 404 -> fallback card!
+        // Case A: direct lookup finds tid=2499999, archive returns 404 -> unarchived fallback (no retry)
         String? landedRoute;
         final routerUnarchived = GoRouter(
           initialLocation: '/goto/42058027',
@@ -732,10 +738,12 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
         expect(landedRoute, isNull);
         expect(find.byKey(const Key('goto_resolver_fallback_card')), findsOneWidget);
         expect(find.text('主题 #2499999 尚未归档'), findsOneWidget);
+        expect(find.text('重试解析'), findsNothing);
 
-        // Case B: direct lookup finds tid=2499999 AND archive has it -> redirects to ThreadScreen!
-        threadArchived = true;
-        final routerArchived = GoRouter(
+        // Case B: direct lookup finds tid=2499999, archive returns transient 503 -> shows retryable error,
+        // and tapping "重试解析" once archive recovers (200) redirects straight to ThreadScreen!
+        archiveStatusCode = 503;
+        final routerTransient = GoRouter(
           initialLocation: '/goto/42058027',
           routes: <RouteBase>[
             GoRoute(
@@ -753,7 +761,7 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
             ),
           ],
         );
-        addTearDown(routerArchived.dispose);
+        addTearDown(routerTransient.dispose);
 
         await tester.pumpWidget(
           ProviderScope(
@@ -770,10 +778,19 @@ BBCode: [url=/goto/42058032]楼层[/url] 和 [url]https://bbs.uestc.edu.cn/goto/
             ],
             child: MaterialApp.router(
               theme: XTheme.build(XThemeMode.light),
-              routerConfig: routerArchived,
+              routerConfig: routerTransient,
             ),
           ),
         );
+        await tester.pumpAndSettle();
+
+        expect(landedRoute, isNull);
+        expect(find.text('归档校验暂不可用'), findsOneWidget);
+        expect(find.text('重试解析'), findsOneWidget);
+
+        // Archive recovers -> tapping "重试解析" redirects to ThreadScreen
+        archiveStatusCode = 200;
+        await tester.tap(find.text('重试解析'));
         await tester.pumpAndSettle();
 
         expect(landedRoute, '/thread/2499999?pid=42058027');
